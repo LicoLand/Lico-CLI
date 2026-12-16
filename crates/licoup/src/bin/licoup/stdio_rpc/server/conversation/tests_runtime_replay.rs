@@ -136,6 +136,81 @@ fn direct_turn_params_pass_profile_reasoning_effort() {
 }
 
 #[test]
+fn boundary_dispatch_keeps_one_off_settings_separate_from_saved_profile() {
+    let runtime = runtime(1);
+    let store = &runtime.inner.store;
+    let fixture = subagent_fixture(store);
+    let id = fixture.conversation_id;
+    let seat = fixture.target_membership;
+    let room = store.get(&id).unwrap();
+    let agent = room
+        .memberships
+        .iter()
+        .find(|m| m.id == seat)
+        .unwrap()
+        .principal
+        .clone();
+    let owner = &room
+        .memberships
+        .iter()
+        .find(|m| m.principal.kind == PrincipalKind::Human)
+        .unwrap()
+        .id;
+    let prefs = licoup_conversation::ProfileIntentUpdate {
+        preferred_model: Some("saved".into()),
+        preferred_reasoning_effort: Some("low".into()),
+        ..Default::default()
+    };
+    store
+        .admit_specialist(&id, None, agent, &prefs, None)
+        .unwrap();
+    store
+        .set_subagent_binding(&id, &seat, Some("native-session"), None)
+        .unwrap();
+    let saved = store.membership_profile(&seat).unwrap();
+    let service = ConversationService::from_store(store.clone());
+    for (mention, expected_model, expected_effort) in [
+        (
+            json!([{"agentId":"target-agent","model":"once","reasoningEffort":"high"}]),
+            "once",
+            Some("high"),
+        ),
+        (
+            json!([{"agentId":"target-agent","model":"other","reasoningEffort":""}]),
+            "other",
+            None,
+        ),
+        (json!([]), "saved", Some("low")),
+    ] {
+        let post=service.execute(json!({"action":"conversation.message.post","conversationId":id,"authorMembershipId":owner,
+            "content":"follow-up","mentions":mention})).unwrap();
+        let event = post["event"]["id"].as_str().unwrap();
+        store
+            .enqueue_mention_turns(&id, event, std::slice::from_ref(&seat))
+            .unwrap();
+        let context = store
+            .claim_next_pending_direct_turn(&id, &seat)
+            .unwrap()
+            .unwrap();
+        let params = runtime.resolve_dispatch_params(&direct_turn_params(&context).unwrap());
+        assert_eq!(params["model"], expected_model);
+        assert_eq!(
+            params.get("reasoningEffort").and_then(Value::as_str),
+            expected_effort
+        );
+        if expected_effort.is_none() {
+            assert!(params.get("reasoningEffort").is_none());
+        }
+        assert!(params.get("variant").is_none() && params.get("reasoning_effort").is_none());
+        assert_eq!(params["sessionId"], "native-session");
+        assert_eq!(store.membership_profile(&seat).unwrap(), saved);
+        store
+            .fail_direct_turn_unless_dispatched(&context.turn.id, "fixture settled")
+            .unwrap();
+    }
+}
+
+#[test]
 fn persistent_runtime_replays_after_cursor_in_order() {
     let runtime = runtime(1);
     let turn = runtime

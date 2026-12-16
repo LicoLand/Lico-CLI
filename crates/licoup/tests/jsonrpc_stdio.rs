@@ -695,7 +695,7 @@ mod dynamic_room {
         let source = &created["id"];
         execute(
             &mut session,
-            json!({"action":"conversation.message.post","conversationId":source,"authorMembershipId":member(&created,"human"),"content":"preserved"}),
+            json!({"action":"conversation.message.post","conversationId":source,"authorMembershipId":member(&created,"human"),"content":"preserved","mentions":[{"agentId":"codex"}]}),
         );
         execute(
             &mut session,

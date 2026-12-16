@@ -7,24 +7,31 @@ impl ConversationStore {
         event_id: &str,
     ) -> StoreResult<Vec<Value>> {
         self.with_connection(|connection| {
-            let mut statement = connection.prepare(
-                "SELECT p.content FROM events e JOIN event_parts p ON p.event_id=e.id
+            Self::posted_specialists_in(connection, conversation_id, event_id)
+        })
+    }
+
+    pub(super) fn posted_specialists_in(
+        connection: &impl CountedSqlite,
+        conversation_id: &str,
+        event_id: &str,
+    ) -> StoreResult<Vec<Value>> {
+        let mut statement = connection.prepare(
+            "SELECT p.content FROM events e JOIN event_parts p ON p.event_id=e.id
                  WHERE e.id=?1 AND e.conversation_id=?2 AND e.kind='message' AND p.kind='metadata'
                  AND p.runtime_cursor IS NULL ORDER BY p.ordinal",
-            )?;
-            for item in statement.query_map(params![event_id, conversation_id], |row| {
-                row.get::<_, String>(0)
-            })? {
-                if let Ok(Value::Object(mut value)) = serde_json::from_str::<Value>(&item?)
-                    && value.get("kind").and_then(Value::as_str)
-                        == Some("dynamic-room.user-mentions")
-                    && let Some(Value::Array(mentions)) = value.remove("mentions")
-                {
-                    return Ok(mentions);
-                }
+        )?;
+        for item in statement.query_map(params![event_id, conversation_id], |row| {
+            row.get::<_, String>(0)
+        })? {
+            if let Ok(Value::Object(mut value)) = serde_json::from_str::<Value>(&item?)
+                && value.get("kind").and_then(Value::as_str) == Some("dynamic-room.user-mentions")
+                && let Some(Value::Array(mentions)) = value.remove("mentions")
+            {
+                return Ok(mentions);
             }
-            Ok(Vec::new())
-        })
+        }
+        Ok(Vec::new())
     }
 
     pub fn admit_specialist(

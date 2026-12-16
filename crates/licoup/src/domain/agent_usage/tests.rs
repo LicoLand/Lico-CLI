@@ -179,11 +179,12 @@ fn command_kimi_code_keeps_exact_turn_and_session_usage_with_model_dimension() {
         30
     );
     assert_eq!(
-        history["dailyUsage"][0]["modelTokenUsage"]["moonshotai/kimi-k3"]["variants"]["High"]["totalTokens"],
+        history["dailyUsage"][0]["modelTokenUsage"]["moonshotai/kimi-k3"]["variants"]["high+256k"]
+            ["totalTokens"],
         155
     );
     assert_eq!(
-        history["dailyUsage"][0]["modelTokenUsage"]["moonshotai/kimi-k3"]["variants"]["Max"]["totalTokens"],
+        history["dailyUsage"][0]["modelTokenUsage"]["moonshotai/kimi-k3"]["variants"]["max+256k"]["totalTokens"],
         65
     );
     let _ = fs::remove_dir_all(history_root);

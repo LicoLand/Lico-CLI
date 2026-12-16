@@ -115,7 +115,10 @@ object on stdin to `licoup conversation execute --stdin-json true --json`.
   `dynamic-room.user-mentions` metadata records the admitted memberships
   and per-turn selections. `conversation.dispatch.after-post` merges those
   targets with typed mentions, dispatching each once for this message only.
-  This does not change the designated Assistant.
+  These choices never update the saved profile or designated Assistant.
+  A blank effort leaves the native setting untouched. If a selected member
+  is already running, an explicit model or effort waits for the next turn
+  boundary rather than being dropped by a text-only steer.
 - `conversation.room.capabilities` returns a closed `flr.catalog.v1` document
   at `/result` of the application envelope. The same eight tool schemas are
   available through `licoup mcp stdio --caller <provider>` and the optional
@@ -239,6 +242,16 @@ single-agent or empty reports. `--agent` keeps the agent-specific view.
 The portable ledger is under `client-state`; both scans and reports use its
 own model registry when present, otherwise the sibling
 `model-registry/catalog.json` in the same data home.
+
+Both `agent-usage scan` and `agent-usage report` project each day's
+`rawModelUsage` onto stable `modelTokenUsage` keys. Group by key, not
+`displayName`. Historical identities and source-specific selector rules do
+not populate live model pickers. Each model's `variants` keys join observed
+effort, speed, context window and optional `fusion:<sidekick>` in that order
+with `+`, omitting absent parts (for example `xhigh+fast` or `high+1m`).
+Sum those buckets and `unattributedVariantUsage` to recover each counter.
+Cached input is already included in prompt tokens. Unknown model names
+retain their suffixes; floating routes stay in `Others`.
 
 ## Resource samples and update replacement
 

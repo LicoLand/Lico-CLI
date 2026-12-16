@@ -264,7 +264,7 @@ fn prism_source(connection: &Connection) -> StoreResult<Option<String>> {
     }
     Ok(connection.query_row(
         "SELECT c.id FROM conversations c WHERE c.id<>?1 AND c.is_group=1 AND c.archived=0 AND (
-            (c.title LIKE 'Prism%' AND EXISTS(SELECT 1 FROM events e WHERE e.conversation_id=c.id AND e.kind='message'))
+            (lower(trim(c.title))='prism' AND EXISTS(SELECT 1 FROM events e WHERE e.conversation_id=c.id AND e.kind='message'))
             OR EXISTS(SELECT 1 FROM events e JOIN event_parts p ON p.event_id=e.id
               WHERE e.conversation_id=c.id AND p.kind='metadata'
                 AND CASE WHEN json_valid(p.content) THEN json_extract(p.content,'$.kind') END GLOB 'dynamic-room.*')
@@ -349,16 +349,56 @@ fn move_group_rows(connection: &Connection, source: &str) -> StoreResult<()> {
     Ok(())
 }
 
+fn newer_reserved_assistant(connection: &Connection, source: &str) -> StoreResult<Option<String>> {
+    let assistant = |room: &str| {
+        connection
+            .query_row(
+                "SELECT m.id, COALESCE(NULLIF(p.updated_at,0),m.joined_at)
+                 FROM conversations c JOIN memberships m ON m.id=c.assistant_membership_id
+                 LEFT JOIN membership_profiles p ON p.membership_id=m.id
+                 WHERE c.id=?1 AND m.conversation_id=c.id AND m.status='active'",
+                [room],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .optional()
+    };
+    let Some((target_id, updated)) = assistant(DEFAULT_LOCAL_AGENT_GROUP_ID)? else {
+        return Ok(None);
+    };
+    let Some((source_id, previous)) = assistant(source)? else {
+        return Ok(Some(target_id));
+    };
+    let keep_target = updated > previous;
+    let demoted = if keep_target { &source_id } else { &target_id };
+    let now = now_ms();
+    ensure_membership_profile_default(connection, demoted, now)?;
+    set_profile_responsibility(connection, demoted, ProfileResponsibility::Member, now)?;
+    Ok(keep_target.then_some(target_id))
+}
+
 fn consolidate_prism(connection: &Connection, source: &str) -> StoreResult<()> {
     let target = DEFAULT_LOCAL_AGENT_GROUP_ID;
-    // Keep the source membership IDs: attachments, authors, native sessions
-    // and structured mentions already refer to these exact IDs.
+    let reserved_assistant = newer_reserved_assistant(connection, source)?;
+    // Source IDs carry history. Only a newer reserved designation takes
+    // precedence when the same principal already has seats in both rooms.
     let duplicates=connection.prepare(
         "SELECT old.id,kept.id FROM memberships old JOIN memberships kept ON kept.principal_id=old.principal_id
          WHERE old.conversation_id=?1 AND kept.conversation_id=?2")?
         .query_map(params![target,source],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (old, kept) in duplicates {
+    for (mut old, mut kept) in duplicates {
+        if reserved_assistant.as_ref() == Some(&old) {
+            std::mem::swap(&mut old, &mut kept);
+            connection.execute(
+                "UPDATE event_parts AS part SET content=json_set(original.content,mention.fullkey||'.membershipId',?2)
+                 FROM event_parts AS original, json_each(
+                    CASE WHEN json_valid(original.content) THEN original.content END,'$.mentions') AS mention
+                 WHERE part.id=original.id AND original.kind='metadata'
+                   AND original.event_id IN (SELECT id FROM events WHERE conversation_id=?3)
+                   AND CASE WHEN json_valid(original.content) THEN json_extract(original.content,'$.kind') END='dynamic-room.user-mentions'
+                   AND CASE WHEN mention.type='object' THEN json_extract(mention.value,'$.membershipId') END=?1",
+                params![old,kept,source])?;
+        }
         connection.execute(
             "DELETE FROM runtime_bindings WHERE membership_id=?1 AND lane IN
             (SELECT lane FROM runtime_bindings WHERE membership_id=?2)",
@@ -397,14 +437,15 @@ fn consolidate_prism(connection: &Connection, source: &str) -> StoreResult<()> {
     )?;
     connection.execute("UPDATE conversations SET title=?3,archived=0,is_group=1,pinned=1,
         (strategy_revision,assistant_membership_id,revision,created_at,updated_at)=
-        (SELECT strategy_revision,assistant_membership_id,revision,created_at,updated_at FROM conversations WHERE id=?1)
-        WHERE id=?2",params![source,target,DEFAULT_LOCAL_AGENT_GROUP_TITLE])?;
-    if connection
-        .prepare("PRAGMA table_info(conversations)")?
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<rusqlite::Result<Vec<_>>>()?
-        .iter()
-        .any(|column| column == "designation_epoch")
+        (SELECT strategy_revision,COALESCE(?4,assistant_membership_id),revision,created_at,updated_at FROM conversations WHERE id=?1)
+        WHERE id=?2",params![source,target,DEFAULT_LOCAL_AGENT_GROUP_TITLE,reserved_assistant])?;
+    if reserved_assistant.is_none()
+        && connection
+            .prepare("PRAGMA table_info(conversations)")?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .iter()
+            .any(|column| column == "designation_epoch")
     {
         connection.execute("UPDATE conversations SET designation_epoch=(SELECT designation_epoch FROM conversations WHERE id=?1) WHERE id=?2",params![source,target])?;
     }

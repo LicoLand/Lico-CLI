@@ -505,6 +505,13 @@ impl PersistentConversationRuntime {
                     .as_deref()
                     .map(str::trim)
                     .filter(|value| !value.is_empty())
+                // A claimed DirectTurn has already resolved its source-event
+                // selection. Do not fill an intentionally absent effort again.
+                && !params["dispatchId"].as_str()
+                    .and_then(|id|self.inner.store.direct_turn_record(id).ok().flatten())
+                    .is_some_and(|turn|turn.membership_id==membership_id
+                        && Some(turn.conversation_id.as_str())==conversation_id
+                        && params["causationId"]==turn.source_event_id)
             {
                 resolved_object.insert("reasoningEffort".to_owned(), json!(reasoning));
             }

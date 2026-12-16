@@ -1,6 +1,32 @@
 use super::*;
 
 #[test]
+fn launch_autonomy_is_not_a_reasoning_setting() {
+    let cwd = absolute_test_cwd();
+    let driver = AcpDriverSpec::new("test-acp", &["exec", "--output-format", "acp"])
+        .with_settings_after_launch_args()
+        .with_mode_argument("--auto", &["default"]);
+    for effort in [None, Some("max")] {
+        let mut config = ProtocolConfig::from_params(
+            &json!({"permissionMode":"high","reasoningEffort":effort}),
+            "prompt",
+            "",
+            Some(&cwd),
+        )
+        .unwrap();
+        let launch =
+            LaunchSpec::for_execution("test-agent", driver, &cwd, &mut config.settings).unwrap();
+        assert_eq!(
+            launch.arguments(),
+            ["exec", "--output-format", "acp", "--auto", "high"]
+        );
+        assert_eq!(launch.reasoning_effort, None);
+        assert_eq!(config.settings.reasoning_effort.as_deref(), effort);
+        assert_eq!(config.settings.mode, None);
+    }
+}
+
+#[test]
 fn launch_arguments_are_fixed_and_do_not_contain_prompt_or_path() {
     let cwd = absolute_test_cwd();
     let driver = AcpDriverSpec::new("test-acp", &["acp"]);

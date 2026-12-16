@@ -545,6 +545,29 @@ pub(super) fn direct_turn_execution_context(
     )?;
     context.source_attachments =
         image_attachments_for_event(connection, &context.turn.source_event_id)?;
+    // Immediate dispatch and boundary continuations claim the same immutable
+    // choices. An omitted one-off effort leaves the native session untouched.
+    if let Some(mention) = ConversationStore::posted_specialists_in(
+        connection,
+        &context.turn.conversation_id,
+        &context.turn.source_event_id,
+    )?
+    .into_iter()
+    .find(|item| {
+        item["membershipId"] == context.turn.membership_id && item["agentId"] == context.agent_id
+    }) {
+        let selected = |field: &str| {
+            mention[field]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        if let Some(model) = selected("model") {
+            context.preferred_model = Some(model);
+        }
+        context.preferred_reasoning_effort = selected("reasoningEffort");
+    }
     Ok(context)
 }
 

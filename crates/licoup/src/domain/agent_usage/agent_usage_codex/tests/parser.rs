@@ -44,19 +44,19 @@ fn placeholder_models_use_actual_same_turn_evidence_without_leaking_next_turn() 
     assert_eq!(result["summary"]["totalTokens"], 50);
     let models = &result["agents"][0]["history"]["dailyUsage"][0]["modelTokenUsage"];
     assert_eq!(
-        models["actual-context"]["variants"]["High"]["totalTokens"],
+        models["actual-context"]["variants"]["high"]["totalTokens"],
         10
     );
     assert_eq!(
-        models["actual-direct"]["variants"]["Low"]["totalTokens"],
+        models["actual-direct"]["variants"]["low"]["totalTokens"],
         10
     );
     assert_eq!(
-        models["actual-response"]["variants"]["Medium"]["totalTokens"],
+        models["actual-response"]["variants"]["medium"]["totalTokens"],
         10
     );
     assert_eq!(models["Others"]["totalTokens"], 20);
-    assert_eq!(models["Others"]["variants"]["Medium"]["totalTokens"], 10);
+    assert_eq!(models["Others"]["variants"]["medium"]["totalTokens"], 10);
     assert_eq!(
         models["Others"]["unattributedVariantUsage"]["totalTokens"],
         10
@@ -97,14 +97,14 @@ fn parser_keeps_actual_variants_separate_and_missing_context_unspecified() {
     assert_eq!(result["summary"]["totalTokens"], 60);
     let models = &result["agents"][0]["history"]["dailyUsage"][0]["modelTokenUsage"];
     assert_eq!(models["gpt-5.5"]["totalTokens"], 48);
-    for label in ["Medium Fast", "Extra High"] {
+    for label in ["medium+fast", "xhigh"] {
         assert_eq!(models["gpt-5.5"]["variants"][label]["totalTokens"], 12);
     }
     assert_eq!(
         models["gpt-5.5"]["unattributedVariantUsage"]["totalTokens"],
         24
     );
-    assert_eq!(models["gpt-5.6"]["variants"]["Low Fast"]["totalTokens"], 12);
+    assert_eq!(models["gpt-5.6"]["variants"]["low+fast"]["totalTokens"], 12);
     let connection = Connection::open(codex_database_path(&state_root)).unwrap();
     let variants = connection
         .prepare("SELECT effort,fast FROM usage_rows ORDER BY event_index")
@@ -182,13 +182,13 @@ fn incremental_context_and_daily_rollup_preserve_variant_without_leaking_next_tu
     assert_eq!(rolled["summary"]["totalTokens"], 30);
     let variants =
         &rolled["agents"][0]["history"]["dailyUsage"][0]["modelTokenUsage"]["gpt-5.5"]["variants"];
-    assert_eq!(variants["High"]["totalTokens"], 15);
+    assert_eq!(variants["high"]["totalTokens"], 15);
     assert_eq!(
         rolled["agents"][0]["history"]["dailyUsage"][0]["modelTokenUsage"]["Others"]["unattributedVariantUsage"]
             ["totalTokens"],
         10
     );
-    assert_eq!(variants["Low Fast"]["totalTokens"], 5);
+    assert_eq!(variants["low+fast"]["totalTokens"], 5);
     let connection = Connection::open(codex_database_path(&state_root)).unwrap();
     assert_eq!(
         connection
@@ -281,7 +281,7 @@ fn schema_migration_preserves_sealed_days_and_rebuilds_only_current_usage() {
             vec![("2026-07-08", 13), ("2026-07-09", 10), ("2026-07-10", 7)]
         );
         assert_eq!(
-            days[2]["modelTokenUsage"]["gpt-5.6"]["variants"]["High"]["totalTokens"],
+            days[2]["modelTokenUsage"]["gpt-5.6"]["variants"]["high"]["totalTokens"],
             7
         );
         if version == 12 {
@@ -297,7 +297,7 @@ fn schema_migration_preserves_sealed_days_and_rebuilds_only_current_usage() {
             );
         } else {
             assert_eq!(
-                days[0]["modelTokenUsage"]["gpt-5.5"]["variants"]["Extra High Fast"]["totalTokens"],
+                days[0]["modelTokenUsage"]["gpt-5.5"]["variants"]["xhigh+fast"]["totalTokens"],
                 13
             );
         }

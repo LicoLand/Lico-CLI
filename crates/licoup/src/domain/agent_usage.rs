@@ -7,6 +7,7 @@
 mod agent_usage_codex;
 mod agent_usage_native;
 pub mod host;
+mod model_aggregation;
 
 pub use acativa::usage_ledger::{
     WORKFLOW_LEDGER_REPORT_SCHEMA, graph_admission_report, release_graph_command,
@@ -19,14 +20,25 @@ pub use agent_statistics::journal::{
     MeteringFactPort, PendingObligation, SettlementEligibility, SourceAdmission, UsageJournal,
     UsageSourcePort,
 };
-pub use agent_statistics::scan;
 pub use agent_statistics::source_host::{
     ReadingSettlement, UsageSourceHost, held_metering, install, source_host,
 };
 pub(crate) use agent_statistics::variant::model_label as recorded_usage_model;
 use serde_json::Value;
 
+pub fn scan(params: &Value) -> anyhow::Result<Value> {
+    let mut result = agent_statistics::scan(params)?;
+    model_aggregation::project(params, &mut result);
+    Ok(result)
+}
+
 pub fn report(params: &Value) -> anyhow::Result<Value> {
+    let mut result = retained(params)?;
+    model_aggregation::project(params, &mut result);
+    Ok(result)
+}
+
+fn retained(params: &Value) -> anyhow::Result<Value> {
     if !params.is_object()
         || ["agent", "target"]
             .iter()

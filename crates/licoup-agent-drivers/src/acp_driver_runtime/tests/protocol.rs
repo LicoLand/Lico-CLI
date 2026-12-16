@@ -1,6 +1,76 @@
 use super::*;
 
 #[test]
+fn effort_is_opt_in_on_both_new_and_loaded_sessions() {
+    for (session, method) in [("", "session/new"), ("native-session", "session/load")] {
+        for option in ["reasoning_effort", "variant"] {
+            for request in [
+                json!({}),
+                json!({"reasoningEffort":null}),
+                json!({"variant":"  "}),
+                json!({"reasoning_effort":""}),
+                json!({"reasoningEffort":"high"}),
+                json!({"reasoning_effort":"high"}),
+                json!({"variant":"high"}),
+                json!({"reasoningEffort":"unsupported"}),
+            ] {
+                let expected = ["reasoningEffort", "reasoning_effort", "variant"]
+                    .into_iter()
+                    .find_map(|key| request[key].as_str())
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_owned);
+                let mut protocol = new_protocol(request, "prompt", session);
+                let effects = protocol.handle_message(initialize_response(true, true));
+                let [ProtocolEffect::Send(open)] = effects.as_slice() else {
+                    panic!("session request expected")
+                };
+                assert_eq!(open["method"], method);
+                for field in ["reasoningEffort", "reasoning_effort", "variant"] {
+                    assert!(open["params"].get(field).is_none());
+                }
+                let mut setting = json!({"id":option,"type":"select","name":"Reasoning","currentValue":"low",
+                    "options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]});
+                let effects = protocol
+                    .handle_message(json!({"jsonrpc":"2.0","id":SESSION_REQUEST_ID,
+                    "result":{"sessionId":"native-session","configOptions":[setting]}}));
+                let effects = match expected.as_deref() {
+                    None => effects,
+                    Some("unsupported") => {
+                        let [ProtocolEffect::Fail(failure)] = effects.as_slice() else {
+                            panic!("unsupported effort must fail")
+                        };
+                        assert_eq!(failure.code, "acp_setting_unsupported");
+                        assert_eq!(failure.session_id.as_deref(), Some("native-session"));
+                        continue;
+                    }
+                    Some("high") => {
+                        let [ProtocolEffect::Send(change)] = effects.as_slice() else {
+                            panic!("missing explicit change")
+                        };
+                        assert_eq!(change["method"], "session/set_config_option");
+                        assert_eq!(
+                            change["params"],
+                            json!({"sessionId":"native-session","configId":option,"value":"high"})
+                        );
+                        setting["currentValue"] = json!("high");
+                        protocol.handle_message(json!({"jsonrpc":"2.0","id":FIRST_CONFIG_REQUEST_ID,"result":{"configOptions":[setting]}}))
+                    }
+                    _ => panic!("unexpected setting"),
+                };
+                let [ProtocolEffect::Send(prompt)] = effects.as_slice() else {
+                    panic!("expected one prompt")
+                };
+                assert_eq!(prompt["method"], "session/prompt");
+                for field in ["reasoningEffort", "reasoning_effort", "variant"] {
+                    assert!(prompt["params"].get(field).is_none());
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn new_session_applies_settings_then_reports_protocol_finish() {
     let mut protocol = new_protocol(json!({"model": "provider/model"}), "private", "");
     let effects = protocol.handle_message(initialize_response(true, true));

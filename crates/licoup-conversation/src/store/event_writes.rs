@@ -399,7 +399,9 @@ impl ConversationStore {
                 let mut seen = BTreeSet::new();
                 for (principal,preferences) in targets.specialists {
                     if !seen.insert(&principal.agent_id) {continue;}
-                    let id=Self::admit_specialist_in(&transaction,conversation_id,None,principal,preferences,None)?;
+                    preferences.validate().map_err(anyhow::Error::msg)?;
+                    // Inline selections belong to the message, not the seat.
+                    let id=Self::admit_specialist_in(&transaction,conversation_id,None,principal,&ProfileIntentUpdate::default(),None)?;
                     mentions.push(serde_json::json!({
                         "membershipId":id,"agentId":principal.agent_id,"displayName":principal.display_name,
                         "model":preferences.preferred_model,"reasoningEffort":preferences.preferred_reasoning_effort,
