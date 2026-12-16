@@ -25,17 +25,10 @@ use licoup_public_gateway::{
 use serde_json::{Map, Value, json};
 use std::io::{self, BufRead, Write};
 
-const REMOTE_TOOL_NAMES: &[&str] = &[
-    "lico_subagents_list",
-    "lico_subagent_probe",
-    "lico_subagent_delegate",
-    "lico_subagent_continue",
-    "lico_subagent_cancel",
-];
+use licoup_public_gateway::tool_catalog;
 
 const MCP_PROTOCOL_REVISION: &str = "2025-06-18";
 const MCP_SERVER_NAME: &str = "lico-up-subagents";
-const MCP_MAX_FRAME_BYTES: usize = 64 * 1024;
 
 /// Stable identifier of the error envelope this surface publishes.
 const SUBAGENT_ERROR_SCHEMA: &str = "licoup.subagent.error.v1";
@@ -122,25 +115,9 @@ struct LocalMcpApplication {
 
 impl LocalMcpApplication {
     fn from_catalog_value(catalog: &Value) -> Result<Self> {
-        let tools = catalog
-            .get("tools")
-            .and_then(Value::as_array)
-            .ok_or_else(|| anyhow!("mcp_cli_catalog_invalid"))?;
-        let filtered = REMOTE_TOOL_NAMES
-            .iter()
-            .map(|name| {
-                let mut matches = tools.iter().filter(|tool| tool["name"] == *name);
-                let tool = matches
-                    .next()
-                    .filter(|tool| tool["inputSchema"].is_object())
-                    .ok_or_else(|| anyhow!("mcp_cli_catalog_invalid"))?;
-                if matches.next().is_some() {
-                    return Err(anyhow!("mcp_cli_catalog_invalid"));
-                }
-                Ok(tool.clone())
-            })
-            .collect::<Result<Vec<_>>>()?;
-        Ok(Self { catalog: filtered })
+        Ok(Self {
+            catalog: tool_catalog::admitted_catalog(catalog)?,
+        })
     }
 }
 
@@ -152,7 +129,8 @@ impl McpApplication for LocalMcpApplication {
     }
 
     fn validate_tool_arguments(&self, name: &str, arguments: &Map<String, Value>) -> bool {
-        REMOTE_TOOL_NAMES.contains(&name) && validate_tool_arguments(name, arguments)
+        self.catalog.iter().any(|tool| tool["name"] == name)
+            && validate_tool_arguments(name, arguments)
     }
 
     fn call_tool(
@@ -161,7 +139,7 @@ impl McpApplication for LocalMcpApplication {
         name: &str,
         arguments: &Map<String, Value>,
     ) -> std::result::Result<Value, McpApplicationError> {
-        if !REMOTE_TOOL_NAMES.contains(&name) {
+        if !self.catalog.iter().any(|tool| tool["name"] == name) {
             return Err(McpApplicationError::permanent(
                 "remote_operation_not_allowed",
                 "admission",
@@ -211,7 +189,7 @@ fn serve_mcp_stdio<R: BufRead, W: Write>(
         compatible_protocol_revisions: &["2025-11-25"],
         server_name: MCP_SERVER_NAME,
         server_version: env!("CARGO_PKG_VERSION"),
-        max_message_bytes: MCP_MAX_FRAME_BYTES,
+        max_message_bytes: licoup_public_gateway::MAX_MCP_FRAME_BYTES,
     };
     let engine = McpServerEngine::new(definition, application)?;
     let caller = CallerScope {
@@ -325,6 +303,12 @@ impl Invocation {
     fn command(&self) -> Option<ApplicationCommand> {
         if !validate_tool_arguments(&self.name, &self.arguments) {
             return None;
+        }
+        if let Some(descriptor) = licoup_application::room::RoomCapability::by_name(&self.name) {
+            return Some(ApplicationCommand::Subagent(SubagentCommand::Room {
+                operation: descriptor.operation,
+                arguments: self.arguments.clone(),
+            }));
         }
         Some(match self.name.as_str() {
             "lico_subagents_list" => ApplicationCommand::Subagent(SubagentCommand::List),
@@ -687,6 +671,16 @@ mod tests {
     /// One tool's minimum admissible arguments, as the owner's schema admits
     /// them.
     fn arguments_for(name: &str) -> Value {
+        if let Some(descriptor) = licoup_application::room::RoomCapability::by_name(name) {
+            return Value::Object(
+                descriptor.tool()["inputSchema"]["required"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|key| (key.as_str().unwrap().to_owned(), json!("fixture")))
+                    .collect(),
+            );
+        }
         match name {
             "lico_subagent_probe" => json!({"agentId": "codex"}),
             "lico_subagent_delegate" | "lico_subagent_continue" => {
@@ -812,7 +806,7 @@ mod tests {
             .iter()
             .map(|tool| tool["name"].as_str().expect("tool name"))
             .collect::<Vec<_>>();
-        assert_eq!(names, REMOTE_TOOL_NAMES);
+        assert_eq!(names, tool_catalog::REMOTE_TOOL_NAMES);
 
         // Caller lacks a bound conversation, so the domain facade refuses
         // cleanly inside the MCP result envelope without spawning anything.

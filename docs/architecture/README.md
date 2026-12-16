@@ -26,8 +26,6 @@ this tree.
 | [MODEL-REGISTRY.md](MODEL-REGISTRY.md) | Canonical model identity, dynamic directory, usage controls |
 | [EXTENSION-PLATFORM.md](EXTENSION-PLATFORM.md) | Extension contract, profiles, lifecycle and the kernel decision |
 | [DEPLOYMENT-PROFILES.md](DEPLOYMENT-PROFILES.md) | Installation profiles, install closure, per-capability ownership |
-| [CONTINUOUS-ASSISTANT.md](CONTINUOUS-ASSISTANT.md) | Target continuity semantics |
-| [ASSISTANT-WORKFLOW-CONTROL.md](ASSISTANT-WORKFLOW-CONTROL.md) | Compiler layers, node publish/subscribe, graceful intervention |
 | [../protocols/README.md](../protocols/README.md) | Wire protocols and artifact formats |
 | [../adrs/README.md](../adrs/README.md) | Architecture decision records |
 | [../modules/endpoint-collaboration.md](../modules/endpoint-collaboration.md) | Endpoint collaboration module notes |

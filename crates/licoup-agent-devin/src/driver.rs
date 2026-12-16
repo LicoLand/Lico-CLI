@@ -44,16 +44,17 @@ pub const PROTOCOL_FORMAT: &str = "devin.acp.v1";
 /// from [`crate::dialect::DRIVER_ID`], exactly as it resolves every other
 /// Agent's, so this spec names no parser policy and a change to Devin's dialect
 /// is not a change to the engine.
-pub const DRIVER: AcpDriverSpec = AcpDriverSpec::new(RUNTIME_PROTOCOL, &["acp"])
-    .with_identity(crate::dialect::DRIVER_ID, "devin_acp")
-    .with_model_argument("--model")
-    // `--model` is an option of the `acp` subcommand, so launch arguments come
-    // first and the runtime flags follow them: `devin acp --model <model>`.
-    .with_settings_after_launch_args()
-    // Devin's permission modes are a documented process environment contract
-    // (`devin --help`: DEVIN_PERMISSION_MODE is inherited by the ACP child);
-    // `normal` is the runtime's own default and is never emitted.
-    .with_mode_environment("DEVIN_PERMISSION_MODE", &["normal"]);
+pub const DRIVER: AcpDriverSpec =
+    AcpDriverSpec::new(RUNTIME_PROTOCOL, &["acp", "--process-model", "in-process"])
+        .with_identity(crate::dialect::DRIVER_ID, "devin_acp")
+        .with_model_argument("--model")
+        // `--model` is an option of the `acp` subcommand, so launch arguments come
+        // first. A shared daemon would retain settings from its original launch.
+        .with_settings_after_launch_args()
+        // Devin's permission modes are a documented process environment contract
+        // (`devin --help`: DEVIN_PERMISSION_MODE is inherited by the ACP child);
+        // an explicit normal request must override an inherited autonomous mode.
+        .with_mode_environment("DEVIN_PERMISSION_MODE", &[]);
 
 /// Probe Devin's executable for the ACP capabilities one session needs.
 pub fn capability_probe(

@@ -23,7 +23,7 @@ description = "Lico Agent adapter package: the stdio JSONL RPC protocol, its ses
 # binary route is completed by the agent-execution port; nothing here reaches
 # back into a client crate. The process supervision, workspace bound and raw byte
 # record are foundation primitives, the login-shell environment and the Agent
-# core's profile and transcript vocabulary are `licoup-agent-targets`', and the
+# core's profile and transcript vocabulary are `licoup-agent-lico-core`', and the
 # platform sandbox primitive arrives through `port::sandbox`.
 [features]
 default = []
@@ -36,9 +36,10 @@ licoup-agent-adapter-sdk.workspace = true
 # directory a neighbouring owner would refuse.
 licoup-foundation.workspace = true
 # The Lico-owned Agent core: the profile vocabulary a `--profile` argument names
-# and the persisted-transcript reader a resume is checked against, plus the login
-# shell environment every Agent launch starts from. The core stays its own
-# owner's; this package reads it rather than keeping a second copy.
+# and the persisted-transcript reader a resume is checked against.
+licoup-agent-lico-core.workspace = true
+# The login-shell environment every Agent launch starts from remains owned by
+# target discovery rather than the core runtime.
 licoup-agent-targets.workspace = true
 serde_json.workspace = true
 # The native session identity is a UUID the packaged program resumes by, so the

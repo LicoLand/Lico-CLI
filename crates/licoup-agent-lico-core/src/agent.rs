@@ -3,7 +3,7 @@ use super::loop_::{TurnContext, run_turn};
 use super::profiles::{base_system_prompt, plan_system_prompt};
 use super::tools::{ToolRegistry, read_tool, write_plan_tool};
 use super::transport::LlmTransport;
-use crate::port::AgentTargetPort;
+use crate::port::AgentCorePort;
 use serde_json::{Value, json};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -140,7 +140,7 @@ impl Agent {
 
     pub fn prompt(
         &mut self,
-        port: &AgentTargetPort,
+        port: impl Into<AgentCorePort>,
         user_text: &str,
         mut on_event: impl FnMut(AgentEvent),
     ) -> Result<(), String> {
@@ -161,7 +161,7 @@ impl Agent {
         };
         let result = run_turn(
             TurnContext {
-                port,
+                port: &port.into(),
                 transport: self.transport.as_ref(),
                 model: &self.config.model,
                 system_prompt: system,

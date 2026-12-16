@@ -24,9 +24,7 @@ impl AdapterId {
     }
 }
 
-/// One immutable-by-clone registry. Registration rejects duplicates and
-/// requires each provider to expose both directions before it can be used by
-/// the common application.
+/// Callers must have runtimes; target-only runtimes cannot initiate calls.
 #[derive(Clone, Default)]
 pub struct AdapterRegistry {
     callers: BTreeMap<ProviderId, Arc<dyn McpCallerIntegration>>,
@@ -75,6 +73,21 @@ impl AdapterRegistry {
         Ok(())
     }
 
+    /// Registers a target-only summonable specialist runtime that does not
+    /// initiate inbound MCP subagent calls itself (for example, lightweight
+    /// scout CLIs summoned by the Assistant).
+    pub fn register_runtime(
+        &mut self,
+        runtime: Arc<dyn SubagentRuntimeAdapter>,
+    ) -> Result<(), &'static str> {
+        let provider = runtime.provider_id().clone();
+        if self.runtimes.contains_key(&provider) {
+            return Err("adapter_provider_duplicate");
+        }
+        self.runtimes.insert(provider, runtime);
+        Ok(())
+    }
+
     pub fn caller(&self, provider: &ProviderId) -> Option<Arc<dyn McpCallerIntegration>> {
         self.callers.get(provider).cloned()
     }
@@ -87,10 +100,7 @@ impl AdapterRegistry {
         self.runtimes.keys()
     }
 
-    /// Providers admitted as mesh callers. `register_pair` admits both
-    /// directions together, so this is also the mesh member set: the authority
-    /// for which Agents receive a discovery token and may occupy a Membership
-    /// seat. Ordered by provider id for deterministic publication.
+    /// Only callers receive discovery tokens.
     pub fn caller_providers(&self) -> impl ExactSizeIterator<Item = &ProviderId> {
         self.callers.keys()
     }
@@ -104,6 +114,7 @@ mod tests {
     fn empty_registry_has_no_adapters() {
         let registry = AdapterRegistry::empty();
         assert!(registry.is_empty());
+        assert_eq!(registry.providers().len(), 0);
         assert_eq!(registry.len(), 0);
         assert_eq!(registry.get(AdapterId::new("codex")), None);
         assert_eq!(registry.caller_providers().len(), 0);

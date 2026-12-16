@@ -10,7 +10,6 @@ Updated: 2026-10-03
 | **Ownership and closure rules** | [`crates/licoup-extension-contracts/src/deployment.rs`](../../crates/licoup-extension-contracts/src/deployment.rs) | The closure algorithm, the ownership table and the refusals |
 | **Package lifecycle** | [`crates/licoup/src/platform/extension_packages/`](../../crates/licoup/src/platform/extension_packages) | Install, activation admission, uninstall and storage accounting |
 | **Security and data boundaries** | [SECURITY-AND-DATA-BOUNDARY.md](SECURITY-AND-DATA-BOUNDARY.md) | Trust, consent and data handling |
-| **Current evidence** | [STATUS.md](../STATUS.md) | Implemented and verified capability |
 | **Documentation Index** | [docs/README.md](../README.md) | Complete documentation table of contents |
 
 This document publishes what a distribution may contain, how the install closure

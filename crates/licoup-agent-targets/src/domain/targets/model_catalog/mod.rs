@@ -273,8 +273,19 @@ pub(super) fn model_catalog_for_target(
             sources.insert(devin::DEVIN_CLI_SOURCE.to_string());
         }
         if default_model.is_none() {
-            default_model = devin_configured_default_model(params)
-                .or_else(|| devin_sessions_default_model(params));
+            default_model = devin_configured_default_model(params).or_else(|| {
+                if param_bool(params, "includeHistoryModelCatalog") == Some(false) {
+                    None
+                } else {
+                    devin_sessions_default_model(params)
+                }
+            });
+            if param_bool(params, "nativeModelIds") == Some(true)
+                && entries.is_empty()
+                && let Some(name) = &default_model
+            {
+                add_model_catalog_entry(&mut entries, name, "local-settings", BTreeSet::new());
+            }
         }
     }
 

@@ -10,79 +10,90 @@ impl ConversationStore {
         validate_identifier(conversation_id, "conversation_id")?;
         validate_identifier(&principal.id, "principal_id")?;
         validate_required_text(&principal.display_name, "principal_display_name")?;
-        let now = now_ms();
-        self.with_connection(|connection| {
+        let membership_id = self.with_connection(|connection| {
             let transaction =
                 connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            ensure_conversation(&transaction, conversation_id)?;
-            upsert_principal(&transaction, &principal)?;
-            let existing_active: Option<String> = transaction
-                .query_row(
-                    "SELECT id FROM memberships WHERE conversation_id=?1 AND principal_id=?2 AND status='active'",
-                    params![conversation_id, principal.id],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            if existing_active.is_some() {
-                return Err(anyhow!("membership_already_active"));
-            }
-            let existing_left: Option<String> = transaction
-                .query_row(
-                    "SELECT id FROM memberships
-                     WHERE conversation_id=?1 AND principal_id=?2 AND status='left'
-                     ORDER BY joined_at DESC, id DESC LIMIT 1",
-                    params![conversation_id, principal.id],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            let membership_id = if let Some(membership_id) = existing_left {
-                let active = lifecycle::reactivate_membership();
-                transaction.execute(
-                    "UPDATE memberships
-                     SET status=?2, left_at=NULL, access=?3
-                     WHERE id=?1 AND status=?4",
-                    params![
-                        membership_id,
-                        active.as_str(),
-                        enum_wire(access)?,
-                        super::super::MembershipStatus::Left.as_str()
-                    ],
-                )?;
-                membership_id
-            } else {
-                let membership_id = new_id("membership");
-                transaction.execute(
-                    "INSERT INTO memberships(id, conversation_id, principal_id, access, status, joined_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![
-                        membership_id,
-                        conversation_id,
-                        principal.id,
-                        enum_wire(access)?,
-                        lifecycle::initial_membership().as_str(),
-                        now
-                    ],
-                )?;
-                membership_id
-            };
-            if principal.kind == PrincipalKind::Agent {
-                ensure_membership_profile_default(&transaction, &membership_id, now)?;
-            }
-            append_domain_event(
-                &transaction,
-                conversation_id,
-                EventKind::MembershipChanged,
-                serde_json::json!({
-                    "membershipId": membership_id,
-                    "principalId": principal.id,
-                    "change": "joined",
-                }),
-                now,
-            )?;
-            bump_revision(&transaction, conversation_id, now)?;
+            let id = Self::insert_member(&transaction, conversation_id, &principal, access)?;
             transaction.commit()?;
-            self.membership(conversation_id, &membership_id)
-        })
+            Ok(id)
+        })?;
+        self.membership(conversation_id, &membership_id)
+    }
+
+    pub(super) fn insert_member(
+        transaction: &Connection,
+        conversation_id: &str,
+        principal: &Principal,
+        access: MembershipAccess,
+    ) -> StoreResult<String> {
+        let now = now_ms();
+        ensure_conversation(transaction, conversation_id)?;
+        upsert_principal(transaction, principal)?;
+        let existing_active: Option<String> = transaction
+            .query_row(
+                "SELECT id FROM memberships WHERE conversation_id=?1 AND principal_id=?2 AND status='active'",
+                params![conversation_id, principal.id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if existing_active.is_some() {
+            return Err(anyhow!("membership_already_active"));
+        }
+        let existing_left: Option<String> = transaction
+            .query_row(
+                "SELECT id FROM memberships
+                 WHERE conversation_id=?1 AND principal_id=?2 AND status='left'
+                 ORDER BY joined_at DESC, id DESC LIMIT 1",
+                params![conversation_id, principal.id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let membership_id = if let Some(membership_id) = existing_left {
+            let active = lifecycle::reactivate_membership();
+            transaction.execute(
+                "UPDATE memberships
+                 SET status=?2, left_at=NULL, access=?3
+                 WHERE id=?1 AND status=?4",
+                params![
+                    membership_id,
+                    active.as_str(),
+                    enum_wire(access)?,
+                    super::super::MembershipStatus::Left.as_str()
+                ],
+            )?;
+            membership_id
+        } else {
+            let membership_id = new_id("membership");
+            transaction.execute(
+                "INSERT INTO memberships(id, conversation_id, principal_id, access, status, joined_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    membership_id,
+                    conversation_id,
+                    principal.id,
+                    enum_wire(access)?,
+                    lifecycle::initial_membership().as_str(),
+                    now
+                ],
+            )?;
+            membership_id
+        };
+        if principal.kind == PrincipalKind::Agent {
+            ensure_membership_profile_default(transaction, &membership_id, now)?;
+        }
+        append_domain_event(
+            transaction,
+            conversation_id,
+            EventKind::MembershipChanged,
+            serde_json::json!({
+                "membershipId": membership_id,
+                "principalId": principal.id,
+                "change": "joined",
+            }),
+            now,
+        )?;
+        bump_revision(transaction, conversation_id, now)?;
+        Ok(membership_id)
     }
 
     pub fn leave_member(&self, conversation_id: &str, membership_id: &str) -> StoreResult<()> {

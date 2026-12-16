@@ -1,12 +1,12 @@
 use super::events::AgentEvent;
 use super::tools::ToolRegistry;
 use super::transport::LlmTransport;
-use crate::port::AgentTargetPort;
+use crate::port::AgentCorePort;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) struct TurnContext<'a> {
-    pub port: &'a AgentTargetPort,
+    pub port: &'a AgentCorePort,
     pub transport: &'a dyn LlmTransport,
     pub model: &'a str,
     pub system_prompt: &'a str,
@@ -127,7 +127,7 @@ pub(super) fn run_turn(
 }
 
 fn response_usage(
-    port: &AgentTargetPort,
+    port: &AgentCorePort,
     response: &Value,
     requested_model: &str,
 ) -> Option<AgentEvent> {
@@ -151,7 +151,7 @@ fn response_usage(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::port::AgentTargetPort;
+    use crate::port::AgentCorePort;
 
     /// The usage record a recorded response carries is conversation state, so
     /// the loop reads it through the port. These fixtures answer it with the
@@ -160,10 +160,9 @@ mod tests {
     /// there — `domain/conversation/usage.rs`'s own tests cover every shape
     /// these two used to build, including the private-content canary in
     /// `usage_normalization_preserves_actual_options_without_copying_content`.
-    fn port_returning(extract: crate::port::ExtractTokenUsage) -> AgentTargetPort {
-        AgentTargetPort {
+    fn port_returning(extract: crate::port::ExtractTokenUsage) -> AgentCorePort {
+        AgentCorePort {
             extract_token_usage: extract,
-            ..AgentTargetPort::unavailable()
         }
     }
 

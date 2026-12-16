@@ -24,8 +24,6 @@
 | [MODEL-REGISTRY.zh-CN.md](MODEL-REGISTRY.zh-CN.md) | 标准模型身份、动态目录与用量控制 |
 | [EXTENSION-PLATFORM.md](EXTENSION-PLATFORM.md) | 扩展契约、profiles、生命周期与内核裁决 |
 | [DEPLOYMENT-PROFILES.md](DEPLOYMENT-PROFILES.md) | 安装 profile、安装闭环与各能力归属 |
-| [CONTINUOUS-ASSISTANT.zh-CN.md](CONTINUOUS-ASSISTANT.zh-CN.md) | 持续协作目标语义 |
-| [ASSISTANT-WORKFLOW-CONTROL.zh-CN.md](ASSISTANT-WORKFLOW-CONTROL.zh-CN.md) | 编译器分层、节点发布订阅与优雅干预 |
 | [../protocols/README.md](../protocols/README.md) | 线路协议与产物格式 |
 | [../adrs/README.md](../adrs/README.md) | 架构决策记录 |
 | [../modules/endpoint-collaboration.md](../modules/endpoint-collaboration.md) | 端点协作模块说明 |

@@ -20,6 +20,7 @@ members = [
     "crates/licoup-agent-kimi",
     "crates/licoup-agent-hermes",
     "crates/licoup-agent-kilo",
+    "crates/licoup-agent-lico-core",
     "crates/licoup-agent-lico-agent",
     "crates/licoup-agent-openclaw",
     "crates/licoup-agent-opencode",
@@ -66,6 +67,7 @@ licoup-agent-factory = { path = "crates/licoup-agent-factory", version = "=0.4.0
 licoup-agent-hermes = { path = "crates/licoup-agent-hermes", version = "=0.4.0" }
 licoup-agent-kilo = { path = "crates/licoup-agent-kilo", version = "=0.4.0" }
 licoup-agent-kimi = { path = "crates/licoup-agent-kimi", version = "=0.4.0" }
+licoup-agent-lico-core = { path = "crates/licoup-agent-lico-core", version = "=0.4.0" }
 licoup-agent-lico-agent = { path = "crates/licoup-agent-lico-agent", version = "=0.4.0" }
 licoup-agent-openclaw = { path = "crates/licoup-agent-openclaw", version = "=0.4.0" }
 licoup-agent-opencode = { path = "crates/licoup-agent-opencode", version = "=0.4.0" }

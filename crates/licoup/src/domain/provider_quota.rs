@@ -20,5 +20,27 @@ mod scheduler;
 
 pub use command::snapshot;
 
+pub(crate) fn cached_snapshots() -> std::collections::BTreeMap<&'static str, serde_json::Value> {
+    let now = time::OffsetDateTime::now_utc();
+    crate::platform::client_state::ClientStateStore::portable_read_only()
+        .and_then(|store| persistence::load_retained(&store))
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(provider, state)| {
+            let mut snapshot = state.snapshot?;
+            if snapshot.provider != provider || snapshot.agent_id != provider.agent_id() {
+                return None;
+            }
+            if snapshot.status == contract::QuotaStatus::Live {
+                snapshot.status =
+                    scheduler::status_for(&snapshot.captured_at, snapshot.stale_after_seconds, now);
+            }
+            let mut value = snapshot.wire_value();
+            redaction::redact_outgoing(&mut value);
+            Some((provider.agent_id(), value))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests;

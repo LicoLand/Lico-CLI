@@ -5,7 +5,7 @@
 //! What the host owns arrives from the crates that own it: the process
 //! supervision and raw-execution primitives from `licoup-foundation`, the login
 //! shell environment from `licoup-agent-targets`, the persisted-transcript and
-//! profile vocabulary from the Agent core in `licoup-agent-targets`, and the
+//! profile vocabulary from `licoup-agent-lico-core`, and the
 //! platform sandbox primitive from [`crate::port::sandbox`].
 
 use super::errors::ProtocolFailure;
@@ -14,7 +14,7 @@ use super::sandbox::plan_command;
 use crate::parser::{RpcEffect, RpcParser, encode_request, prompt_request, readiness_request};
 use crate::session;
 use licoup_agent_adapter_sdk::adapters::NativeLineParser;
-use licoup_agent_targets::domain::lico_agent::{Agent, AgentProfileKind};
+use licoup_agent_lico_core::{Agent, AgentProfileKind};
 use licoup_agent_targets::platform::user_shell_environment;
 use licoup_foundation::platform::agent_workspace::{
     default_local_agent_workspace, resolve_local_agent_workspace,
@@ -487,7 +487,7 @@ fn workspace_failure() -> ProtocolFailure {
 ///
 /// The identity rule and the session, transcript and plan layout are this
 /// package's; the data root is the client's, and the persisted transcript is read
-/// through the Agent core in `licoup-agent-targets`, which owns that record.
+/// through `licoup-agent-lico-core`, which owns that record.
 fn prepare_session(session_id: &str) -> Result<(String, bool, PathBuf), ProtocolFailure> {
     let root = portable_data_dir().map_err(|_| session_store_failure())?;
     let prepared = session::prepare(&root, session_id).map_err(session_failure)?;

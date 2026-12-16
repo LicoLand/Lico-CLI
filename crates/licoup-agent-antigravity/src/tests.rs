@@ -162,6 +162,24 @@ fn terminal_classification_reports_timeout_receipt_drift_exit_and_empty_output()
     })
     .unwrap_err();
     assert_eq!(failed.code, "antigravity_cli_turn_failed");
+    assert_eq!(
+        failed.message,
+        "Antigravity CLI exited without a successful turn."
+    );
+
+    let desktop_only = crate::parser::classify_terminal_with_stderr(
+        TerminalFacts {
+            requested_session: RECEIPT_ID,
+            receipt_session: None,
+            output: "",
+            timed_out: false,
+            exit_success: false,
+        },
+        "SendUserMessage failed: not_found: trajectory not found: test: not found",
+    )
+    .unwrap_err();
+    assert_eq!(desktop_only.code, "antigravity_cli_turn_failed");
+    assert!(desktop_only.message.contains("Desktop-only"));
 
     let empty = classify_terminal(TerminalFacts {
         requested_session: RECEIPT_ID,

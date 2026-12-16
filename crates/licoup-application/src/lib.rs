@@ -30,6 +30,7 @@ mod invocation;
 mod ports;
 mod receipt;
 mod result;
+pub mod room;
 
 pub use actor::{ActorClaim, ActorClaimError};
 pub use command::{

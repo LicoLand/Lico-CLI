@@ -4,6 +4,8 @@
 //! module retains only host-specific migration, snapshot authorities, runtime
 //! closures, and the stable FFI-facing re-export.
 
+mod dynamic_room;
+pub(crate) use dynamic_room::diagnostic_summary;
 mod profile_snapshot;
 pub(crate) mod projection_delta;
 pub mod selection_policy;

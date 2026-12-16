@@ -5,8 +5,7 @@ use licoup_foundation::platform::process_supervisor::run_bounded_untrusted_agent
 use std::time::Duration;
 
 const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
-// Product policy: every model-catalog scan waits up to one minute.
-const DEVIN_CLI_MODEL_LOOKUP_TIMEOUT: Duration = Duration::from_secs(60);
+const DEVIN_CLI_MODEL_LOOKUP_TIMEOUT_MS: u64 = 60_000;
 pub(super) const DEVIN_CLI_SOURCE: &str = "devin-cli:models";
 
 pub(super) fn collect_devin_cli_model_catalog(
@@ -34,7 +33,11 @@ pub(super) fn collect_devin_cli_model_catalog(
     crate::platform::user_shell_environment::apply_to_command(&mut command);
     let Ok(output) = run_bounded_untrusted_agent_output(
         &mut command,
-        DEVIN_CLI_MODEL_LOOKUP_TIMEOUT,
+        Duration::from_millis(
+            param_u64(params, "agentCliModelLookupTimeoutMs")
+                .unwrap_or(DEVIN_CLI_MODEL_LOOKUP_TIMEOUT_MS)
+                .clamp(100, DEVIN_CLI_MODEL_LOOKUP_TIMEOUT_MS),
+        ),
         MAX_OUTPUT_BYTES,
     ) else {
         diagnostics.push(json!({"source": DEVIN_CLI_SOURCE, "status": "command-failed"}));
@@ -46,11 +49,40 @@ pub(super) fn collect_devin_cli_model_catalog(
         return false;
     }
     let raw = String::from_utf8_lossy(&output.stdout);
-    if merge_devin_catalog(parse_models_output(&raw), entries, fusion) == 0 {
+    let catalog = if param_bool(params, "nativeModelIds") == Some(true) {
+        dispatch_catalog(&raw)
+    } else {
+        parse_models_output(&raw)
+    };
+    if merge_devin_catalog(catalog, entries, fusion) == 0 {
         diagnostics.push(json!({"source": DEVIN_CLI_SOURCE, "status": "empty"}));
         return false;
     }
     true
+}
+
+// The picker groups effort variants, but Devin's ACP --model argument takes
+// the original table ID. Preserve only rows recognized by the adapter, never
+// synthesize a variant or flatten a Fusion sidekick into a dispatch target.
+fn dispatch_catalog(raw: &str) -> a4aa_devin::models::DevinModelsCatalog {
+    let mut catalog = parse_models_output("");
+    for line in raw.lines() {
+        let Some(id) = line
+            .strip_prefix("  ")
+            .and_then(|row| row.split_whitespace().next())
+        else {
+            continue;
+        };
+        if id.starts_with("fusion-") {
+            continue;
+        }
+        if let Some(mut model) = parse_models_output(line).models.into_iter().next() {
+            model.id = id.to_owned();
+            model.reasoning_efforts.clear();
+            catalog.models.push(model);
+        }
+    }
+    catalog
 }
 
 /// Fusion leads keep their effort/speed selectors; compatible sidekicks
@@ -129,6 +161,21 @@ pub(super) fn devin_sessions_default_model(params: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dispatch_ids_preserve_actual_effort_and_speed_without_creating_extra_variants() {
+        let catalog = dispatch_catalog(
+            "SWE-2 Flash (swe-2-flash)\n  aliases: swe\n  swe-2-flash-high    SWE-2 Flash High [262K]\n  swe-2-flash-max-lightning    SWE-2 Flash Max [262K]\n  swe-2-1    SWE 2.1 [262K]\n  fusion-example-sidekick-swe-2-flash-max    Fusion",
+        );
+        assert_eq!(
+            catalog
+                .models
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>(),
+            ["swe-2-flash-high", "swe-2-flash-max-lightning", "swe-2-1"]
+        );
+    }
 
     #[test]
     fn parses_devin_models_output() {

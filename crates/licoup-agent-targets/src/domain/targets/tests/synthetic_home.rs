@@ -27,11 +27,15 @@ fn the_scan_admits_the_declared_codex_bundle_under_a_synthetic_home() {
     fs::write(&cli, "synthetic packaged Codex entrypoint").unwrap();
 
     let roots = HostRoots::from_home(&home);
+    let native =
+        "Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS";
     // The manifest declares the machine-wide bundle and the same package under
     // the caller's home; only the second one is stated by this synthetic tree.
     assert_eq!(
         agent_binary_dirs("codex", "macos", &roots),
         vec![
+            PathBuf::from("/").join(native),
+            home.join(native),
             PathBuf::from("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin"),
             home.join(CODEX_BUNDLE)
         ]

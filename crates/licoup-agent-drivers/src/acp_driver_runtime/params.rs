@@ -82,7 +82,9 @@ impl ProtocolConfig {
                     ],
                 ),
                 runtime_agent: text_param(params, &["runtimeAgent", "customAgent"]),
-                allow_all,
+                // A turn grant selects allow_once on matching ACP requests;
+                // it must not configure a persistent session-wide permission.
+                allow_all: allow_all.filter(|_| params["approvalScope"] != "turn"),
             },
             allow_all_authorized: allow_all == Some(true),
             mcp_servers: Vec::new(),

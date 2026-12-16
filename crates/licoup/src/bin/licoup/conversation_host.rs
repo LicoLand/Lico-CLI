@@ -14,6 +14,7 @@ use interprocess::local_socket::{
     ListenerNonblockingMode, ListenerOptions, SendHalf, Stream, traits::Listener as _,
     traits::Stream as _,
 };
+use licoup::domain::client_conversation::ConversationService;
 use std::{
     env,
     fs::{self, File, OpenOptions},
@@ -29,9 +30,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::stdio_rpc::{
-    PersistentConversationRuntime, execute_rpc_cli, serve_stdio_rpc_with_persistent_conversation,
-};
+#[cfg(test)]
+use super::stdio_rpc::serve_stdio_rpc_with_persistent_conversation;
+use super::stdio_rpc::{PersistentConversationRuntime, execute_rpc_cli, serve_host_session};
 
 const CONNECT_ATTEMPTS: usize = 80;
 const CONNECT_RETRY: Duration = Duration::from_millis(25);
@@ -64,10 +65,6 @@ fn register_termination_signal_handler() {
 
 #[cfg(not(unix))]
 fn register_termination_signal_handler() {}
-
-pub(super) fn stop_degraded_host() {
-    HOST_STOP_REQUESTED.store(true, Ordering::Release);
-}
 
 pub(super) fn request_host_stop() -> Result<()> {
     // An unlocked owner file is stronger evidence than a socket probe: it
@@ -582,13 +579,16 @@ pub(super) fn serve_host() -> Result<()> {
     let _ = licoup_private_gateway::control::inventory::load_inventory_overlay_if_present(
         &readiness_overlay,
     );
-    let service = match licoup::domain::client_conversation::ConversationService::open(&root) {
-        Ok(service) => service,
-        Err(_) => {
+    let conversation = open_conversation(&root)
+        .inspect_err(|_| {
             eprintln!("Conversation storage unavailable; serving independent operations.");
-            return serve_listener(listener, None, None);
-        }
-    };
+        })
+        .ok();
+    serve_listener(listener, conversation, None)
+}
+
+fn open_conversation(root: &Path) -> Result<(ConversationService, PersistentConversationRuntime)> {
+    let service = ConversationService::open(root)?;
     let runtime = PersistentConversationRuntime::new(service.store().clone());
     let service = super::stdio_rpc::bind_conversation_runtime(service, &runtime, None);
     {
@@ -600,11 +600,8 @@ pub(super) fn serve_host() -> Result<()> {
                 .map_err(|err| err.to_string())
         });
     }
-    // The optional MCP service is not this host's to start. Its package
-    // declares `on-demand` activation, so nothing launches it here: a caller
-    // starts it, an absent or switched-off package starts nothing, and the
-    // client neither bundles it nor keeps a switch that changes that.
-    serve_bound_host(listener, service, runtime, None)
+    // The optional MCP package activates on demand, not when this host opens.
+    Ok((service, runtime))
 }
 
 /// One serialized in-process owner for `attend_due`. The accept loop never
@@ -698,6 +695,64 @@ fn generic_idle_may_exit(runtime_idle: bool, attendance_active: bool) -> bool {
     runtime_idle && !attendance_active
 }
 
+struct BoundConversation {
+    service: ConversationService,
+    runtime: PersistentConversationRuntime,
+    attendance: AttendanceOwner,
+}
+
+impl BoundConversation {
+    fn new(
+        (service, runtime): (ConversationService, PersistentConversationRuntime),
+    ) -> Result<Self> {
+        let attendance = AttendanceOwner::spawn(service.clone())?;
+        Ok(Self {
+            service,
+            runtime,
+            attendance,
+        })
+    }
+}
+
+pub(super) struct HostConversations(Mutex<Option<BoundConversation>>);
+
+impl HostConversations {
+    pub(super) fn request_stop(&self) {
+        // A shutdown-only connection has no session binding. Close admission
+        // on the shared runtime before replying, without opening a store.
+        HOST_STOP_REQUESTED.store(true, Ordering::Release);
+        let slot = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
+        if let Some(bound) = slot.as_ref() {
+            bound.runtime.request_host_stop();
+        }
+    }
+
+    pub(super) fn connect(&self) -> Result<(ConversationService, ConversationClientOwner)> {
+        // Recovery, client admission and shutdown share this lock. Two existing
+        // sessions retrying together must not start competing store owners.
+        let mut slot = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
+        if HOST_STOP_REQUESTED.load(Ordering::Acquire) {
+            return Err(anyhow!("conversation host stopping"));
+        }
+        let bound = match slot.as_ref() {
+            Some(bound) => bound,
+            None => {
+                let root = licoup_foundation::platform::paths::portable_data_dir()?;
+                slot.insert(BoundConversation::new(open_conversation(&root)?)?)
+            }
+        };
+        if HOST_STOP_REQUESTED.load(Ordering::Acquire) || bound.runtime.is_host_stop_requested() {
+            return Err(anyhow!("conversation host stopping"));
+        }
+        bound.runtime.client_connected();
+        Ok((
+            bound.service.clone(),
+            ConversationClientOwner(bound.runtime.clone()),
+        ))
+    }
+}
+
+#[cfg(test)]
 fn serve_bound_host(
     listener: interprocess::local_socket::Listener,
     service: licoup::domain::client_conversation::ConversationService,
@@ -723,10 +778,9 @@ fn serve_listener(
         let interprocess::local_socket::Listener::UdSocket(uds) = &listener;
         uds.as_fd()
     };
-    let attendance = conversation
-        .as_ref()
-        .map(|(service, _)| AttendanceOwner::spawn(service.clone()))
-        .transpose()?;
+    let host = Arc::new(HostConversations(Mutex::new(
+        conversation.map(BoundConversation::new).transpose()?,
+    )));
     let mut sessions = Vec::new();
     let result = loop {
         if let Err(error) = reap_finished_conversation_sessions(&mut sessions) {
@@ -736,9 +790,10 @@ fn serve_listener(
             .as_ref()
             .is_some_and(|flag| flag.load(Ordering::Acquire))
             || HOST_STOP_REQUESTED.load(Ordering::Acquire)
-            || conversation
-                .as_ref()
-                .is_some_and(|(_, runtime)| runtime.is_host_stop_requested())
+            || host.0.try_lock().is_ok_and(|slot| {
+                slot.as_ref()
+                    .is_some_and(|bound| bound.runtime.is_host_stop_requested())
+            })
         {
             break Ok(());
         }
@@ -756,39 +811,20 @@ fn serve_listener(
                 if stream.set_nonblocking(false).is_err() {
                     continue;
                 }
-                let session = conversation.clone();
-                if let Some((_, runtime)) = &session {
-                    runtime.client_connected();
-                }
+                let session = Arc::clone(&host);
                 match thread::Builder::new()
                     .name("conversation-rpc".into())
                     .spawn(move || {
                         let (receiver, sender) = stream.split();
-                        match session {
-                            Some((service, runtime)) => {
-                                let _client = ConversationClientOwner(runtime.clone());
-                                let _ = serve_stdio_rpc_with_persistent_conversation(
-                                    BufReader::new(receiver),
-                                    sender,
-                                    execute_rpc_cli,
-                                    runtime,
-                                    service,
-                                );
-                            }
-                            None => {
-                                let _ = super::stdio_rpc::serve_stdio_rpc(
-                                    BufReader::new(receiver),
-                                    sender,
-                                    execute_rpc_cli,
-                                );
-                            }
-                        }
+                        let _ = serve_host_session(
+                            BufReader::new(receiver),
+                            sender,
+                            execute_rpc_cli,
+                            session,
+                        );
                     }) {
                     Ok(session) => sessions.push(session),
                     Err(_) => {
-                        if let Some((_, runtime)) = &conversation {
-                            runtime.client_disconnected();
-                        }
                         break Err(anyhow!("conversation host session worker failed"));
                     }
                 }
@@ -815,8 +851,13 @@ fn serve_listener(
     // Close admission first, then wait for every admitted turn and RPC session
     // to finish before checkpointing and releasing host ownership. No elapsed
     // time or endpoint probe is used as evidence that writers are quiescent.
-    if let Some((_, runtime)) = &conversation {
-        runtime.request_host_stop();
+    host.request_stop();
+    let conversation = host
+        .0
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .take();
+    if let Some(BoundConversation { runtime, .. }) = &conversation {
         runtime.wait_for_admitted_turns();
         runtime.wait_for_clients_to_disconnect();
     }
@@ -826,10 +867,13 @@ fn serve_listener(
             .map_err(|_| anyhow!("conversation host session worker failed"))
     });
     let checkpoint_result = conversation
-        .map(|(service, _)| service.store().checkpoint())
+        .as_ref()
+        .map(|bound| bound.service.store().checkpoint())
         .transpose()
         .map_err(|_| anyhow!("conversation host checkpoint failed"));
-    let attendance_result = attendance.map(AttendanceOwner::shutdown).transpose();
+    let attendance_result = conversation
+        .map(|bound| bound.attendance.shutdown())
+        .transpose();
     result?;
     session_result?;
     checkpoint_result?;
@@ -852,7 +896,7 @@ fn reap_finished_conversation_sessions(sessions: &mut Vec<thread::JoinHandle<()>
     Ok(())
 }
 
-struct ConversationClientOwner(PersistentConversationRuntime);
+pub(super) struct ConversationClientOwner(pub(super) PersistentConversationRuntime);
 
 impl Drop for ConversationClientOwner {
     fn drop(&mut self) {
@@ -1800,6 +1844,20 @@ mod tests {
         let host_thread =
             thread::spawn(move || serve_bound_host(listener, host_service, host_runtime, None));
 
+        let mut existing = BufReader::new(connect_test_host(&root));
+        let list = serde_json::json!({
+            "jsonrpc": "2.0", "id": "list", "method": "client.conversation.execute",
+            "params": { "action": "conversation.list" },
+        });
+        writeln!(existing.get_mut(), "{list}").unwrap();
+        let mut reply = String::new();
+        existing.read_line(&mut reply).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&reply).unwrap()["result"]["ok"],
+            true
+        );
+        assert!(!runtime.is_host_stop_requested());
+
         let mut stream = connect_test_host(&root);
         let request = serde_json::json!({
             "jsonrpc": "2.0",
@@ -1818,6 +1876,18 @@ mod tests {
         assert!(response.get("error").is_none(), "{response}");
         assert_eq!(response["result"]["status"], "shutdown");
         assert_eq!(response["result"]["host_stop_requested"], true);
+        assert!(
+            runtime.is_host_stop_requested(),
+            "shutdown acknowledged before admission closed"
+        );
+        assert!(
+            runtime
+                .open_turn(&serde_json::json!({
+                    "agent":"fixture-agent", "sessionId":"after-stop", "text":"not admitted"
+                }))
+                .is_err()
+        );
+        drop(existing);
         drop(reader);
 
         // Host thread must terminate after receiving host stop

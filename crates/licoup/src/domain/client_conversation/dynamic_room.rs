@@ -1,0 +1,992 @@
+use super::{
+    ConversationStore, EventKind, EventPartKind, MembershipStatus, NewEventPart, Principal,
+    PrincipalKind, ProfileIntentUpdate,
+};
+use anyhow::{Result, anyhow};
+use serde_json::{Map, Value, json};
+mod sandbox;
+
+pub(super) fn execute(
+    operation: licoup_application::room::RoomOperation,
+    store: &ConversationStore,
+    object: &Map<String, Value>,
+) -> Result<Value> {
+    use licoup_application::room::RoomOperation::*;
+    match operation {
+        Roster => handle_room_roster(object),
+        Summon => handle_room_summon(store, object),
+        Prepare => sandbox::handle_sandbox_prepare(object),
+        Inspect => sandbox::handle_sandbox_inspect(object),
+        Promote => sandbox::handle_sandbox_promote(store, object),
+        Discard => sandbox::handle_sandbox_discard(object),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SummonPosture {
+    Backstage,
+    Workcard,
+    Speech,
+}
+
+impl SummonPosture {
+    pub fn parse(raw: Option<&str>) -> Result<Self> {
+        match raw.map(str::trim).filter(|s| !s.is_empty()) {
+            None | Some("workcard") => Ok(Self::Workcard),
+            Some("backstage") => Ok(Self::Backstage),
+            Some("speech") => Ok(Self::Speech),
+            Some(_) => Err(anyhow!("invalid_summon_posture")),
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Backstage => "backstage",
+            Self::Workcard => "workcard",
+            Self::Speech => "speech",
+        }
+    }
+}
+
+pub fn classify_model_tier(agent_id: &str, model: &str) -> &'static str {
+    let combined = format!(
+        "{}:{}",
+        agent_id.to_ascii_lowercase(),
+        model.to_ascii_lowercase()
+    );
+    if combined.contains("astra")
+        || combined.contains("opus")
+        || combined.contains("pro")
+        || combined.contains("-sol")
+    {
+        "heavy"
+    } else if combined.contains("flash")
+        || combined.contains("mini")
+        || combined.contains("lite")
+        || agent_id.eq_ignore_ascii_case("opencode")
+        || agent_id.eq_ignore_ascii_case("pi")
+    {
+        "scout"
+    } else {
+        "specialist"
+    }
+}
+
+fn default_display_name(agent_id: &str) -> String {
+    match agent_id {
+        "codex" => "Codex".to_owned(),
+        "claude-code" => "Claude Code".to_owned(),
+        "antigravity" => "Antigravity".to_owned(),
+        "opencode" => "OpenCode".to_owned(),
+        "pi" => "Pi Agent".to_owned(),
+        "kimi-code" => "Kimi Code".to_owned(),
+        "kilo-code" => "Kilo Code".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+fn principal(agent_id: &str, display_name: &str) -> Principal {
+    Principal {
+        id: format!("agent:{agent_id}"),
+        kind: PrincipalKind::Agent,
+        display_name: display_name.to_owned(),
+        agent_id: Some(agent_id.to_owned()),
+        created_at_unix_ms: 0,
+    }
+}
+
+pub(super) fn handle_subagent_admit(
+    store: &ConversationStore,
+    object: &Map<String, Value>,
+) -> Result<Value> {
+    let conversation_id = required_str(object, "conversationId")?;
+    let caller_id = required_str(object, "callerMembershipId")?;
+    let agent_id = required_str(object, "agentId")?;
+    let model = optional_str(object, "preferredModel");
+    let conversation = store.get(conversation_id)?;
+    let caller = conversation
+        .memberships
+        .iter()
+        .find(|m| m.id == caller_id && m.status == MembershipStatus::Active)
+        .and_then(|m| m.principal.agent_id.as_deref())
+        .ok_or_else(|| anyhow!("subagent_caller_membership_inactive"))?;
+    let registry = crate::platform::runtime_adapters::production_subagent_registry(
+        crate::target_port::agent_target_port(),
+    );
+    if !registry.caller_providers().any(|p| p.as_str() == caller) {
+        return Err(anyhow!("subagent_caller_invalid"));
+    }
+    if !registry.providers().any(|p| p.as_str() == agent_id) {
+        return Err(anyhow!("subagent_target_invalid"));
+    }
+    let membership_id = store.admit_specialist(
+        conversation_id,
+        Some((caller_id, caller)),
+        principal(agent_id, &default_display_name(agent_id)),
+        &ProfileIntentUpdate {
+            preferred_model: model.map(str::to_owned),
+            preferred_reasoning_effort: optional_str(object, "preferredReasoningEffort")
+                .map(str::to_owned),
+            preferred_permission_mode: optional_str(object, "preferredPermissionMode")
+                .map(str::to_owned),
+            ..Default::default()
+        },
+        optional_str(object, "workingDirectory"),
+    )?;
+    Ok(json!({"membershipId":membership_id}))
+}
+
+pub(super) fn handle_subagent_binding_set(
+    store: &ConversationStore,
+    object: &Map<String, Value>,
+) -> Result<Value> {
+    let session_id = optional_str(object, "runtimeSessionId");
+    let working_directory = optional_str(object, "workingDirectory");
+    if session_id.is_none() && working_directory.is_none() {
+        return Err(anyhow!("invalid_request"));
+    }
+    store.set_subagent_binding(
+        required_str(object, "conversationId")?,
+        required_str(object, "membershipId")?,
+        session_id,
+        working_directory,
+    )?;
+    Ok(json!({"ok":true}))
+}
+
+fn roster_models(agent_id: &str, catalog: Option<&Value>) -> Vec<Value> {
+    catalog
+        .and_then(|v| v["models"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let id = entry
+                .as_str()
+                .or_else(|| entry["name"].as_str())
+                .or_else(|| entry["id"].as_str())
+                .filter(|id| !id.is_empty())?;
+            let mut model =
+                json!({"id":id,"tier":classify_model_tier(agent_id,id),"sandboxOptional":true});
+            if let Some(efforts) = entry["reasoningEfforts"]
+                .as_array()
+                .filter(|items| !items.is_empty())
+            {
+                model["reasoningEfforts"] = json!(efforts);
+            }
+            Some(model)
+        })
+        .collect()
+}
+
+pub(super) fn handle_room_roster(object: &Map<String, Value>) -> Result<Value> {
+    crate::agent_port::install();
+    let quota = crate::domain::provider_quota::cached_snapshots();
+    let targets = licoup_agent_targets::domain::targets::conversation_targets_with_models(
+        &crate::target_port::agent_target_port(),
+        object
+            .get("refreshModels")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    )
+    .unwrap_or_default();
+    let specialists: Vec<_> = targets
+        .into_iter()
+        .map(|entry| {
+            let id = entry.target.as_str();
+            let models = roster_models(id, entry.model_catalog.as_ref());
+            let default_tier = models
+                .first()
+                .and_then(|model| model["tier"].as_str())
+                .unwrap_or_else(|| classify_model_tier(id, ""));
+            json!({
+                "agentId": id,
+                "displayName": entry.label,
+                "status": entry.status,
+                "configured": entry.configured,
+                "roleTier": default_tier,
+                "sandboxOptional": true,
+                "models": models,
+                "quotaSnapshot": quota.get(id),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "schemaVersion":"licoup.dynamic-room.roster.v1", "specialists":specialists,
+        "quotaSnapshots":quota.values().collect::<Vec<_>>(),
+        "sandboxes":sandbox::list_sandboxes(optional_str(object,"conversationId")).unwrap_or_default()
+    }))
+}
+
+fn part(kind: EventPartKind, content: String) -> NewEventPart {
+    NewEventPart {
+        id: String::new(),
+        kind,
+        content,
+    }
+}
+const SUMMON_TIMEOUT_MS: u64 = 600_000;
+const READ_ONLY_BOUNDARY: &str = "[READ-ONLY SPECIALIST TURN: Inspect and report only. Do not create, modify, or delete any files or run mutating commands.]";
+
+fn apply_turn_policy(
+    params: &mut Value,
+    agent: &str,
+    object: &Map<String, Value>,
+    read_only: bool,
+) {
+    let timeout = object
+        .get("timeoutMs")
+        .and_then(Value::as_u64)
+        .unwrap_or(SUMMON_TIMEOUT_MS);
+    params["timeoutMs"] = json!(timeout);
+    if timeout == 0 {
+        params["timeoutUnbounded"] = json!(true);
+    }
+    let permission = optional_str(object, "permissionMode");
+    let interactive = matches!(permission, Some("ask" | "normal" | "plan"));
+    if !interactive {
+        params["allowAll"] = json!(true);
+        params["approvalScope"] = json!("turn");
+    }
+    if agent.eq_ignore_ascii_case("codex") {
+        if read_only || permission == Some("plan") {
+            params["sandbox"] = json!("read-only");
+            params["approvalPolicy"] = json!("never");
+        } else if !interactive {
+            let sandbox = match permission {
+                None
+                | Some("auto" | "autonomous" | "workspace-write" | "accept-edits" | "smart") => {
+                    "workspace-write"
+                }
+                Some("bypass" | "danger-full-access" | "dangerous") => "danger-full-access",
+                Some(mode) => mode,
+            };
+            params["sandbox"] = json!(sandbox);
+            params["approvalPolicy"] = json!("never");
+        }
+    } else if agent == "devin" {
+        params["permissionMode"] = json!(match permission {
+            Some("ask" | "plan" | "normal") => "normal",
+            Some("workspace-write" | "accept-edits") => "accept-edits",
+            None | Some("auto" | "autonomous" | "bypass") => "autonomous",
+            Some("smart") => "smart",
+            Some("dangerous" | "danger-full-access") => "dangerous",
+            _ => "normal",
+        });
+    } else if let Some(mode) = permission {
+        params["permissionMode"] = json!(mode);
+    }
+}
+
+fn handle_room_summon(store: &ConversationStore, object: &Map<String, Value>) -> Result<Value> {
+    summon_with(store, object, crate::agent_port::send)
+}
+
+fn summon_with(
+    store: &ConversationStore,
+    object: &Map<String, Value>,
+    send: impl FnOnce(&Value) -> Result<Value, crate::platform::runtime_adapters::RuntimeAdapterError>,
+) -> Result<Value> {
+    let conversation_id = required_str(object, "conversationId")?;
+    let agent_id = required_str(object, "agentId")?;
+    let prompt = required_str(object, "prompt")?;
+    let model = optional_str(object, "model");
+    let reasoning_effort = optional_str(object, "reasoningEffort");
+    let posture = SummonPosture::parse(optional_str(object, "posture"))?;
+    let sandbox_id = optional_str(object, "sandboxId");
+    let read_only = object
+        .get("readOnly")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let dry_run = object
+        .get("dryRun")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let fresh = object.get("freshSession") == Some(&Value::Bool(true));
+    let read_only_mode = read_only.then_some(if agent_id.eq_ignore_ascii_case("codex") {
+        "native"
+    } else {
+        "advisory"
+    });
+    let source_event_ids: Vec<String> = object
+        .get("sourceEventIds")
+        .map(|v| serde_json::from_value(v.clone()))
+        .transpose()
+        .map_err(|_| anyhow!("invalid_request"))?
+        .unwrap_or_default();
+    let assembled_prompt =
+        assemble_context_packet(store, conversation_id, &source_event_ids, prompt)?;
+    let assembled_prompt = if read_only_mode == Some("advisory") {
+        format!("{READ_ONLY_BOUNDARY}\n\n{assembled_prompt}")
+    } else {
+        assembled_prompt
+    };
+    let sandbox = sandbox_id
+        .map(|_| sandbox::for_summon(object))
+        .transpose()?;
+    let effective_cwd = sandbox
+        .as_ref()
+        .map(|manifest| manifest.working_directory.as_str())
+        .or_else(|| optional_str(object, "workingDirectory"));
+    if effective_cwd.is_some_and(|cwd| !std::path::Path::new(cwd).is_absolute()) {
+        return Err(anyhow!("invalid_working_directory"));
+    }
+    let display_label = optional_str(object, "displayName")
+        .map(str::to_owned)
+        .unwrap_or_else(|| default_display_name(agent_id));
+    let membership_id = store.admit_specialist(
+        conversation_id,
+        None,
+        principal(agent_id, &display_label),
+        &ProfileIntentUpdate::default(),
+        None,
+    )?;
+    let summon_id = format!("summon:{}", uuid::Uuid::new_v4().simple());
+    let summon_meta = json!({
+        "kind": "dynamic-room.summon",
+        "summonId": summon_id,
+        "agentId": agent_id,
+        "displayName": display_label,
+        "membershipId": membership_id,
+        "model": model,
+        "posture": posture.as_str(),
+        "sandboxId": sandbox_id,
+        "sourceEventIds": source_event_ids,
+    });
+
+    let mut notice = vec![part(EventPartKind::Metadata, summon_meta.to_string())];
+    if posture != SummonPosture::Backstage {
+        let action = if posture == SummonPosture::Speech {
+            "speak"
+        } else {
+            "work on a task"
+        };
+        notice.push(part(
+            EventPartKind::Text,
+            format!("The assistant invited {display_label} to {action}."),
+        ));
+    }
+    store.append_event(
+        conversation_id,
+        None,
+        EventKind::Availability,
+        &notice,
+        Some("dynamic-room.summon"),
+        Some(&summon_id),
+        true,
+    )?;
+
+    // Never resume a writable session inside a read-only or isolated turn.
+    let prior_session_id = if sandbox_id.is_none() && !read_only && !dry_run && !fresh {
+        store
+            .private_runtime_binding(conversation_id, &membership_id)?
+            .filter(|binding| binding.working_directory.as_deref() == effective_cwd)
+            .map(|binding| binding.runtime_session_id)
+            .filter(|id| !id.is_empty())
+    } else {
+        None
+    };
+    let mut escalation = None;
+    let (ok, output_text, returned_session_id, failure) = if dry_run {
+        (
+            true,
+            format!(
+                "[dry-run:{}:{posture_str}] received {} bytes",
+                agent_id,
+                assembled_prompt.len(),
+                posture_str = posture.as_str()
+            ),
+            None,
+            None,
+        )
+    } else {
+        let mut params = json!({
+            "agent": agent_id,
+            "agentId": agent_id,
+            "text": assembled_prompt,
+        });
+        if let Some(m) = model {
+            params["model"] = json!(m);
+        }
+        if let Some(effort) = reasoning_effort {
+            params["reasoningEffort"] = json!(effort);
+        }
+        if let Some(cwd) = effective_cwd {
+            params["workingDirectory"] = json!(cwd);
+            params["cwd"] = json!(cwd);
+        }
+        if let Some(sid) = prior_session_id.as_deref().filter(|s| !s.is_empty()) {
+            params["sessionId"] = json!(sid);
+        }
+        apply_turn_policy(&mut params, agent_id, object, read_only);
+        match send(&params) {
+            Ok(response) => {
+                escalation = specialist_escalation(agent_id, &response);
+                let turn_ok = response.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                let text = response
+                    .get("output")
+                    .or_else(|| response.get("reply"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let next_sid = response
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .or_else(|| response.pointer("/error/sessionId").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let text = if escalation.is_some()
+                    && serde_json::from_str::<Value>(&text)
+                        .ok()
+                        .is_some_and(|value| value.get("escalation").is_some())
+                {
+                    escalation
+                        .as_ref()
+                        .and_then(|value| value["reason"].as_str())
+                        .unwrap_or_default()
+                        .to_owned()
+                } else {
+                    text
+                };
+                let failure = (!turn_ok).then(|| summon_failure_from_response(&response));
+                (turn_ok, text, next_sid, failure)
+            }
+            Err(_) => (
+                false,
+                String::new(),
+                None,
+                Some(json!({
+                    "code": "summon_dispatch_rejected",
+                    "stage": "room/summon/dispatch",
+                    "message": "The specialist could not be started.",
+                })),
+            ),
+        }
+    };
+
+    if ok
+        && escalation.is_none()
+        && sandbox_id.is_none()
+        && !read_only
+        && let Some(session) = returned_session_id.as_deref()
+    {
+        store.set_subagent_binding(
+            conversation_id,
+            &membership_id,
+            Some(session),
+            effective_cwd,
+        )?;
+    }
+    let inspection = sandbox.as_ref().map(sandbox::inspect).transpose();
+    let (sandbox_inspection, failure) = match inspection {
+        Ok(value) => (value, failure),
+        Err(_) => (
+            None,
+            failure.or_else(|| Some(json!({"code":"sandbox_inspection_failed"}))),
+        ),
+    };
+    let escalation = escalation.or_else(|| scope_escalation(agent_id, sandbox_inspection.as_ref()));
+    let ok = ok && failure.is_none() && escalation.is_none();
+    let changed = sandbox_inspection.as_ref().map(|v| &v["changedFiles"]);
+    let stat = sandbox_inspection.as_ref().map(|v| &v["diffStat"]);
+    let mut turn_meta = json!({
+        "kind": "dynamic-room.specialist-turn",
+        "summonId": summon_id,
+        "agentId": agent_id,
+        "displayName": display_label,
+        "membershipId": membership_id,
+        "model": model,
+        "posture": posture.as_str(),
+        "sandboxId": sandbox_id,
+        "ok": ok,
+        "failure": failure,
+        "escalation": escalation,
+        "changedFiles":changed.cloned().unwrap_or_else(||json!([])),
+        "diffStat":stat.and_then(Value::as_str).unwrap_or_default(),
+    });
+
+    if let Some(mode) = read_only_mode {
+        turn_meta["readOnlyMode"] = json!(mode);
+    }
+    let mut parts = vec![part(EventPartKind::Metadata, turn_meta.to_string())];
+    let (kind, cause) = match posture {
+        SummonPosture::Backstage => (EventKind::Availability, "dynamic-room.backstage"),
+        SummonPosture::Workcard | SummonPosture::Speech => {
+            let visible_text = if output_text.trim().is_empty() {
+                if ok {
+                    format!("{display_label} completed the task.")
+                } else {
+                    format!("{display_label} could not complete the task.")
+                }
+            } else {
+                output_text.clone()
+            };
+            parts.push(part(EventPartKind::Text, visible_text));
+            if let Some(failure) = failure.as_ref() {
+                parts.push(part(EventPartKind::Diagnostic, failure.to_string()));
+            }
+            (EventKind::Message, "dynamic-room.turn")
+        }
+    };
+    let recorded_event = store.append_event(
+        conversation_id,
+        Some(&membership_id),
+        kind,
+        &parts,
+        Some(cause),
+        Some(&summon_id),
+        true,
+    )?;
+
+    Ok(json!({
+        "ok": ok,
+        "conversationId": conversation_id,
+        "membershipId": membership_id,
+        "agentId": agent_id,
+        "model": model,
+        "posture": posture.as_str(),
+        "eventId": recorded_event.id,
+        "readOnlyMode":read_only_mode,
+        "summonId": summon_id,
+        "output": output_text,
+        "failure": failure,
+        "escalation": escalation,
+        "sessionId": returned_session_id.or(prior_session_id),
+        "sandbox": sandbox_inspection,
+    }))
+}
+
+/// Provider diagnostics are not assistant content. Keep a short first sentence,
+/// never an attached response, URL, header, credential or request context.
+pub(crate) fn diagnostic_summary(raw: &str) -> Option<&str> {
+    let first = raw.lines().next()?.trim();
+    let text = first
+        .split_once(". ")
+        .map(|(prefix, _)| &first[..=prefix.len()])
+        .unwrap_or(first);
+    let lower = text.to_ascii_lowercase();
+    if text.is_empty()
+        || text.len() > 240
+        || text.contains([
+            '@', '/', '\\', '{', '}', '[', ']', '<', '>', '=', '?', '&', '`', '"',
+        ])
+        || text.chars().any(char::is_control)
+        || [
+            "bearer",
+            "token",
+            "credential",
+            "authorization",
+            "secret",
+            "cookie",
+            "password",
+            "api key",
+            "api_key",
+            "api-key",
+            "request id",
+            "request-id",
+            "request_id",
+            "requestid",
+            "sessionid",
+            "access key",
+            "authentication header",
+            "billing.",
+            "account.",
+            "sk-",
+            "ghp_",
+            "http:",
+            "https:",
+            "www.",
+            "response.body",
+        ]
+        .iter()
+        .any(|key| lower.contains(key))
+        || text
+            .split_whitespace()
+            .any(|word| word.len() > 42 || word.chars().filter(char::is_ascii_digit).count() > 6)
+    {
+        return None;
+    }
+    Some(text)
+}
+
+fn scope_summary(scope: &Value) -> Option<Value> {
+    let safe = |text: &str| {
+        (!text.starts_with('/')
+            && !text.contains("..")
+            && text.len() <= 160
+            && text
+                .split('/')
+                .all(|segment| diagnostic_summary(segment) == Some(segment)))
+        .then(|| json!(text))
+    };
+    if let Some(text) = scope.as_str() {
+        return safe(text);
+    }
+    let items = scope
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .filter_map(safe)
+        .collect::<Vec<_>>();
+    (!items.is_empty()).then_some(Value::Array(items))
+}
+fn specialist_escalation(agent: &str, response: &Value) -> Option<Value> {
+    let reported = response["output"]
+        .as_str()
+        .filter(|s| s.trim_start().starts_with('{'))
+        .and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let request = response
+        .get("escalation")
+        .filter(|v| v.is_object())
+        .or_else(|| {
+            reported
+                .as_ref()?
+                .get("escalation")
+                .filter(|v| v.is_object())
+        });
+    let error = &response["error"];
+    let code = error["code"].as_str().unwrap_or_default();
+    let kind = if let Some(kind) = request
+        .and_then(|v| v["kind"].as_str())
+        .filter(|s| matches!(*s, "scope" | "permission" | "blocked"))
+    {
+        kind
+    } else if error["userInteractionRequired"] == true
+        || code.contains("permission")
+        || code.contains("approval")
+    {
+        "permission"
+    } else if code.contains("scope") {
+        "scope"
+    } else if response["turnStatus"] == "blocked"
+        || error["turnStatus"] == "blocked"
+        || code.contains("blocked")
+    {
+        "blocked"
+    } else {
+        return None;
+    };
+    let reason = request
+        .and_then(|v| v["reason"].as_str())
+        .or_else(|| error["message"].as_str())
+        .and_then(diagnostic_summary)
+        .unwrap_or("The specialist needs an Assistant decision.");
+    let scope = request
+        .and_then(|v| v.get("requestedScope"))
+        .or_else(|| error.get("requestedScope"))
+        .or_else(|| error.get("toolName"))
+        .or_else(|| error.get("requestMethod"))
+        .and_then(scope_summary);
+    Some(json!({"kind":kind,"specialist":agent,"reason":reason,"requestedScope":scope}))
+}
+
+fn scope_escalation(agent: &str, inspection: Option<&Value>) -> Option<Value> {
+    let violations = inspection?["scopeViolations"].as_array()?;
+    if violations.is_empty() {
+        return None;
+    }
+    let paths: Vec<_> = violations
+        .iter()
+        .filter_map(Value::as_str)
+        .filter_map(|v| v.split_once(':').map(|(_, path)| path))
+        .collect();
+    Some(json!({"kind":"scope","specialist":agent,
+        "reason":"The workspace contains changes outside the permitted scope.","requestedScope":paths}))
+}
+
+fn assemble_context_packet(
+    store: &ConversationStore,
+    conversation_id: &str,
+    source_event_ids: &[String],
+    instruction: &str,
+) -> Result<String> {
+    if source_event_ids.is_empty() {
+        return Ok(instruction.to_owned());
+    }
+    let mut packet = String::from("[Room Context Packet — Original Referenced Events]\n");
+    for event_id in source_event_ids {
+        let event = store
+            .event(conversation_id, event_id)?
+            .ok_or_else(|| anyhow!("conversation_event_not_found"))?;
+        let excerpt = event
+            .parts
+            .iter()
+            .filter(|part| part.kind == EventPartKind::Text)
+            .map(|part| part.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if excerpt.trim().is_empty() {
+            return Err(anyhow!("conversation_event_not_found"));
+        }
+        packet.push_str(&format!("--- Event {event_id} ---\n{excerpt}\n"));
+    }
+    packet.push_str("--- End Room Context Packet ---\n\n");
+    packet.push_str(instruction);
+    Ok(packet)
+}
+
+fn required_str<'a>(object: &'a Map<String, Value>, key: &str) -> Result<&'a str> {
+    object
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("invalid_request"))
+}
+
+/// The driver's sanitized terminal failure, reduced to the fields an Assistant
+/// needs to decide between retry, re-route, and escalation.
+fn summon_failure_from_response(response: &Value) -> Value {
+    let error = &response["error"];
+    let field = |key: &str| error[key].as_str().and_then(diagnostic_summary);
+    json!({
+        "code":field("code").unwrap_or("specialist_turn_failed"),
+        "name":field("component").or_else(||field("name")),
+        "stage":error["stage"].as_str().and_then(|v|scope_summary(&json!(v))),
+        "message":field("message").unwrap_or("The specialist could not complete the turn."),
+        "rootCause":field("rootCause"),
+        "recovery":field("recovery"),
+        "turnStatus":response["turnStatus"].as_str().and_then(diagnostic_summary),
+        "statusCode":response["statusCode"].as_i64(),
+        "retryAfterMs":error["retryAfterMs"].as_u64(),
+        "isRetryable":error["isRetryable"].as_bool().or_else(||error["retryable"].as_bool()),
+    })
+}
+
+fn optional_str<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+    object
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn specialist_policy_keeps_interactive_requests_explicit_and_zero_unbounded() {
+        let policy = |agent: &str, object: Value| {
+            let mut params = json!({});
+            apply_turn_policy(&mut params, agent, object.as_object().unwrap(), false);
+            params
+        };
+        assert_eq!(
+            policy("codex", json!({})),
+            json!({"allowAll":true,"approvalScope":"turn","approvalPolicy":"never","sandbox":"workspace-write","timeoutMs":600000})
+        );
+        for mode in ["ask", "plan", "normal"] {
+            let request = policy("devin", json!({"permissionMode":mode,"timeoutMs":0}));
+            assert_eq!(
+                request,
+                json!({"permissionMode":"normal","timeoutMs":0,"timeoutUnbounded":true})
+            );
+        }
+        for mode in ["auto", "autonomous", "bypass", "workspace-write"] {
+            let request = policy("devin", json!({"permissionMode":mode}));
+            assert_eq!(request["allowAll"], true);
+            assert_eq!(
+                request["permissionMode"],
+                if mode == "workspace-write" {
+                    "accept-edits"
+                } else {
+                    "autonomous"
+                }
+            );
+            let codex = policy("codex", json!({"permissionMode":mode}));
+            assert_eq!(
+                codex["sandbox"],
+                if mode == "bypass" {
+                    "danger-full-access"
+                } else {
+                    "workspace-write"
+                }
+            );
+            assert_eq!(codex["approvalPolicy"], "never");
+        }
+        for mode in ["normal", "ask"] {
+            assert!(
+                policy("codex", json!({"permissionMode":mode}))
+                    .get("approvalPolicy")
+                    .is_none()
+            );
+        }
+        for mode in ["smart", "dangerous", "accept-edits"] {
+            let request = policy("devin", json!({"permissionMode":mode}));
+            assert_eq!(request["permissionMode"], mode);
+            assert_eq!(request["approvalScope"], "turn");
+        }
+    }
+
+    #[test]
+    fn provider_diagnostics_drop_unstructured_details_without_hiding_retry_advice() {
+        let outcome = json!({"statusCode":429,"error":{"code":"rate_limited","component":"RateLimit",
+            "message":"Too many requests. Extra provider details","retryAfterMs":250,"retryable":true,
+            "recovery":{"private":"not allowed"},"context":"not allowed"}});
+        let failure = summon_failure_from_response(&outcome);
+        assert_eq!(failure["name"], "RateLimit");
+        assert_eq!(failure["message"], "Too many requests.");
+        assert_eq!(failure["retryAfterMs"], 250);
+        assert_eq!(failure["isRetryable"], true);
+        assert_eq!(failure["statusCode"], 429);
+        assert!(!failure.to_string().contains("not allowed"));
+        for text in [
+            "hidden/metadata",
+            "request ID omitted",
+            "credential material",
+            "key=value",
+        ] {
+            assert_eq!(diagnostic_summary(text), None);
+        }
+    }
+
+    #[test]
+    fn fresh_specialists_rotate_only_successful_bindings_and_read_only_never_resumes() {
+        let store = ConversationStore::open_in_memory().unwrap();
+        let conversation = store
+            .create_conversation(
+                "Room",
+                Principal {
+                    id: "human:owner".into(),
+                    kind: PrincipalKind::Human,
+                    display_name: "Owner".into(),
+                    agent_id: None,
+                    created_at_unix_ms: 0,
+                },
+            )
+            .unwrap();
+        let mut args =
+            json!({"conversationId":conversation.id,"agentId":"devin","prompt":"Review"});
+        let first = summon_with(&store, args.as_object().unwrap(), |params| {
+            assert_eq!(params["permissionMode"], "autonomous");
+            assert_eq!(params["allowAll"], true);
+            Ok(json!({"ok":true,"sessionId":"session-one","output":"first"}))
+        })
+        .unwrap();
+        args["freshSession"] = json!(true);
+        for ok in [false, true] {
+            summon_with(&store, args.as_object().unwrap(), |params| {
+                assert!(params.get("sessionId").is_none());
+                Ok(json!({"ok":ok,"sessionId":"session-two","output":"second"}))
+            })
+            .unwrap();
+            let binding = store
+                .private_runtime_binding(&conversation.id, first["membershipId"].as_str().unwrap())
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                binding.runtime_session_id,
+                if ok { "session-two" } else { "session-one" }
+            );
+        }
+        args["freshSession"] = json!(false);
+        args["readOnly"] = json!(true);
+        for agent in ["devin", "opencode", "codex"] {
+            args["agentId"] = json!(agent);
+            let result = summon_with(&store, args.as_object().unwrap(), |params| {
+                assert!(params.get("sessionId").is_none());
+                if agent == "codex" {
+                    assert_eq!(params["sandbox"], "read-only");
+                    assert_eq!(params["text"], "Review");
+                } else {
+                    assert_eq!(params["text"], format!("{READ_ONLY_BOUNDARY}\n\nReview"));
+                }
+                Ok(json!({"ok":true,"sessionId":"read-only","output":"inspection"}))
+            })
+            .unwrap();
+            let expected = if agent == "codex" {
+                "native"
+            } else {
+                "advisory"
+            };
+            assert_eq!(result["readOnlyMode"], expected);
+            let event = store
+                .event(&conversation.id, result["eventId"].as_str().unwrap())
+                .unwrap()
+                .unwrap();
+            let meta: Value = serde_json::from_str(&event.parts[0].content).unwrap();
+            assert_eq!(meta["readOnlyMode"], expected);
+        }
+        args["agentId"] = json!("devin");
+        args["readOnly"] = json!(false);
+        summon_with(&store, args.as_object().unwrap(), |params| {
+            assert_eq!(params["sessionId"], "session-two");
+            Ok(json!({"ok":true,"output":"resumed"}))
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn context_uses_only_selected_text_parts_in_requested_order() {
+        let store = ConversationStore::open_in_memory().unwrap();
+        let create = |title| {
+            store
+                .create_conversation(
+                    title,
+                    Principal {
+                        id: "human:local".into(),
+                        kind: PrincipalKind::Human,
+                        display_name: "Owner".into(),
+                        agent_id: None,
+                        created_at_unix_ms: 0,
+                    },
+                )
+                .unwrap()
+                .id
+        };
+        let room = create("Room");
+        let other = create("Other");
+        let post = |parts: &[NewEventPart]| {
+            store
+                .append_event(&room, None, EventKind::Message, parts, None, None, true)
+                .unwrap()
+                .id
+        };
+        let first = post(&[
+            part(EventPartKind::Text, "first".into()),
+            part(EventPartKind::Metadata, "private".into()),
+            part(EventPartKind::Text, "second".into()),
+        ]);
+        post(&[part(EventPartKind::Text, "not requested".into())]);
+        let last = post(&[part(EventPartKind::Text, "last".into())]);
+        let packet =
+            assemble_context_packet(&store, &room, &[last.clone(), first.clone()], "review")
+                .unwrap();
+        assert_eq!(
+            packet,
+            format!(
+                "[Room Context Packet — Original Referenced Events]\n--- Event {last} ---\nlast\n--- Event {first} ---\nfirst\nsecond\n--- End Room Context Packet ---\n\nreview"
+            )
+        );
+        assert!(assemble_context_packet(&store, &other, &[first], "review").is_err());
+    }
+
+    #[test]
+    fn specialist_permission_and_blocked_conditions_go_to_the_assistant() {
+        let permission=specialist_escalation("codex",&json!({"error":{
+            "code":"native_prompt","message":"Please allow this edit.","userInteractionRequired":true,
+            "requestMethod":"edit", "sessionId":"private"
+        }})).unwrap();
+        assert_eq!(
+            permission,
+            json!({"kind":"permission","specialist":"codex","reason":"Please allow this edit.","requestedScope":"edit"})
+        );
+        let report = json!({"escalation":{"kind":"blocked","reason":"Needs a decision","requestedScope":["src"]}});
+        assert_eq!(
+            specialist_escalation("pi", &json!({"output":report.to_string()})).unwrap(),
+            json!({"kind":"blocked","specialist":"pi","reason":"Needs a decision","requestedScope":["src"]})
+        );
+        assert!(specialist_escalation("codex", &json!({"output":"A normal reply"})).is_none());
+    }
+
+    #[test]
+    fn model_cost_is_advisory_even_for_astra() {
+        assert_eq!(classify_model_tier("opencode", "flash"), "scout");
+        assert_eq!(classify_model_tier("codex", "GPT-6.3-ASTRA"), "heavy");
+        assert_eq!(
+            roster_models("codex", Some(&json!({"models":["astra"]})))[0]["sandboxOptional"],
+            true
+        );
+    }
+}

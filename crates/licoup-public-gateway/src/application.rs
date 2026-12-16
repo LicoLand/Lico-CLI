@@ -8,14 +8,9 @@ use std::sync::{Arc, Mutex};
 pub const PROTOCOL_REVISION: &str = "2025-06-18";
 pub const SERVER_NAME: &str = "lico-up-subagents";
 pub const SERVER_VERSION: &str = "0.14.0";
-pub const MAX_MCP_FRAME_BYTES: usize = 64 * 1024;
-pub const REMOTE_TOOL_NAMES: &[&str] = &[
-    "lico_subagents_list",
-    "lico_subagent_probe",
-    "lico_subagent_delegate",
-    "lico_subagent_continue",
-    "lico_subagent_cancel",
-];
+pub use crate::MAX_MCP_FRAME_BYTES;
+pub use crate::tool_catalog::REMOTE_TOOL_NAMES;
+use crate::tool_catalog::admitted_catalog;
 pub const TOOL_NAMES: &[&str] = REMOTE_TOOL_NAMES;
 
 pub fn server_definition() -> McpServerDefinition {
@@ -158,26 +153,6 @@ pub fn production_application() -> Result<SubagentMcpApplication> {
     })
 }
 
-fn admitted_catalog(value: &Value) -> Result<Vec<Value>> {
-    let tools = value
-        .get("tools")
-        .and_then(Value::as_array)
-        .ok_or_else(|| anyhow!("mcp_cli_catalog_invalid"))?;
-    REMOTE_TOOL_NAMES
-        .iter()
-        .map(|name| {
-            let mut matches = tools.iter().filter(|tool| tool["name"] == *name);
-            let tool = matches
-                .next()
-                .filter(|tool| tool["inputSchema"].is_object())
-                .ok_or_else(|| anyhow!("mcp_cli_catalog_invalid"))?;
-            if matches.next().is_some() {
-                return Err(anyhow!("mcp_cli_catalog_invalid"));
-            }
-            Ok(tool.clone())
-        })
-        .collect()
-}
 impl SubagentMcpApplication {
     pub fn caller_providers(&self) -> Vec<String> {
         self.callers.as_ref().clone()
@@ -189,15 +164,16 @@ impl McpApplication for SubagentMcpApplication {
         self.catalog.as_ref().clone()
     }
     fn has_tool(&self, name: &str) -> bool {
-        REMOTE_TOOL_NAMES.contains(&name)
+        self.catalog.iter().any(|tool| tool["name"] == name)
     }
     fn validate_tool_arguments(&self, name: &str, arguments: &Map<String, Value>) -> bool {
-        REMOTE_TOOL_NAMES.contains(&name)
-            && self
-                .catalog
-                .iter()
-                .find(|tool| tool["name"] == name)
-                .is_some_and(|tool| valid_arguments(&tool["inputSchema"], arguments))
+        if let Some(descriptor) = licoup_application::room::RoomCapability::by_name(name) {
+            return self.has_tool(name) && descriptor.accepts(arguments, false);
+        }
+        self.catalog
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .is_some_and(|tool| valid_arguments(&tool["inputSchema"], arguments))
     }
     fn call_tool(
         &self,
@@ -226,7 +202,7 @@ impl SubagentMcpApplication {
         name: &str,
         arguments: &Map<String, Value>,
     ) -> Result<Value, McpApplicationError> {
-        if !caller.authenticated || !REMOTE_TOOL_NAMES.contains(&name) {
+        if !caller.authenticated || !self.has_tool(name) {
             return Err(McpApplicationError::permanent(
                 "remote_operation_not_allowed",
                 "admission",
@@ -396,21 +372,31 @@ mod tests {
     }
 
     #[test]
-    fn only_complete_subagents_operations_are_remotely_admitted() {
-        let tools = REMOTE_TOOL_NAMES
-            .iter()
-            .chain(["lico_assistant_profiles", "conversation.execute"].iter())
-            .map(|name| json!({"name":name,"inputSchema":{"type":"object"}}))
-            .collect::<Vec<_>>();
+    fn closed_catalogs_require_the_complete_advertised_room_family() {
+        let mut tools:Vec<Value>=crate::tool_catalog::SUBAGENT_NAMES.iter().chain(["lico_assistant_profiles","conversation.execute"].iter())
+            .map(|name|json!({"name":name,"inputSchema":{"type":"object","properties":{},"additionalProperties":false}})).collect();
+        assert_eq!(admitted_catalog(&json!({"tools":tools})).unwrap().len(), 5);
+        let mut partial = tools.clone();
+        partial.push(licoup_application::room::CAPABILITIES[0].tool());
+        assert!(admitted_catalog(&json!({"tools":partial})).is_err());
+        tools.extend(
+            licoup_application::room::CAPABILITIES
+                .iter()
+                .map(|descriptor| descriptor.tool()),
+        );
         let catalog = admitted_catalog(&json!({"tools":tools})).unwrap();
-        assert_eq!(catalog.len(), 5);
         assert_eq!(
             catalog
                 .iter()
-                .map(|v| v["name"].as_str().unwrap())
+                .map(|entry| entry["name"].as_str().unwrap())
                 .collect::<Vec<_>>(),
             REMOTE_TOOL_NAMES
         );
+        let mut invalid = json!({"tools":tools});
+        invalid["tools"][0]["inputSchema"]["additionalProperties"] = json!(true);
+        assert!(admitted_catalog(&invalid).is_err());
+        tools.push(tools.last().unwrap().clone());
+        assert!(admitted_catalog(&json!({"tools":tools})).is_err());
         assert!(admitted_catalog(&json!({"tools":[]})).is_err());
     }
 }

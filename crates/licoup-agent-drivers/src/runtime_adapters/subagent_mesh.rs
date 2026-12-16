@@ -114,12 +114,35 @@ pub fn production_subagent_runtimes(
     ]
 }
 
+fn production_specialist_runtimes(
+    port: licoup_agent_targets::port::AgentTargetPort,
+) -> Vec<Arc<dyn SubagentRuntimeAdapter>> {
+    ["opencode", "pi", "kimi-code", "kilo-code"]
+        .into_iter()
+        .map(|id| {
+            Arc::new(HostSubagentRuntime::new(
+                id,
+                SubagentCapabilities {
+                    create: true,
+                    exact_resume: true,
+                    observe: true,
+                    continue_turn: true,
+                    active_cancel: true,
+                    native_steer: false,
+                    instruction_policy: InstructionPolicy::OrdinaryWirePrefix,
+                },
+                port.clone(),
+            )) as Arc<dyn SubagentRuntimeAdapter>
+        })
+        .collect()
+}
+
 pub fn production_subagent_registry(
     port: licoup_agent_targets::port::AgentTargetPort,
 ) -> licoup_agent_adapters::AdapterRegistry {
     let mut registry = licoup_agent_adapters::AdapterRegistry::empty();
     let callers = production_caller_integrations();
-    let runtimes = production_subagent_runtimes(port);
+    let runtimes = production_subagent_runtimes(port.clone());
     for runtime in runtimes {
         let caller = callers
             .iter()
@@ -129,6 +152,11 @@ pub fn production_subagent_registry(
         registry
             .register_pair(caller, runtime)
             .expect("production provider identities are unique");
+    }
+    for specialist in production_specialist_runtimes(port) {
+        registry
+            .register_runtime(specialist)
+            .expect("specialist provider identities are unique");
     }
     registry
 }
@@ -799,6 +827,24 @@ mod tests {
             let caps = runtime.capabilities();
             assert!(caps.create && caps.exact_resume && caps.observe);
             assert!(caps.continue_turn && caps.active_cancel);
+        }
+    }
+
+    #[test]
+    fn production_subagent_registry_admits_target_only_specialists_without_widening_callers() {
+        let port = crate::runtime_adapters::port::composition()
+            .and_then(|composition| (composition.target_port)())
+            .unwrap_or_else(fixture_target_port);
+        let registry = production_subagent_registry(port);
+        let callers = registry
+            .caller_providers()
+            .map(ProviderId::as_str)
+            .collect::<Vec<_>>();
+        assert_eq!(callers, ["antigravity", "claude-code", "codex"]);
+        for id in ["opencode", "pi", "kimi-code", "kilo-code"] {
+            let provider = ProviderId::parse(id).unwrap();
+            assert!(registry.runtime(&provider).is_some());
+            assert!(registry.caller(&provider).is_none());
         }
     }
 

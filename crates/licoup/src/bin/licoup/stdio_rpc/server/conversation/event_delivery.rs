@@ -42,6 +42,20 @@ impl PersistentConversationRuntime {
                 );
             }
         }
+        if let Some(object) = event.as_object_mut() {
+            object.insert(
+                "turnHandle".to_owned(),
+                Value::String(turn.scope.dispatch_id.clone()),
+            );
+            object.insert(
+                "conversationId".to_owned(),
+                Value::String(turn.scope.conversation_id.clone()),
+            );
+            object.insert(
+                "membershipId".to_owned(),
+                Value::String(turn.scope.membership_id.clone()),
+            );
+        }
         if !ConversationStore::runtime_frame_commits_cursor(&event) {
             let mut state = turn.state.lock().expect("turn state lock");
             turn.store.append_runtime_local_frame(&turn.scope, &event)?;
@@ -66,19 +80,7 @@ impl PersistentConversationRuntime {
         let mut state = turn.state.lock().expect("turn state lock");
         let cursor = state.high_water + 1;
         if let Some(object) = event.as_object_mut() {
-            object.insert(
-                "turnHandle".to_owned(),
-                Value::String(turn.scope.dispatch_id.clone()),
-            );
-            object.insert(
-                "conversationId".to_owned(),
-                Value::String(turn.scope.conversation_id.clone()),
-            );
             object.insert("cursor".to_owned(), Value::from(cursor));
-            object.insert(
-                "membershipId".to_owned(),
-                Value::String(turn.scope.membership_id.clone()),
-            );
         }
         turn.store
             .append_runtime_frame(&turn.scope, cursor, &event)?;

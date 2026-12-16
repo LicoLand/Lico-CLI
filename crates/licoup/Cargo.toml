@@ -26,6 +26,7 @@ balance-detector.workspace = true
 # this host records into.
 acativa = "0.2.0"
 licoup-agent-targets.workspace = true
+licoup-agent-lico-core.workspace = true
 licoup-model-catalog.workspace = true
 licoup-platform-bridges.workspace = true
 licoup-agent-adapters.workspace = true

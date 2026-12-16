@@ -5,7 +5,7 @@
 //! binary, desktop-bundle, process, virtual-machine and scan-path discovery
 //! that decides whether one is present and usable, the discovery cache and its
 //! persisted records, the per-Agent model catalog and its normalisation, the
-//! generic CLI registration document, the Lico-owned Agent core, the SSH
+//! generic CLI registration document, the SSH
 //! virtual-machine target, the user login-shell environment every Agent launch
 //! observes, and the client autostart entries.
 //!
@@ -22,9 +22,7 @@
 //! facts, the packaged `builtin_catalog.json` overlay, the per-Agent config,
 //! history and CLI readers, their normalisation and the ordering the renderers
 //! preserve. `cli_registration` owns the generic CLI registration document
-//! embedded from `resources/agent-hub/cli-registrations.toml`. `lico_agent`
-//! owns the Lico-owned Agent core: its loop, tools, profiles, events and
-//! Gateway transport.
+//! embedded from `resources/agent-hub/cli-registrations.toml`.
 //!
 //! `platform` holds three. `virtual_machine` owns the SSH virtual-machine
 //! target contract. `user_shell_environment` owns the login-shell environment

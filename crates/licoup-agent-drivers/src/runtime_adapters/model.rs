@@ -194,6 +194,7 @@ pub struct NormalizedEffectiveSettings {
 
 #[derive(Clone, Debug)]
 pub struct NormalizedFailure {
+    pub retry_after_ms: Option<u64>,
     pub code: String,
     pub message: String,
     pub stage: String,

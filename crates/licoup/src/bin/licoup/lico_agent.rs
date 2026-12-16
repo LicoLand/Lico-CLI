@@ -1,7 +1,8 @@
 //! Lico-owned agent process: stdio JSONL RPC, Gateway models, base|plan profiles.
 
 use licoup::domain::lico_agent::{
-    Agent, AgentConfig, AgentEvent, AgentProfileKind, GatewayChatTransport, LlmTransport,
+    Agent, AgentConfig, AgentCorePort, AgentEvent, AgentProfileKind, GatewayChatTransport,
+    LlmTransport,
 };
 use licoup_foundation::platform::file_security::{append_private_line, ensure_private_dir};
 use licoup_foundation::platform::paths::portable_data_dir;
@@ -179,9 +180,11 @@ fn run_prompt(
 ) -> Result<(), &'static str> {
     let mut assistant_output = String::new();
     let mut usage_records = Vec::new();
+    let target_port = licoup::agent_target_port();
+    let core_port = AgentCorePort::new(target_port.extract_token_usage);
     let result = {
         let mut guard = agent.lock().unwrap();
-        guard.prompt(&licoup::agent_target_port(), message, |event| {
+        guard.prompt(core_port, message, |event| {
             if let AgentEvent::MessageUpdate { role, delta } = &event
                 && role == "assistant"
             {

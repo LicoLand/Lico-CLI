@@ -130,11 +130,14 @@ history = [
 [[agents]]
 id = "codex"
 binaries = [
-  # The official ChatGPT desktop bundle ships the Codex CLI at this package entrypoint.
+  # Prefer the nested executable to the shell launcher on current bundles.
+  { oses = ["macos"], path = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS" },
+  { oses = ["macos"], path = "{home}/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS" },
   { oses = ["macos"], path = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin" },
   { oses = ["macos"], path = "{home}/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin" },
 ]
 config = [{ path = "{home}/.codex/config.toml" }]
+detection = [{ path = "{home}/.codex/models_cache.json" }]
 history = [
   { path = "{home}/.codex/agents", kind = "codex-agents" },
   { path = "{home}/.codex/history.jsonl", kind = "codex-prompt-history" },
@@ -345,6 +348,13 @@ history = [
 
 [[agents]]
 id = "devin"
+binaries = [{ path = "{home}/.local/bin" }]
+config = [
+  { oses = ["macos", "linux"], path = "{xdg_config}/devin/config.json" },
+  { path = "{home}/.config/devin/config.json" },
+  { oses = ["macos", "linux"], path = "{xdg_data}/devin/credentials.toml" },
+  { path = "{home}/.local/share/devin/credentials.toml" },
+]
 apps = [
   { oses = ["macos"], path = "/Applications/Devin.app/Contents/MacOS/Devin" },
   { oses = ["macos"], path = "{home}/Applications/Devin.app/Contents/MacOS/Devin" },

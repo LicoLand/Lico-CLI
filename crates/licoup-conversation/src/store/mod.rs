@@ -33,6 +33,7 @@ mod native_sessions;
 mod path_security;
 mod recovery;
 mod schema;
+mod specialists;
 
 #[cfg(test)]
 use schema::CONVERSATION_SCHEMA_TABLES;

@@ -55,7 +55,7 @@ pub fn runtime_executable(
             .and_then(|path| path.into_os_string().into_string().ok())
             .ok_or(RuntimeAdapterError::ExecutableUnavailable);
     }
-    runtime_executable_with_discovery(
+    let resolved = runtime_executable_with_discovery(
         adapter,
         requested,
         |target| {
@@ -64,7 +64,18 @@ pub fn runtime_executable(
         },
         licoup_agent_targets::domain::targets::agent_cli_executable,
         |target| licoup_agent_targets::domain::targets::available_runtime_executable(port, target),
-    )
+    )?;
+    #[cfg(target_os = "macos")]
+    if adapter == RuntimeAdapter::Codex
+        && let Some(native) =
+            licoup_agent_targets::domain::targets::native_codex_executable(Path::new(&resolved))
+    {
+        return native
+            .into_os_string()
+            .into_string()
+            .map_err(|_| RuntimeAdapterError::ExecutableUnavailable);
+    }
+    Ok(resolved)
 }
 
 pub(super) fn runtime_executable_with_discovery(

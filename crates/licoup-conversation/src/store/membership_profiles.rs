@@ -62,13 +62,22 @@ impl ConversationStore {
         conversation_id: &str,
         membership_id: &str,
     ) -> StoreResult<Option<PrivateRuntimeBinding>> {
+        self.read_runtime_binding(conversation_id, membership_id, false)
+    }
+
+    pub(super) fn read_runtime_binding(
+        &self,
+        conversation_id: &str,
+        membership_id: &str,
+        include_directory_only: bool,
+    ) -> StoreResult<Option<PrivateRuntimeBinding>> {
         validate_identifier(conversation_id, "conversation_id")?;
         validate_identifier(membership_id, "membership_id")?;
         self.with_connection(|connection| {
             connection
                 .query_row(
                     "SELECT rb.conversation_id, rb.membership_id,
-                            rb.runtime_session_id, rb.runtime_conversation_path,
+                            COALESCE(rb.runtime_session_id,''), rb.runtime_conversation_path,
                             rb.working_directory
                      FROM runtime_bindings rb
                      JOIN memberships m ON m.id=rb.membership_id
@@ -76,9 +85,9 @@ impl ConversationStore {
                        AND m.status='active'
                      WHERE rb.conversation_id=?1 AND rb.membership_id=?2
                        AND rb.lane='conversation' AND rb.availability='available'
-                       AND rb.runtime_session_id IS NOT NULL
+                       AND (rb.runtime_session_id IS NOT NULL OR (?3 AND rb.working_directory IS NOT NULL))
                      LIMIT 1",
-                    params![conversation_id, membership_id],
+                    params![conversation_id, membership_id, include_directory_only],
                     |row| {
                         Ok(PrivateRuntimeBinding {
                             conversation_id: row.get(0)?,

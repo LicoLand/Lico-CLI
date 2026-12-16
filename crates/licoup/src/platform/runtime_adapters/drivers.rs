@@ -594,6 +594,9 @@ fn run_factory(run: &AgentRun<'_>) -> NormalizedExecution {
 }
 
 fn run_opencode(run: &AgentRun<'_>) -> NormalizedExecution {
+    if opencode_v2::is_opencode_v2(run.executable) {
+        return opencode_v2::execute_v2(run);
+    }
     acp_run!(
         RuntimeAdapter::OpenCode,
         opencode_driver::execute,
@@ -840,6 +843,8 @@ fn run_deepseek_harness(run: &AgentRun<'_>) -> NormalizedExecution {
     })
 }
 
+#[path = "drivers_opencode_v2.rs"]
+mod opencode_v2;
 #[path = "drivers_probes.rs"]
 mod probes;
 use probes::{

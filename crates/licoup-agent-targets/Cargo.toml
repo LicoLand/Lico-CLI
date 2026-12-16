@@ -29,6 +29,7 @@ licoup-foundation.workspace = true
 # The portable client-state store the discovery cache and the target-route
 # records are written through.
 licoup-client-state.workspace = true
+licoup-agent-lico-core.workspace = true
 # The DeepSeek Harness adapter package owns the provider catalogue a default
 # installation starts from; the registry here merges it rather than executing a
 # Node probe to discover it.

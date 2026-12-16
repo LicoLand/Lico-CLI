@@ -342,6 +342,12 @@ impl ConversationService {
             .get("action")
             .and_then(Value::as_str)
             .ok_or_else(|| anyhow!("invalid_request"))?;
+        if let Some(capability) = licoup_application::room::RoomCapability::by_action(action) {
+            if !capability.accepts(object, true) {
+                return Err(anyhow!("invalid_request"));
+            }
+            return super::dynamic_room::execute(capability.operation, &self.store, object);
+        }
         ensure_allowed_fields(action, object)?;
         match action {
             "conversation.create" => {
@@ -805,11 +811,15 @@ impl ConversationService {
                     .as_deref()
                     .ok_or_else(|| anyhow!("subagent_target_invalid"))?;
                 let profile = self.store.membership_profile(membership_id)?;
+                let binding = self
+                    .store
+                    .subagent_binding(conversation_id, membership_id)?;
                 Ok(json!({
                     "providerId": provider_id,
                     "preferredModel": profile.as_ref().and_then(|profile| profile.preferred_model.as_deref()),
                     "preferredReasoningEffort": profile.as_ref().and_then(|profile| profile.preferred_reasoning_effort.as_deref()),
                     "preferredPermissionMode": profile.as_ref().and_then(|profile| profile.preferred_permission_mode.as_deref()),
+                    "workingDirectory": binding.as_ref().and_then(|binding| binding.working_directory.as_deref()),
                 }))
             }
             "conversation.subagent.claim" => {
@@ -849,7 +859,7 @@ impl ConversationService {
                 Ok(json!({"ok": true}))
             }
             "conversation.subagent.binding.get" => {
-                let binding = self.store.private_runtime_binding(
+                let binding = self.store.subagent_binding(
                     required_string(object, "conversationId")?,
                     required_string(object, "membershipId")?,
                 )?;
@@ -861,6 +871,13 @@ impl ConversationService {
                     })
                 }))
             }
+            "conversation.subagent.admit" => {
+                super::dynamic_room::handle_subagent_admit(&self.store, object)
+            }
+            "conversation.subagent.binding.set" => {
+                super::dynamic_room::handle_subagent_binding_set(&self.store, object)
+            }
+            "conversation.room.capabilities" => Ok(licoup_application::room::catalog()),
             "apply-interpretation"
             | "correct-association"
             | "revise-agreement"
@@ -2232,6 +2249,24 @@ fn ensure_allowed_fields(action: &str, object: &serde_json::Map<String, Value>) 
             "outcome",
         ],
         "conversation.subagent.binding.get" => &["action", "conversationId", "membershipId"],
+        "conversation.subagent.admit" => &[
+            "action",
+            "conversationId",
+            "callerMembershipId",
+            "agentId",
+            "preferredModel",
+            "preferredReasoningEffort",
+            "preferredPermissionMode",
+            "workingDirectory",
+        ],
+        "conversation.subagent.binding.set" => &[
+            "action",
+            "conversationId",
+            "membershipId",
+            "runtimeSessionId",
+            "workingDirectory",
+        ],
+        "conversation.room.capabilities" => &["action"],
         "apply-interpretation" | "correct-association" | "propose-criterion-change" => {
             &["action", "conversationId", "proposal"]
         }
@@ -5033,6 +5068,47 @@ mod tests {
         assert_eq!(calls[0]["streamEvents"], true);
         assert_eq!(calls[0]["model"], "model-a");
         assert_eq!(calls[0]["reasoningEffort"], "high");
+    }
+
+    #[test]
+    fn dynamic_room_speech_does_not_enlist_the_speaker_for_plain_followups() {
+        let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let captured = Arc::clone(&calls);
+        let service = ConversationService::from_store_with_runtime(
+            ConversationStore::open_in_memory().unwrap(),
+            move |params| {
+                captured.lock().unwrap().push(params.clone());
+                Ok(accepted_receipt(params))
+            },
+        );
+        let (id, owner, assistant) = group_fixture(&service);
+        service.execute(json!({
+            "action":"conversation.assistant.set", "conversationId":id, "ownerMembershipId":owner,
+            "expectedRevision":service.store().get(&id).unwrap().revision, "membershipId":assistant
+        })).unwrap();
+        let speech = service
+            .execute(json!({
+                "action":"conversation.room.summon", "conversationId":id, "agentId":"opencode",
+                "posture":"speech", "prompt":"Give an opinion.", "dryRun":true
+            }))
+            .unwrap();
+        assert_eq!(speech["ok"], true);
+        assert_ne!(speech["membershipId"], assistant);
+        let posted = service.execute(json!({
+            "action":"conversation.message.post", "conversationId":id, "authorMembershipId":owner,
+            "content":"What should we do next?"
+        })).unwrap();
+        let result = service
+            .execute(json!({
+                "action":"conversation.dispatch.after-post","conversationId":id,
+                "eventId":posted["event"]["id"],"suppressAssistant":false
+            }))
+            .unwrap();
+        assert_eq!(result["turns"].as_array().unwrap().len(), 1);
+        assert_eq!(result["turns"][0]["membershipId"], assistant);
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["membershipId"], assistant);
     }
 
     #[test]

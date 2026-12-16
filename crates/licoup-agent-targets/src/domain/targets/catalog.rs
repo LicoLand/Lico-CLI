@@ -306,9 +306,9 @@ pub fn target_defs() -> Vec<TargetDef> {
         },
         TargetDef {
             id: "devin",
-            label: "Devin Desktop",
+            label: "Devin",
             kind: "desktop-agent",
-            config_hint: "Devin desktop application data and CLI sessions",
+            config_hint: "Devin CLI configuration and desktop application data",
             binary_names: &["devin"],
             process_names: &["devin", "Devin"],
         },

@@ -52,6 +52,7 @@ pub enum Operation {
     SubagentDelegate,
     SubagentContinue,
     SubagentCancel,
+    Room(crate::room::RoomOperation),
     ConversationList,
     ConversationGet,
     ConversationSearch,
@@ -80,6 +81,7 @@ impl Operation {
             Self::SubagentDelegate => "subagent.delegate",
             Self::SubagentContinue => "subagent.continue",
             Self::SubagentCancel => "subagent.cancel",
+            Self::Room(operation) => operation.capability().action,
             Self::ConversationList => "conversation.list",
             Self::ConversationGet => "conversation.get",
             Self::ConversationSearch => "conversation.search",
@@ -101,6 +103,9 @@ impl Operation {
     /// where effect certainty matters: a failure after the effect is attempted
     /// must be reconciled rather than blindly retried.
     pub const fn produces_effect(self) -> bool {
+        if let Self::Room(operation) = self {
+            return operation.capability().effect;
+        }
         matches!(
             self,
             Self::WorkflowExecute
@@ -240,8 +245,14 @@ impl CallbackDecision {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "command", rename_all = "kebab-case")]
 pub enum SubagentCommand {
+    Room {
+        operation: crate::room::RoomOperation,
+        arguments: serde_json::Map<String, Value>,
+    },
     List,
-    Probe { agent_id: String },
+    Probe {
+        agent_id: String,
+    },
     Delegate(DispatchRequest),
     Continue(DispatchRequest),
     Cancel(CancelRequest),
@@ -255,6 +266,7 @@ impl SubagentCommand {
     pub const fn operation(&self) -> Operation {
         match self {
             Self::List => Operation::SubagentsList,
+            Self::Room { operation, .. } => Operation::Room(*operation),
             Self::Probe { .. } => Operation::SubagentProbe,
             Self::Delegate(_) => Operation::SubagentDelegate,
             Self::Continue(_) => Operation::SubagentContinue,
@@ -265,6 +277,14 @@ impl SubagentCommand {
     pub fn validate(&self) -> Result<(), ApplicationFailure> {
         match self {
             Self::List => Ok(()),
+            Self::Room {
+                operation,
+                arguments,
+            } => operation
+                .capability()
+                .accepts(arguments, false)
+                .then_some(())
+                .ok_or_else(|| ApplicationFailure::permanent("invalid_request", "schema/validate")),
             Self::Probe { agent_id } => provider("agent_id", agent_id),
             Self::Delegate(request) | Self::Continue(request) => request.validate(),
             Self::Cancel(request) => request.validate(),
@@ -821,6 +841,9 @@ impl ApplicationCommand {
             // names one. Either way the facade binds it before verification.
             Self::Subagent(command) => match command {
                 SubagentCommand::List | SubagentCommand::Probe { .. } => None,
+                SubagentCommand::Room { arguments, .. } => {
+                    arguments.get("conversationId").and_then(Value::as_str)
+                }
                 SubagentCommand::Delegate(request) | SubagentCommand::Continue(request) => {
                     request.conversation_id.as_deref()
                 }

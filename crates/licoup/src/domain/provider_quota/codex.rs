@@ -41,7 +41,7 @@ type AppServerFetch = dyn Fn(&Path) -> Result<Value, QuotaFetchError> + Send + S
 
 pub(super) struct CodexSource {
     auth_path: Option<PathBuf>,
-    executable: Option<PathBuf>,
+    executable: Box<dyn Fn() -> Option<PathBuf> + Send + Sync>,
     fetch_usage: Box<HostedFetch>,
     read_rate_limits: Box<AppServerFetch>,
 }
@@ -51,9 +51,16 @@ impl CodexSource {
     /// hosted fetch over bounded HTTPS, fallback lane over the existing Codex
     /// app-server launch binding.
     pub(super) fn production(params: &Value) -> Self {
+        let home = resolve_codex_home(params);
         Self {
-            auth_path: resolve_codex_home(params).map(|home| home.join("auth.json")),
-            executable: crate::domain::targets::agent_cli_executable("codex"),
+            auth_path: home.as_ref().map(|home| home.join("auth.json")),
+            // A system-wide bundle alone is not a configured account. Do not
+            // bootstrap a new profile just to read quota during cold startup.
+            // Existing profiles may use the keychain instead of auth.json.
+            executable: Box::new(move || {
+                home.as_ref().filter(|dir| dir.is_dir())?;
+                crate::domain::targets::agent_cli_executable("codex")
+            }),
             fetch_usage: Box::new(|url, bearer| {
                 http::get_json_with_bearer(url, bearer, http::HOSTED_FETCH_TIMEOUT)
             }),
@@ -70,7 +77,7 @@ impl CodexSource {
     ) -> Self {
         Self {
             auth_path,
-            executable,
+            executable: Box::new(move || executable.clone()),
             fetch_usage,
             read_rate_limits,
         }
@@ -108,9 +115,7 @@ impl CodexSource {
 
         // Fallback lane: app-server rate limits through the existing Codex
         // launch binding.
-        let executable = self
-            .executable
-            .clone()
+        let executable = (self.executable)()
             .ok_or_else(|| QuotaFetchError::new("codex_app_server_unavailable"))?;
         let payload = (self.read_rate_limits)(&executable)?;
         normalize_app_server_rate_limits(&payload, identity, &hint, &captured_at)

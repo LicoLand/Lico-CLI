@@ -10,15 +10,13 @@ Updated: 2026-10-03
 | **Contract crate** | [`crates/licoup-extension-contracts/`](../../crates/licoup-extension-contracts) | The rules, catalogs and refusals in executable form |
 | **Package lifecycle** | [`crates/licoup/src/platform/extension_packages/`](../../crates/licoup/src/platform/extension_packages) | Install, journal, state machines, storage accounting and uninstall |
 | **Agent adapters** | [AGENT-ADAPTERS-ARCHITECTURE.md](AGENT-ADAPTERS-ARCHITECTURE.md) | Current adapter and runtime layering |
-| **Assistant and workflow** | [CONTINUOUS-ASSISTANT.md](CONTINUOUS-ASSISTANT.md) · [ASSISTANT-WORKFLOW-CONTROL.md](ASSISTANT-WORKFLOW-CONTROL.md) | Kernel capabilities, not packages |
 | **Security and data boundaries** | [SECURITY-AND-DATA-BOUNDARY.md](SECURITY-AND-DATA-BOUNDARY.md) | Trust, isolation and data-handling rules |
-| **Current evidence** | [STATUS.md](../STATUS.md) | Implemented and verified capability |
 | **Documentation Index** | [docs/README.md](../README.md) | Complete documentation table of contents |
 
 This document publishes the contract an extension is written against, and the
 kernel decision that decides which packages the client may load at all. It is a
 contract, not a claim about a shipped feature set: what the running client already
-enforces is recorded in [STATUS.md](../STATUS.md) and in release evidence, and
+enforces is recorded in the release evidence, and
 section 12 identifies the checks enforced by the CLI.
 
 ## 1. What an extension is

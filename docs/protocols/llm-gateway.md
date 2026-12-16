@@ -97,7 +97,7 @@ unknown fields fail closed.
 
 ## Credential custody
 
-The macOS custody executable uses the [app-like helper and permanent public CLI alias](../platforms/MACOS-DIRECT-DISTRIBUTION.md#local-custody-validation). Its profile and access-group authorization belong to the helper executable; the Gateway does not acquire Keychain custody.
+The macOS custody executable uses the app-like helper and permanent public CLI alias. Its profile and access-group authorization belong to the helper executable; the Gateway does not acquire Keychain custody.
 
 
 A normal explicit authorize operation admits one exact operation or bounded batch,

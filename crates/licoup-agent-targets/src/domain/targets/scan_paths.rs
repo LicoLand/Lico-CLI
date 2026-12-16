@@ -152,6 +152,24 @@ pub fn agent_binary_dirs(agent_id: &str, os: &str, roots: &HostRoots) -> Vec<Pat
 }
 
 pub fn config_path(agent_id: &str, os: &str, roots: &HostRoots) -> Option<PathBuf> {
+    // The shared lookup returns the first expandable template, not the first
+    // installed file. Devin's CLI stores login and preferences independently.
+    if agent_id == "devin"
+        && let Some(agent) = scan_manifest()
+            .agents
+            .iter()
+            .find(|agent| agent.id == agent_id)
+        && let Some(path) = agent
+            .config
+            .iter()
+            .filter(|entry| {
+                entry.oses.is_empty() || entry.oses.iter().any(|candidate| candidate == os)
+            })
+            .filter_map(|entry| expand_path_template(&entry.path, roots))
+            .find(|path| probe_exists_for_os_with(path, os, roots))
+    {
+        return Some(path);
+    }
     scan_manifest().config_path(agent_id, os, &engine_roots(roots))
 }
 

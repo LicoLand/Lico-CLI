@@ -246,6 +246,10 @@ fn missing_caller_scope() -> ApplicationFailure {
 pub(crate) fn subagent_invocation(command: &SubagentCommand) -> (String, Map<String, Value>) {
     match command {
         SubagentCommand::List => ("lico_subagents_list".to_owned(), Map::new()),
+        SubagentCommand::Room {
+            operation,
+            arguments,
+        } => (operation.capability().name.to_owned(), arguments.clone()),
         SubagentCommand::Probe { agent_id } => (
             "lico_subagent_probe".to_owned(),
             object(json!({"agentId": agent_id})),
@@ -416,6 +420,22 @@ fn object(value: Value) -> Map<String, Value> {
 /// state it published for it. Nothing here invents a second identity.
 fn subagent_outcome(command: &SubagentCommand, answer: Value) -> CommandOutcome {
     match command {
+        SubagentCommand::Room { .. } => {
+            let mut reference = OperationReference::new(
+                command.operation(),
+                optional_text(&answer, "summonId")
+                    .or_else(|| optional_text(&answer, "sandboxId"))
+                    .unwrap_or_default(),
+                if answer["ok"] == false {
+                    OperationState::Failed
+                } else {
+                    OperationState::Completed
+                },
+            );
+            reference.conversation_id = optional_text(&answer, "conversationId");
+            reference.membership_id = optional_text(&answer, "membershipId");
+            CommandOutcome::new(reference).with_payload(answer)
+        }
         SubagentCommand::List | SubagentCommand::Probe { .. } => {
             read_outcome(command.operation(), answer)
         }

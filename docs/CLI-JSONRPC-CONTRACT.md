@@ -1,8 +1,9 @@
 # Desktop process contract
 
 Launch the installed `licoup` executable directly with `argv = ["serve", "--stdio"]`.
-For development, pass `LICOUP_HOME` as an **absolute path** to a dedicated data
-directory in the child environment. Do not interpolate a shell command. A
+The default data directory is `~/.lico-up`. To select a different store, pass
+`LICOUP_HOME` as an absolute path in the child environment. Automated tests
+must use fresh temporary stores (`0700` on Unix), never the default directory. Do not interpolate a shell command. A
 missing directory is created privately (0700 on Unix). The process owns host
 discovery and startup. Desktop need not start a daemon, run an upgrade, or wait
 for either a first response or a store check before rendering its first frame.
@@ -98,6 +99,66 @@ Shortened method names in a row reuse the full prefix of its first name.
 `catalogRevision` is a string; source and audience revisions are integers.
 The adapter, conversation and strategy action documents remain owned by their
 respective application ports. Do not pass a client-selected data root per call.
+
+### Dynamic Room
+
+Use `client.conversation.execute` with an `action` below, or pass the same
+object on stdin to `licoup conversation execute --stdin-json true --json`.
+
+- `conversation.room.capabilities` returns a closed `flr.catalog.v1` document
+  at `/result` of the application envelope. The same six tool schemas are
+  available through `licoup mcp stdio --caller <provider>` and the optional
+  public gateway. Room effects require the active Assistant's conversation
+  and membership scope. Inspection counts as an effect because it can run
+  verification. Only the roster is replayable.
+- `conversation.room.roster` optionally filters sandboxes by `conversationId`.
+  Its `licoup.dynamic-room.roster.v1` result includes local `specialists`,
+  `quotaSnapshots`, and `sandboxes`. Each model has `id`, `tier` and
+  `sandboxOptional: true`, plus `reasoningEfforts` when available. The default
+  reads local settings, vendor caches and retained quota. `refreshModels: true`
+  also queries installed OpenCode and Devin model lists (eight seconds per
+  target). Configuration presence is not evidence of authentication.
+- `conversation.subagent.admit` accepts `conversationId`, `callerMembershipId`,
+  `agentId`, optional `preferredModel`, `preferredReasoningEffort`,
+  `preferredPermissionMode` and absolute `workingDirectory`. It returns the
+  existing or new `membershipId`. `conversation.subagent.binding.set` takes
+  the conversation and membership IDs plus `runtimeSessionId` or `workingDirectory`.
+  Changing directory invalidates the old native session.
+- `conversation.room.summon` takes `conversationId`, `agentId` and `prompt`.
+  Optional inputs are `displayName`, `model`, `reasoningEffort`, `timeoutMs`,
+  `permissionMode`, `workingDirectory`, `sandboxId`, `readOnly`, `freshSession`, `dryRun`, `sourceEventIds`
+  and `posture` (`workcard` by default, `speech`, or `backstage`). Only text
+  from referenced events in the same conversation is included, in request order.
+  Worktrees are optional for every model. The default turn deadline is 600,000 ms;
+  `timeoutMs: 0` explicitly disables it. `freshSession` skips resume and a successful
+  writable direct turn replaces the prior binding. `readOnly` skips writable
+  session reuse: `readOnlyMode` is `native` for Codex and `advisory` for other
+  runtimes. Advisory mode sends an instruction, not a filesystem restriction.
+  By default headless ACP turns can select a one-shot approval. `ask`, `normal`
+  and `plan` do not authorize automatic approval. Dry runs exercise
+  admission and record events without starting an Agent. `dynamic-room.summon`
+  and `dynamic-room.specialist-turn` metadata share a `summonId` and event
+  correlation ID. Backstage events contain metadata only.
+  A permission prompt, blocked turn or worktree scope violation produces
+  `escalation: {kind, specialist, reason, requestedScope}` in both the result and
+  specialist-turn metadata. Only explicitly addressed members and the designated
+  Assistant can receive subsequent messages.
+- `conversation.room.sandbox.prepare` takes `sourceDirectory`, optionally
+  `conversationId`, `specialist` and `allowedPaths` relative to the source.
+  It returns a detached `workingDirectory`, `sandboxId` and `baselineCommit`.
+  The baseline includes tracked edits and untracked non-ignored files. Git
+  worktrees isolate changes, not process privileges. Only use trusted repositories,
+  specialists and verification programs.
+- `conversation.room.sandbox.inspect` takes `sandboxId`. Pass `verifyArgs`
+  as a nonempty argv array or `verifyCommand` as a program plus `verifyArgs`
+  for its arguments. No shell is inserted. `verification` reports `exitCode`,
+  `ok` and `output`. `changedFiles` and `scopeViolations` use repo-relative
+  paths. After requesting verification, rerun it after any change or failure.
+- `conversation.room.sandbox.promote` takes `sandboxId` and optional
+  `conversationId`. It checks scope, verification when requested and patch
+  applicability before applying the binary diff. With a conversation it records
+  `dynamic-room.sandbox.promoted`. `conversation.room.sandbox.discard` takes
+  `sandboxId` and removes only the private worktree and its manifest.
 
 ### Watching a turn without owning its lifetime
 

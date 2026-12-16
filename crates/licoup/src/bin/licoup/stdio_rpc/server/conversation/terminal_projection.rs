@@ -58,49 +58,70 @@ where
         )?;
         return Ok(());
     }
+    let direct_text = (operation == "send"
+        && persistent_turn.is_some()
+        && params["conversationId"]
+            .as_str()
+            .is_none_or(|id| id.trim().is_empty()))
+    .then(|| {
+        ["text", "message", "prompt"]
+            .iter()
+            .find_map(|key| params[*key].as_str())
+    })
+    .flatten()
+    .filter(|text| !text.trim().is_empty());
+    let submitted = direct_text.is_some();
     let (initial_sequence, observer_is_connected) = if let Some(turn) = persistent_turn.as_ref() {
-        let accepted = match PersistentConversationRuntime::record_event(
-            turn,
+        let mut sequence_cursor = 0u64;
+        let mut connected = true;
+        let user = direct_text.map(|text| {
             json!({
-                "event": "agent.turn.accepted",
-                "sessionId": "",
+                "event": licoup_conversation::projection::USER_MESSAGE_EVENT_KIND,
+                "sessionId": params["sessionId"].as_str().unwrap_or_default(),
                 "turnId": "",
-                "payload": {
-                    "status": "accepted",
-                    "lifecyclePrefix": ["submitted", "accepted"]
+                "payload": {"text": text, "lifecyclePrefix": ["submitted"]}
+            })
+        });
+        let accepted = json!({
+            "event": "agent.turn.accepted", "sessionId": "", "turnId": "",
+            "payload": {"status":"accepted","lifecyclePrefix":["submitted","accepted"]}
+        });
+        for frame in user.into_iter().chain([accepted]) {
+            sequence_cursor += 1;
+            let recorded = match PersistentConversationRuntime::record_event(turn, frame) {
+                Ok(recorded) => recorded,
+                Err(_) => {
+                    let error = stdio_rpc_client_error("conversation_persistence_failed");
+                    let terminal = PersistentTerminal {
+                        ok: false,
+                        payload: serde_json::to_value(&error)
+                            .unwrap_or_else(|_| json!({"code": "conversation_persistence_failed"})),
+                    };
+                    if PersistentConversationRuntime::finish(turn, terminal.clone()).is_err() {
+                        PersistentConversationRuntime::force_terminal(turn, terminal);
+                    }
+                    write_stdio_rpc_terminal_error(
+                        writer.lane_target(lane),
+                        request_id,
+                        workflow_id,
+                        sequence_cursor,
+                        &error,
+                    )?;
+                    return Ok(());
                 }
-            }),
-        ) {
-            Ok(accepted) => accepted,
-            Err(_) => {
-                let error = stdio_rpc_client_error("conversation_persistence_failed");
-                let terminal = PersistentTerminal {
-                    ok: false,
-                    payload: serde_json::to_value(&error)
-                        .unwrap_or_else(|_| json!({"code": "conversation_persistence_failed"})),
-                };
-                if PersistentConversationRuntime::finish(turn, terminal.clone()).is_err() {
-                    PersistentConversationRuntime::force_terminal(turn, terminal);
-                }
-                write_stdio_rpc_terminal_error(
+            };
+            if connected {
+                connected = write_stdio_rpc_event(
                     writer.lane_target(lane),
                     request_id,
                     workflow_id,
-                    1,
-                    &error,
-                )?;
-                return Ok(());
+                    sequence_cursor,
+                    recorded,
+                )
+                .is_ok();
             }
-        };
-        let accepted_ok = write_stdio_rpc_event(
-            writer.lane_target(lane),
-            request_id,
-            workflow_id,
-            1,
-            accepted,
-        )
-        .is_ok();
-        (1, accepted_ok)
+        }
+        (sequence_cursor, connected)
     } else {
         (0, true)
     };
@@ -116,6 +137,12 @@ where
         let persistence_failed = Arc::clone(&persistence_failed);
         let persistent_turn = persistent_turn.clone();
         licoup::platform::install_stream_sink(Box::new(move |event| {
+            // The lane projects the same submitted text again at settlement.
+            if submitted
+                && event["event"] == licoup_conversation::projection::USER_MESSAGE_EVENT_KIND
+            {
+                return;
+            }
             let event = if let Some(turn) = persistent_turn.as_ref() {
                 match PersistentConversationRuntime::record_event(turn, event) {
                     Ok(event) => event,

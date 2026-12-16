@@ -31,6 +31,8 @@ const root = process.env.LICOUP_HOME;
 const marker = path.join(root, 'synthetic-kernel-state');
 if (!fs.existsSync(marker)) fs.writeFileSync(marker, 'turn:fixture:running');
 const tools = ['lico_subagents_list','lico_subagent_probe','lico_subagent_delegate','lico_subagent_continue','lico_subagent_cancel','lico_assistant_profiles'].map(name => ({name,inputSchema:{type:'object',additionalProperties:false,properties:{},required:[]}}));
+const room = path.join(root,'room.json');
+if (fs.existsSync(room)) tools.push(...JSON.parse(fs.readFileSync(room,'utf8')));
 require('node:readline').createInterface({input:process.stdin}).on('line', line => {
   const request = JSON.parse(line);
   let result = {callers:['fixture'],tools};
@@ -104,6 +106,56 @@ fn exchange(input: &mut impl Write, output: &mut impl BufRead, value: Value) -> 
     assert!(output.read_line(&mut line).unwrap() > 0);
     serde_json::from_str(&line).unwrap()
 }
+#[test]
+fn gateway_registers_and_routes_the_complete_room_catalog() {
+    let fixture = Fixture::new();
+    let tools = licoup_application::room::CAPABILITIES
+        .iter()
+        .map(|entry| entry.tool())
+        .collect::<Vec<_>>();
+    fs::write(
+        fixture.root.join("room.json"),
+        serde_json::to_vec(&tools).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(fixture.lifecycle("start")["state"], "running");
+    let mut connector = fixture.connector();
+    let mut input = connector.stdin.take().unwrap();
+    let mut output = BufReader::new(connector.stdout.take().unwrap());
+    exchange(
+        &mut input,
+        &mut output,
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}}),
+    );
+    let listed = exchange(
+        &mut input,
+        &mut output,
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}),
+    );
+    let published = listed["result"]["tools"].as_array().unwrap();
+    assert_eq!(published.len(), 11);
+    for tool in tools {
+        assert!(
+            published
+                .iter()
+                .any(|op| op["name"] == tool["name"] && op["inputSchema"] == tool["inputSchema"])
+        );
+    }
+    let called = exchange(
+        &mut input,
+        &mut output,
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
+            "name":"lico_prism_summon","arguments":{"conversationId":"room:1","agentId":"pi","prompt":"Review","sourceEventIds":["event:1"],"dryRun":true}
+        }}),
+    );
+    assert_eq!(
+        called["result"]["structuredContent"]["operation"],
+        "lico_prism_summon"
+    );
+    drop(input);
+    assert!(connector.wait().unwrap().success());
+}
+
 #[test]
 fn reload_renews_existing_connector_and_preserves_native_turn_state() {
     let fixture = Fixture::new();

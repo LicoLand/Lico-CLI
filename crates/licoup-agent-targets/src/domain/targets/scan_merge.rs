@@ -214,7 +214,7 @@ fn scan_target_with_manual_projection(
         Some(model_catalog_for_target(
             port,
             def.id,
-            config_path.as_deref(),
+            model_config_path(def.id, config_path.as_deref()),
             &catalog_params,
         ))
     } else {
@@ -429,6 +429,7 @@ pub(super) fn model_catalog_params(
         "antigravity" => "antigravityCliPath",
         "claude-code" => "claudeCliPath",
         "codex" => "codexCliPath",
+        "devin" => "devinCliPath",
         "deepseek-harness" => "deepseekHarnessCliPath",
         "kilo-code" => "kiloCliPath",
         "opencode" => "opencodeCliPath",
@@ -441,4 +442,11 @@ pub(super) fn model_catalog_params(
             .or_insert_with(|| json!(display_path(binary_path.to_path_buf())));
     }
     next
+}
+
+// A credential file is presence evidence only, never model-catalog input.
+pub(super) fn model_config_path<'a>(target: &str, path: Option<&'a Path>) -> Option<&'a Path> {
+    path.filter(|path| {
+        target != "devin" || path.file_name().is_some_and(|file| file == "config.json")
+    })
 }

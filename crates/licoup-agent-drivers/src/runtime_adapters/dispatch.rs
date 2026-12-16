@@ -322,6 +322,7 @@ fn normalize_generic_cli(
         None
     } else {
         Some(NormalizedFailure {
+            retry_after_ms: None,
             code: if execution.timed_out {
                 "generic_cli_timeout".to_owned()
             } else {

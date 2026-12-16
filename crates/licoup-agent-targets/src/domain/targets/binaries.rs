@@ -100,11 +100,63 @@ fn find_codex_binary_with_source_from_dirs(
     path_dirs: impl FnOnce() -> Vec<PathBuf>,
     fallback_dirs: impl FnOnce() -> Vec<PathBuf>,
 ) -> Option<(PathBuf, &'static str)> {
-    let candidate = find_binary_in_dirs(&["codex"], bundled_dirs)
+    let candidate = bundled_dirs
+        .iter()
+        .find_map(|dir| {
+            let path = find_binary_in_dirs(&["codex"], std::slice::from_ref(dir))?;
+            (!dir.ends_with("CodexCLI.app/Contents/MacOS") || executable_file(&path))
+                .then_some(path)
+        })
         .or_else(|| find_binary_in_dirs(&["codex"], &path_dirs()))
         .or_else(|| find_binary_in_dirs(&["codex"], &fallback_dirs()))?;
     let source = classify_binary_source(&candidate);
     Some((candidate, source))
+}
+
+fn executable_file(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    path.is_file()
+}
+
+/// Keep explicit standalone installations intact. Only the official bundle
+/// launcher or an entrypoint delegating to it is interchangeable with its native child.
+#[cfg(target_os = "macos")]
+pub fn native_codex_executable(path: &Path) -> Option<PathBuf> {
+    let dirs = scan_paths::agent_binary_dirs("codex", "macos", &HostRoots::from_environment());
+    native_codex_from_dirs(path, &dirs)
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn native_codex_from_dirs(path: &Path, dirs: &[PathBuf]) -> Option<PathBuf> {
+    let resolved = path.canonicalize().ok()?;
+    let script = if resolved.metadata().ok()?.len() <= 16 * 1024 {
+        fs::read_to_string(&resolved)
+            .ok()
+            .filter(|s| s.starts_with("#!"))
+    } else {
+        None
+    };
+    for dir in dirs.iter().filter(|dir| dir.ends_with("codex-cli/bin")) {
+        let entry = dir.join("codex");
+        if resolved != entry
+            && !script
+                .as_deref()
+                .is_some_and(|s| s.contains(entry.to_string_lossy().as_ref()))
+        {
+            continue;
+        }
+        let native = dir.parent()?.join("CodexCLI.app/Contents/MacOS/codex");
+        if executable_file(&native) && native.canonicalize().ok()? == native {
+            return Some(native);
+        }
+    }
+    None
 }
 
 /// Some targets ship their official executable inside a product package
@@ -406,6 +458,35 @@ mod tests {
             classify_binary_source(&posix_path(&["custom", "bin", "codex"])),
             BINARY_SOURCE_EXECUTABLE_PATH
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_symlink_and_shell_entry_resolve_to_executable_native_bundle_only() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let root = unique_temp_dir("codex-native").canonicalize().unwrap();
+        let launcher = root.join("codex-cli/bin");
+        let native = root.join("codex-cli/CodexCLI.app/Contents/MacOS/codex");
+        fs::create_dir_all(native.parent().unwrap()).unwrap();
+        fs::create_dir_all(&launcher).unwrap();
+        fs::write(launcher.join("codex"), []).unwrap();
+        fs::write(&native, []).unwrap();
+        let link = root.join("codex");
+        symlink(launcher.join("codex"), &link).unwrap();
+        let dirs = std::slice::from_ref(&launcher);
+        assert!(native_codex_from_dirs(&link, dirs).is_none());
+        fs::set_permissions(&native, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(native_codex_from_dirs(&link, dirs), Some(native.clone()));
+        let script = root.join("wrapper");
+        fs::write(
+            &script,
+            format!("#!/bin/sh\nexec \"{}/codex\" \"$@\"", launcher.display()),
+        )
+        .unwrap();
+        assert_eq!(native_codex_from_dirs(&script, dirs), Some(native));
+        fs::write(&script, "#!/bin/sh\nexec other").unwrap();
+        assert!(native_codex_from_dirs(&script, dirs).is_none());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]

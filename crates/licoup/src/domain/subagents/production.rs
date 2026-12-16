@@ -95,6 +95,66 @@ impl NativeConversationHost {
 }
 
 impl ConversationHostPort for NativeConversationHost {
+    fn room(
+        &self,
+        caller: &CallerContext,
+        operation: licoup_application::room::RoomOperation,
+        arguments: &Map<String, Value>,
+    ) -> Result<Value, SubagentError> {
+        use licoup_application::room::RoomOperation;
+        let mut request = Value::Object(arguments.clone());
+        request["action"] = json!(operation.capability().action);
+        let scope = arguments
+            .get("conversationId")
+            .and_then(Value::as_str)
+            .or(caller.conversation_id.as_deref());
+        if let Some(id) = scope {
+            self.verified_assistant(caller, id, None)?;
+            request["conversationId"] = json!(id);
+        } else if operation != RoomOperation::Roster {
+            return Err(permanent(
+                "caller_membership_binding_required",
+                "conversation/authorize",
+            ));
+        }
+        if operation == RoomOperation::Summon && request["agentId"] == caller.provider_id.as_str() {
+            return Err(permanent("subagent_self_call_rejected", "lineage/admit"));
+        }
+        let mut result = self.execute(request)?;
+        if let Some(object) = result.as_object_mut() {
+            object.remove("sessionId");
+            object.remove("workingDirectory");
+            if let Some(sandbox) = object.get_mut("sandbox").and_then(Value::as_object_mut) {
+                sandbox.remove("workingDirectory");
+            }
+            if operation == RoomOperation::Roster {
+                if scope.is_none() {
+                    object.insert("sandboxes".into(), json!([]));
+                }
+                if let Some(items) = object.get_mut("sandboxes").and_then(Value::as_array_mut) {
+                    for item in items.iter_mut().filter_map(Value::as_object_mut) {
+                        item.remove("workingDirectory");
+                    }
+                }
+                if let Some(items) = object
+                    .get_mut("quotaSnapshots")
+                    .and_then(Value::as_array_mut)
+                {
+                    for item in items.iter_mut().filter_map(Value::as_object_mut) {
+                        item.remove("identity");
+                    }
+                }
+                if let Some(items) = object.get_mut("specialists").and_then(Value::as_array_mut) {
+                    for item in items {
+                        if let Some(quota) = item["quotaSnapshot"].as_object_mut() {
+                            quota.remove("identity");
+                        }
+                    }
+                }
+            }
+        }
+        Ok(result)
+    }
     fn verify_caller(
         &self,
         caller: &CallerContext,
@@ -419,14 +479,14 @@ struct NativeReadOnlyTargets {
 impl NativeReadOnlyTargets {
     fn members(&self) -> Vec<String> {
         self.adapters
-            .caller_providers()
+            .providers()
             .map(|provider| provider.as_str().to_owned())
             .collect()
     }
 
     fn is_member(&self, agent_id: &str) -> bool {
         self.adapters
-            .caller_providers()
+            .providers()
             .any(|provider| provider.as_str() == agent_id)
     }
 }
@@ -473,7 +533,7 @@ impl ReadOnlyTargetPort for NativeReadOnlyTargets {
 fn project_target(target: &Value, adapters: &AdapterRegistry) -> Option<Value> {
     let agent_id = target.get("target").and_then(Value::as_str)?;
     if !adapters
-        .caller_providers()
+        .providers()
         .any(|provider| provider.as_str() == agent_id)
     {
         return None;
@@ -546,7 +606,9 @@ fn project_host_failure(error: anyhow::Error) -> SubagentError {
             "workspace/verify",
         ),
         "invalid_request" => permanent("invalid_request", "schema/validate"),
-        _ => retryable("conversation_state_unavailable", "conversation/store"),
+        code => licoup_application::room::error_code(code)
+            .map(|code| permanent(code, "room/execute"))
+            .unwrap_or_else(|| retryable("conversation_state_unavailable", "conversation/store")),
     }
 }
 

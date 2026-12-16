@@ -132,6 +132,9 @@ pub(super) fn probe_openclaw(executable: &str, _cwd: &Path) -> Value {
 }
 
 pub(super) fn probe_opencode(executable: &str, cwd: &Path) -> Value {
+    if super::opencode_v2::is_opencode_v2(executable) {
+        return super::opencode_v2::probe_v2();
+    }
     probe_acp_runtime(opencode_driver::capability_probe(
         executable,
         cwd,

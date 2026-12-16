@@ -35,12 +35,17 @@ fn permission_request_is_cancelled_and_reported_as_user_interaction() {
 
 #[test]
 fn explicit_allow_all_selects_only_a_one_shot_permission_option() {
-    let mut protocol = new_protocol(json!({"allowAll": true}), "prompt", "");
+    let mut protocol = new_protocol(
+        json!({"allowAll": true,"approvalScope":"turn"}),
+        "prompt",
+        "",
+    );
     protocol.handle_message(initialize_response(true, true));
-    protocol.handle_message(json!({
+    let initial = protocol.handle_message(json!({
         "jsonrpc": "2.0", "id": SESSION_REQUEST_ID,
         "result": {"sessionId": "native", "configOptions": []}
     }));
+    assert!(matches!(&initial[0],ProtocolEffect::Send(frame) if frame["method"]=="session/prompt"));
     let effects = protocol.handle_message(json!({
         "jsonrpc": "2.0", "id": 91, "method": "session/request_permission",
         "params": {

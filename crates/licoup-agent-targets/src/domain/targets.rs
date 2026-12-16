@@ -23,11 +23,74 @@ use serde_json::Value;
 use std::path::PathBuf;
 
 pub use binaries::find_binary;
+#[cfg(target_os = "macos")]
+pub use binaries::native_codex_executable;
 pub use catalog::{AdapterCapabilities, TargetCandidate, TargetDef};
 pub use catalog::{normalize_target, target_def, target_defs};
 
 pub fn scan_targets(port: &AgentTargetPort) -> Result<Value> {
     discovery::scan_targets(port)
+}
+
+/// Local inventory only. Never execute an Agent, discover VMs, or refresh catalogs.
+pub fn local_conversation_targets(port: &AgentTargetPort) -> Result<Vec<TargetCandidate>> {
+    conversation_targets_with_models(port, false)
+}
+
+pub fn conversation_targets_with_models(
+    port: &AgentTargetPort,
+    refresh_models: bool,
+) -> Result<Vec<TargetCandidate>> {
+    let store = licoup_client_state::ClientStateStore::portable_read_only()?;
+    let manual = manual::manual_targets_read_only(&store).unwrap_or_default();
+    let params = serde_json::json!({"includeAccessibleEnvironments": false,"includeHistoryModelCatalog":false,"agentCliModelLookupTimeoutMs":8000,"nativeModelIds":true});
+    let mut context = processes::ScanContext::snapshot_from_params(&params);
+    let mut targets = Vec::new();
+    for def in target_defs() {
+        let entry = manual
+            .iter()
+            .find(|entry| entry.target == def.id && entry.location == "local");
+        let Ok(mut candidate) = scan_merge::scan_target_read_only_with_manual(
+            port,
+            &def,
+            entry,
+            None,
+            &mut context,
+            &params,
+        ) else {
+            continue;
+        };
+        if candidate.status == "not-detected"
+            || matches!(
+                candidate.adapter_capabilities.conversation_driver.as_str(),
+                "" | "unsupported" | "unavailable"
+            )
+        {
+            continue;
+        }
+        if matches!(def.id, "codex" | "opencode" | "devin") {
+            let mut lookup = scan_merge::model_catalog_params(
+                def.id,
+                candidate.binary_path.as_deref().map(std::path::Path::new),
+                &params,
+            );
+            lookup["enableAgentCliModelLookup"] = Value::Bool(refresh_models && def.id != "codex");
+            let config = scan_merge::model_config_path(
+                def.id,
+                candidate.config_path.as_deref().map(std::path::Path::new),
+            );
+            let catalog = model_catalog::model_catalog_for_target(port, def.id, config, &lookup);
+            if catalog["models"]
+                .as_array()
+                .is_some_and(|models| !models.is_empty())
+            {
+                candidate.model_catalog = Some(catalog);
+            }
+        }
+        target_cache::hydrate_model_catalog(port, &store, &mut candidate);
+        targets.push(candidate);
+    }
+    Ok(targets)
 }
 
 pub fn scan_targets_with_params(port: &AgentTargetPort, params: &Value) -> Result<Value> {

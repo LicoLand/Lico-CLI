@@ -6,7 +6,7 @@ use super::hooks::{ensure_hook_bridge, read_conversation_id, receipt_path_for_tu
 use super::model::{EffectiveSettings, PROCESS_POLL_INTERVAL, RECEIPT_ENV, RunResult};
 #[cfg(unix)]
 use crate::parser::PtyOutputParser;
-use crate::parser::{TerminalFacts, classify_terminal, valid_session_id};
+use crate::parser::{TerminalFacts, classify_terminal_with_stderr, valid_session_id};
 #[cfg(unix)]
 use crate::port::turn_event::{
     emit_agent_message_chunk, emit_agent_message_completed, emit_agent_processing, emit_turn_event,
@@ -214,13 +214,16 @@ fn finish_turn(
             stderr_truncated,
         );
     }
-    let terminal = match classify_terminal(TerminalFacts {
-        requested_session: &config.requested_session_id,
-        receipt_session: (!receipt_session.is_empty()).then_some(receipt_session.as_str()),
-        output: &outcome.output,
-        timed_out: outcome.timed_out,
-        exit_success: outcome.status.is_some_and(|status| status.success()),
-    }) {
+    let terminal = match classify_terminal_with_stderr(
+        TerminalFacts {
+            requested_session: &config.requested_session_id,
+            receipt_session: (!receipt_session.is_empty()).then_some(receipt_session.as_str()),
+            output: &outcome.output,
+            timed_out: outcome.timed_out,
+            exit_success: outcome.status.is_some_and(|status| status.success()),
+        },
+        &outcome.stderr_excerpt,
+    ) {
         Ok(terminal) => terminal,
         Err(failure) => {
             return RunResult::failed(
@@ -273,6 +276,7 @@ fn finish_turn(
 
 struct ProcessOutcome {
     output: String,
+    stderr_excerpt: String,
     status: Option<ExitStatus>,
     stdout_truncated: bool,
     stderr_truncated: bool,
@@ -364,9 +368,9 @@ fn run_turn_process(
         clear_active_turn(control_session_id);
     }
     let _ = join_bounded(reader_handle, IO_THREAD_EXIT_GRACE);
-    let stderr_truncated = join_bounded(stderr_handle, IO_THREAD_EXIT_GRACE)
+    let (stderr_truncated, stderr_excerpt) = join_bounded(stderr_handle, IO_THREAD_EXIT_GRACE)
         .ok()
-        .is_some_and(|truncated| truncated);
+        .unwrap_or((false, String::new()));
     if !stdout_truncated {
         let (output, tail) = parser.finish();
         if let Some(tail) = tail {
@@ -374,6 +378,7 @@ fn run_turn_process(
         }
         return Ok(ProcessOutcome {
             output,
+            stderr_excerpt,
             status,
             stdout_truncated,
             stderr_truncated,
@@ -383,6 +388,7 @@ fn run_turn_process(
     let (output, _) = parser.finish();
     Ok(ProcessOutcome {
         output,
+        stderr_excerpt,
         status,
         stdout_truncated,
         stderr_truncated,
@@ -401,13 +407,15 @@ fn emit_resume_chunk(event_session_id: &str, control_session_id: &str, turn_id: 
     emit_agent_message_chunk(event_session_id, turn_id, text);
 }
 
-/// Counts stderr bytes up to `max_stderr` and reports whether the cap was hit.
-/// The pty lane keeps stderr as a real pipe with count-only semantics; text is
-/// captured only for the invocation-owned raw viewer.
+const MAX_STDERR_EXCERPT_BYTES: usize = 4096;
+
+/// Counts stderr bytes up to `max_stderr`, retaining a bounded prefix for
+/// terminal failure classification while keeping full-stream semantics count-only.
 #[cfg(unix)]
-fn count_stderr(mut reader: impl Read, max_stderr: usize) -> bool {
+fn count_stderr(mut reader: impl Read, max_stderr: usize) -> (bool, String) {
     let mut buffer = [0u8; 8192];
     let mut counted = 0usize;
+    let mut excerpt = Vec::new();
     let raw_observer = RawExecutionObserver::current();
     loop {
         let read = match reader.read(&mut buffer) {
@@ -422,12 +430,16 @@ fn count_stderr(mut reader: impl Read, max_stderr: usize) -> bool {
                 &buffer[..read],
             );
         }
+        if excerpt.len() < MAX_STDERR_EXCERPT_BYTES {
+            let take = read.min(MAX_STDERR_EXCERPT_BYTES - excerpt.len());
+            excerpt.extend_from_slice(&buffer[..take]);
+        }
         counted = counted.saturating_add(read);
         if counted >= max_stderr {
-            return true;
+            return (true, String::from_utf8_lossy(&excerpt).into_owned());
         }
     }
-    false
+    (false, String::from_utf8_lossy(&excerpt).into_owned())
 }
 
 /// Non-unix turn lane: the historical pipe implementation. Reads both pipes to
@@ -500,11 +512,20 @@ fn run_turn_process(
     }
     let stdout = join_bounded(stdout_handle, IO_THREAD_EXIT_GRACE).ok();
     let stderr = join_bounded(stderr_handle, IO_THREAD_EXIT_GRACE).ok();
+    let stderr_excerpt = stderr
+        .as_ref()
+        .map(|value| {
+            let bytes = value.text.as_bytes();
+            let capped = &bytes[..bytes.len().min(4096)];
+            String::from_utf8_lossy(capped).into_owned()
+        })
+        .unwrap_or_default();
     Ok(ProcessOutcome {
         output: stdout
             .as_ref()
             .map(|value| value.text.trim().to_string())
             .unwrap_or_default(),
+        stderr_excerpt,
         status,
         stdout_truncated: stdout.as_ref().is_some_and(|value| value.truncated),
         stderr_truncated: stderr.as_ref().is_some_and(|value| value.truncated),

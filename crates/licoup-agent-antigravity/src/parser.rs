@@ -161,6 +161,14 @@ pub struct TerminalSuccess {
 /// receipt, a resumed conversation that drifted is reported as drift, and only
 /// then is a non-zero exit or empty output the turn's failure.
 pub fn classify_terminal(facts: TerminalFacts<'_>) -> Result<TerminalSuccess, TerminalFailure> {
+    classify_terminal_with_stderr(facts, "")
+}
+
+/// Classify one finished turn from collected facts plus a bounded stderr excerpt.
+pub fn classify_terminal_with_stderr(
+    facts: TerminalFacts<'_>,
+    stderr_excerpt: &str,
+) -> Result<TerminalSuccess, TerminalFailure> {
     if facts.timed_out {
         return Err(failure(
             "antigravity_cli_timeout",
@@ -195,9 +203,17 @@ pub fn classify_terminal(facts: TerminalFacts<'_>) -> Result<TerminalSuccess, Te
         ));
     }
     if !facts.exit_success {
+        let missing_cli_trajectory = !facts.requested_session.is_empty()
+            && (is_missing_cli_trajectory(stderr_excerpt)
+                || is_missing_cli_trajectory(facts.output));
+        let message = if missing_cli_trajectory {
+            "This conversation cannot be resumed by Antigravity CLI (Desktop-only or missing CLI trajectory). Start a new Antigravity conversation instead."
+        } else {
+            "Antigravity CLI exited without a successful turn."
+        };
         return Err(failure(
             "antigravity_cli_turn_failed",
-            "Antigravity CLI exited without a successful turn.",
+            message,
             "turn/execute",
             native_session,
         ));
@@ -215,6 +231,12 @@ pub fn classify_terminal(facts: TerminalFacts<'_>) -> Result<TerminalSuccess, Te
         output: facts.output.to_owned(),
         transitions: success_transitions(facts.output),
     })
+}
+
+fn is_missing_cli_trajectory(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("trajectory not found")
+        || (lower.contains("conversation") && lower.contains("not found"))
 }
 
 /// This Agent's normalized transitions for one completed turn.

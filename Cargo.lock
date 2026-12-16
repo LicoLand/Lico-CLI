@@ -2655,6 +2655,7 @@ dependencies = [
  "licoup-agent-kilo",
  "licoup-agent-kimi",
  "licoup-agent-lico-agent",
+ "licoup-agent-lico-core",
  "licoup-agent-openclaw",
  "licoup-agent-opencode",
  "licoup-agent-pi",
@@ -2904,8 +2905,18 @@ name = "licoup-agent-lico-agent"
 version = "0.4.0"
 dependencies = [
  "licoup-agent-adapter-sdk",
+ "licoup-agent-lico-core",
  "licoup-agent-targets",
  "licoup-extension-contracts",
+ "licoup-foundation",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "licoup-agent-lico-core"
+version = "0.4.0"
+dependencies = [
  "licoup-foundation",
  "serde_json",
  "uuid",
@@ -2970,6 +2981,7 @@ dependencies = [
  "anyhow",
  "libc",
  "licoup-agent-deepseek",
+ "licoup-agent-lico-core",
  "licoup-client-state",
  "licoup-foundation",
  "rusqlite",
@@ -3135,6 +3147,7 @@ dependencies = [
  "a4mc-telegram",
  "anyhow",
  "fairliny-registrar",
+ "licoup-application",
  "licoup-extension-contracts",
  "licoup-foundation",
  "serde_json",

@@ -279,7 +279,11 @@ fn canonical_driver_is_only_official_acp_entrypoint() {
     assert_eq!(DRIVER.runtime_protocol, RUNTIME_PROTOCOL);
     assert_eq!(DRIVER.agent_id, "devin-acp");
     assert_eq!(DRIVER.error_prefix, "devin_acp");
-    assert_eq!(DRIVER.launch_args, &["acp"]);
+    assert_eq!(
+        DRIVER.launch_args,
+        &["acp", "--process-model", "in-process"]
+    );
+    assert_eq!(DRIVER.launch_mode_env, Some("DEVIN_PERMISSION_MODE"));
     assert_eq!(DRIVER.launch_model_arg, Some("--model"));
     assert_eq!(DRIVER.launch_reasoning_env, None);
     assert_eq!(DRIVER.launch_reasoning_values, &[] as &[&str]);
@@ -291,7 +295,7 @@ fn canonical_driver_is_only_official_acp_entrypoint() {
 /// the refusal carries this Agent's namespaced code rather than a privacy leak.
 #[test]
 fn launch_arguments_cannot_disclose_prompt_or_native_session() {
-    assert_eq!(DRIVER.launch_args.len(), 1);
+    assert_eq!(DRIVER.launch_args.len(), 3);
     assert!(
         !DRIVER
             .launch_args

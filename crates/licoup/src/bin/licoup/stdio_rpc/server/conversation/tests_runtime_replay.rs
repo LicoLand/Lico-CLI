@@ -227,7 +227,7 @@ fn record_event_does_not_advance_cursor_for_user_speech_frames() {
             "text": "synthetic prompt"
         }))
         .unwrap();
-    PersistentConversationRuntime::record_event(
+    let live_event = PersistentConversationRuntime::record_event(
         &turn,
         json!({
             "event": licoup_conversation::projection::USER_MESSAGE_EVENT_KIND,
@@ -237,6 +237,23 @@ fn record_event_does_not_advance_cursor_for_user_speech_frames() {
         }),
     )
     .unwrap();
+    assert_eq!(
+        live_event["turnHandle"].as_str(),
+        Some(turn.scope.dispatch_id.as_str()),
+        "user-speech live frame must carry dispatch turnHandle so clients do not re-scope the turn"
+    );
+    assert_eq!(
+        live_event["conversationId"].as_str(),
+        Some(turn.scope.conversation_id.as_str())
+    );
+    assert_eq!(
+        live_event["membershipId"].as_str(),
+        Some(turn.scope.membership_id.as_str())
+    );
+    assert!(
+        live_event.get("cursor").is_none(),
+        "user-speech must not carry a replay cursor"
+    );
     assert_eq!(
         turn.state.lock().unwrap().high_water,
         0,

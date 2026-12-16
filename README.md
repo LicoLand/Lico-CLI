@@ -29,7 +29,7 @@ licoup resource scan --json
 licoup serve --stdio
 ```
 
-For local development or isolated testing, set `LICOUP_HOME` to a dedicated private directory (`0700` on Unix) so commands do not read or modify `~/.lico-up`.
+Local and installed runs use `~/.lico-up` by default. Set `LICOUP_HOME` to an absolute directory for a separate data store. Automated tests use a fresh temporary directory with mode `0700` on Unix.
 
 ## Layout
 
