@@ -292,13 +292,15 @@ pub(super) fn reset_reserved_default_group(
     let archived_native_sessions =
         mark_native_sessions_archived(connection, &conversation_ids, now)?;
     delete_conversation_events(connection, conversation_id)?;
+    connection.execute(
+        "DELETE FROM room_blackboards WHERE conversation_id=?1",
+        [conversation_id],
+    )?;
     rotate_assistant_membership(connection, conversation_id, now)?;
     connection.execute(
         "UPDATE conversations
          SET archived=0, pinned=1, is_group=1,
-             title=CASE
-               WHEN trim(title)='' OR lower(trim(title)) IN ('lico', 'lico-group-default')
-               THEN ?2 ELSE title END
+             title=?2
          WHERE id=?1",
         params![conversation_id, DEFAULT_LOCAL_AGENT_GROUP_TITLE],
     )?;

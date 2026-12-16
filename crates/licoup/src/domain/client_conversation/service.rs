@@ -154,6 +154,7 @@ impl ConversationService {
     pub fn open(portable_root: &Path) -> Result<Self> {
         let store = ConversationStore::open(portable_root)?;
         store.ensure_default_local_group()?;
+        super::dynamic_room::reconcile_sandboxes(portable_root, &store);
         let continuity = ContinuityHost::attach(store.clone())?;
         Ok(Self {
             store,
@@ -666,6 +667,7 @@ impl ConversationService {
                     content,
                     object.get("correlationId").and_then(Value::as_str),
                     &attachments,
+                    &super::dynamic_room::post_targets(object.get("mentions"))?,
                 )
             }
             "conversation.message.delete" => {
@@ -904,13 +906,17 @@ impl ConversationService {
         content: &str,
         correlation_id: Option<&str>,
         attachments: &[ImageAttachment],
+        specialists: &[(Principal, super::ProfileIntentUpdate)],
     ) -> Result<Value> {
-        let (event, _) = self.store.post_message_with_attachments(
+        let (event, _) = self.store.post_room_message(
             conversation_id,
             author,
             content,
             correlation_id,
-            &[],
+            licoup_conversation::store::MessageTargets {
+                membership_ids: &[],
+                specialists,
+            },
             attachments,
         )?;
         let mut ingress = json!(null);
@@ -1189,7 +1195,25 @@ impl ConversationService {
         let content = self.store.posted_event_text(conversation_id, event_id)?;
         let conversation = self.store.get(conversation_id)?;
         let assistant_membership_id = conversation.assistant_membership_id.as_deref();
-        let mut mention_ids = self.resolve_mentions(conversation_id, &content)?;
+        let mut mention_ids = Vec::new();
+        for mention in self.store.posted_specialists(conversation_id, event_id)? {
+            if let Some(id) = mention["membershipId"].as_str()
+                && conversation.memberships.iter().any(|m| {
+                    m.id == id
+                        && m.status == MembershipStatus::Active
+                        && m.principal.kind == PrincipalKind::Agent
+                        && m.principal.agent_id.as_deref() == mention["agentId"].as_str()
+                })
+                && !mention_ids.iter().any(|existing| existing == id)
+            {
+                mention_ids.push(id.to_owned());
+            }
+        }
+        for id in Self::resolve_mentions(&conversation, &content) {
+            if !mention_ids.contains(&id) {
+                mention_ids.push(id);
+            }
+        }
         // This is one-message addressing intent, not a membership change or a
         // strategy toggle. The durable Event is already stored above this door.
         let suppressed_assistant_mention = suppress_assistant
@@ -1378,8 +1402,7 @@ impl ConversationService {
     /// identifier; an alias matches when it follows a start or whitespace
     /// after the mention marker and is followed by whitespace, a sentence
     /// terminator, or the end of the text. Matching is case-insensitive.
-    fn resolve_mentions(&self, conversation_id: &str, text: &str) -> Result<Vec<String>> {
-        let conversation = self.store.get(conversation_id)?;
+    fn resolve_mentions(conversation: &super::Conversation, text: &str) -> Vec<String> {
         let mut mentioned = Vec::new();
         for membership in &conversation.memberships {
             if membership.status != MembershipStatus::Active
@@ -1402,7 +1425,7 @@ impl ConversationService {
                 mentioned.push(membership.id.clone());
             }
         }
-        Ok(mentioned)
+        mentioned
     }
 
     /// The turns the host currently reports as active.
@@ -1798,6 +1821,15 @@ impl ConversationService {
         }
         // User-authored Event text stays exact. Generated guidance follows the
         // adapter's declared ephemeral policy and never enters Event/Part.
+        if let Some(board) = super::dynamic_room::format_blackboard_context(
+            &self.store,
+            &context.turn.conversation_id,
+        )? {
+            if !guidance.is_empty() {
+                guidance.push_str("\n\n");
+            }
+            guidance.push_str(&board);
+        }
         let delivery = crate::platform::runtime_adapters::compose_generated_instruction_delivery(
             &context.agent_id,
             &context.source_content,
@@ -1833,6 +1865,23 @@ impl ConversationService {
             (!context.source_attachments.is_empty())
                 .then(|| dispatch_attachments_param(&context.source_attachments)),
         );
+        // The address is part of the posted event, even if another post
+        // changes the member's default model before this queued turn starts.
+        if let Some(mention) = self
+            .store
+            .posted_specialists(&context.turn.conversation_id, &context.turn.source_event_id)?
+            .into_iter()
+            .find(|item| {
+                item["membershipId"] == context.turn.membership_id
+                    && item["agentId"] == context.agent_id
+            })
+        {
+            for key in ["model", "reasoningEffort"] {
+                if let Some(value) = mention[key].as_str().filter(|s| !s.trim().is_empty()) {
+                    params[key] = json!(value);
+                }
+            }
+        }
         #[cfg(test)]
         self.store.counters().begin_turn();
         let dispatched = sender(&params);
@@ -2195,6 +2244,7 @@ fn ensure_allowed_fields(action: &str, object: &serde_json::Map<String, Value>) 
             "content",
             "correlationId",
             "mentionedMembershipIds",
+            "mentions",
             "attachments",
         ],
         "conversation.message.delete" => {
@@ -3908,6 +3958,156 @@ mod tests {
 
         assert_eq!(result["memberships"].as_array().unwrap().len(), 2);
         assert_eq!(result["isGroup"], true);
+    }
+
+    #[test]
+    fn structured_speech_and_plain_assistant_see_the_board_without_persisting_guidance() {
+        let store = ConversationStore::open_in_memory().unwrap();
+        let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let capture = Arc::clone(&calls);
+        let runtime = store.clone();
+        let service = ConversationService::from_store_with_runtime(store, move |params| {
+            capture.lock().unwrap().push(params.clone());
+            let scope = runtime
+                .prepare_runtime_dispatch(
+                    params["agentId"].as_str().unwrap(),
+                    "",
+                    params["text"].as_str().unwrap(),
+                    params["conversationId"].as_str(),
+                    params["membershipId"].as_str(),
+                    params["causationId"].as_str(),
+                    params["dispatchId"].as_str(),
+                )
+                .unwrap();
+            runtime
+                .finish_runtime_dispatch(
+                    &scope,
+                    &json!({"ok":true,"output":"reply"}),
+                    DispatchState::Completed,
+                    None,
+                )
+                .unwrap();
+            Ok(accepted_receipt(params))
+        });
+        let (id, owner, assistant) = group_fixture(&service);
+        service
+            .store()
+            .set_conversation_assistant(
+                &id,
+                &owner,
+                service.store().get(&id).unwrap().revision,
+                Some(&assistant),
+            )
+            .unwrap();
+        service
+            .store()
+            .write_room_blackboard(&id, "shared context", Some(0), Some(&owner))
+            .unwrap();
+        let post=service.execute(json!({"action":"conversation.message.post","conversationId":id,"authorMembershipId":owner,
+            "content":"One question","mentions":[{"agentId":"opencode","displayName":"OpenCode","model":"chosen","reasoningEffort":"high"},{"agentId":"opencode"}]})).unwrap();
+        let source = post["event"]["id"].as_str().unwrap();
+        let mentions = service.store().posted_specialists(&id, source).unwrap();
+        assert_eq!(mentions.len(), 1);
+        let seat = mentions[0]["membershipId"].as_str().unwrap();
+        assert_eq!(
+            mentions[0],
+            json!({"agentId":"opencode","membershipId":seat,"displayName":"OpenCode","posture":"speech","model":"chosen","reasoningEffort":"high"})
+        );
+        assert_eq!(
+            service
+                .store()
+                .membership_profile(seat)
+                .unwrap()
+                .unwrap()
+                .preferred_model
+                .as_deref(),
+            Some("chosen")
+        );
+        let later=service.execute(json!({"action":"conversation.message.post","conversationId":id,"authorMembershipId":owner,
+            "content":"@OpenCode @One next","mentions":[{"agentId":"opencode","model":"newest","reasoningEffort":"low"}]})).unwrap();
+        let dispatch = |event: &Value, suppressed| {
+            service.execute(json!({"action":"conversation.dispatch.after-post","conversationId":id,"eventId":event["event"]["id"],"suppressAssistant":suppressed})).unwrap()
+        };
+        let result = dispatch(&post, false);
+        assert_eq!(result["directTurns"][0]["state"], "succeeded");
+        assert_eq!(result["directTurns"].as_array().unwrap().len(), 1);
+        assert!(
+            dispatch(&post, false)["directTurns"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            dispatch(&later, true)["directTurns"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        let plain = persist_then_dispatch(
+            &service,
+            json!({"action":"conversation.message.post","conversationId":id,"authorMembershipId":owner,"content":"What next?"}),
+        );
+        assert_eq!(plain["directTurns"].as_array().unwrap().len(), 1);
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[0]["membershipId"], seat);
+        assert_eq!(calls[0]["model"], "chosen");
+        assert_eq!(calls[0]["reasoningEffort"], "high");
+        assert_eq!(calls[1]["model"], "newest");
+        assert_eq!(calls[1]["reasoningEffort"], "low");
+        assert_eq!(calls[2]["membershipId"], assistant);
+        let block =
+            "[Room Shared Blackboard — revision 1]\nshared context\n[End Room Shared Blackboard]";
+        assert_eq!(calls[0]["text"], "One question");
+        assert_eq!(calls[1]["text"], "@OpenCode @One next");
+        for params in &calls[..2] {
+            assert!(
+                params["privateInstructions"]
+                    .as_str()
+                    .unwrap()
+                    .contains(block)
+            );
+        }
+        assert!(calls[2]["text"].as_str().unwrap().contains(block));
+        assert_eq!(
+            service.store().get(&id).unwrap().assistant_membership_id,
+            Some(assistant)
+        );
+        assert_eq!(
+            service.store().posted_event_text(&id, source).unwrap(),
+            "One question"
+        );
+        let events = service.store().page_events(&id, None, 50).unwrap().events;
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e.author_membership_id.as_deref() == Some(&owner))
+                .count(),
+            3
+        );
+        assert!(
+            !serde_json::to_string(&events)
+                .unwrap()
+                .contains("shared context")
+        );
+    }
+
+    #[test]
+    fn invalid_second_mention_rolls_back_the_first_seat_and_post() {
+        let service = ConversationService::from_store(ConversationStore::open_in_memory().unwrap());
+        let (id, owner, _) = group_fixture(&service);
+        let before = service.store().get(&id).unwrap();
+        for invalid in [
+            json!({"agentId":"two","model":"x".repeat(129)}),
+            json!({"agentId":" "}),
+            json!({"agentId":"two","posture":"workcard"}),
+        ] {
+            let result=service.execute(json!({"action":"conversation.message.post","conversationId":id,"authorMembershipId":owner,"content":"check",
+                "mentions":[{"agentId":"opencode"},invalid]}));
+            assert!(result.is_err());
+            assert_eq!(service.store().get(&id).unwrap(), before);
+        }
     }
 
     #[test]

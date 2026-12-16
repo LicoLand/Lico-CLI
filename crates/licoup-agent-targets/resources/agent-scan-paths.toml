@@ -240,7 +240,6 @@ history = [
   { path = "{home}/.local/share/kilo/kilo.db", kind = "kilo-session-database" },
   { path = "{home}/.local/share/kilo/storage/session_diff", kind = "kilo-session-diff" },
   { path = "{home}/.local/share/kilo/storage/session_share", kind = "kilo-session-share" },
-  { path = "{home}/.local/share/kilo/log", kind = "kilo-log" },
   { path = "{home}/.config/kilo", kind = "kilo-config" },
   { path = "{appdata}/kilo", kind = "kilo-appdata" },
   { path = "{xdg_data}/kilo", kind = "kilo-data" },

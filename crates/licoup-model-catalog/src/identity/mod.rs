@@ -133,7 +133,16 @@ pub fn refresh_cached_snapshot_for_state_root(state_root: Option<&Path>) -> Arc<
         match state_root {
             Some(root) => {
                 let isolated = RegistryRuntime::default();
-                let _ = isolated.reload_at(&root.join("model-registry/catalog.json"));
+                let mut catalog = root.join("model-registry/catalog.json");
+                // The portable ledger lives in client-state, while refresh
+                // writes its sibling registry. A store-local catalog wins.
+                if root.ends_with("client-state")
+                    && !catalog.exists()
+                    && let Some(parent) = root.parent()
+                {
+                    catalog = parent.join("model-registry/catalog.json");
+                }
+                let _ = isolated.reload_at(&catalog);
                 isolated.snapshot()
             }
             None => refresh_cached_snapshot(),

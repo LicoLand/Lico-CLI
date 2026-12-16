@@ -23,6 +23,8 @@ use uuid::Uuid;
 
 mod admission;
 mod admission_keys;
+mod blackboards;
+pub use blackboards::RoomBlackboard;
 mod continuity_seam;
 mod conversations;
 mod dispatches;
@@ -598,7 +600,7 @@ impl ConversationStore {
         self.with_connection(|connection| normalize_reserved_group_after_legacy_import(connection))
     }
 
-    /// Ensure the product-owned Local group exists in the canonical
+    /// Ensure the reserved Prism group exists in the canonical
     /// Conversation store. Legacy imports are adopted into the stable identity
     /// instead of creating a second group or reopening the retired JSON store.
     #[doc(hidden)]
@@ -636,6 +638,11 @@ impl ConversationStore {
         validate_required_text(&principal.display_name, "principal_display_name")?;
         self.with_connection(|connection| upsert_principal(connection, principal))
     }
+}
+
+pub struct MessageTargets<'a> {
+    pub membership_ids: &'a [String],
+    pub specialists: &'a [(Principal, ProfileIntentUpdate)],
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

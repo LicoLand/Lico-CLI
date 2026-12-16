@@ -577,8 +577,13 @@ impl ConversationStore {
                         break;
                     }
                 }
-                conversations
-                    .push(serde_json::json!({ "conversation": conversation, "events": events }));
+                let mut entry =
+                    serde_json::json!({ "conversation": conversation, "events": events });
+                let board = blackboards::read(connection, id)?;
+                if board.revision > 0 {
+                    entry["blackboard"] = serde_json::to_value(board)?;
+                }
+                conversations.push(entry);
             }
             let bundle = serde_json::json!({
                 "kind": "lico-conversation-bundle",
@@ -637,16 +642,24 @@ impl ConversationStore {
                 .map(serde_json::from_value::<ConversationEvent>)
                 .collect::<std::result::Result<Vec<_>, _>>()?;
             validate_import_entry(&conversation, &events)?;
+            let board = entry
+                .get("blackboard")
+                .cloned()
+                .map(serde_json::from_value::<RoomBlackboard>)
+                .transpose()?;
             match self.get(&conversation.id) {
                 Ok(existing) if existing == conversation => {
-                    if self.all_events(&conversation.id)? != events {
+                    let stored = self.room_blackboard(&conversation.id)?;
+                    if self.all_events(&conversation.id)? != events
+                        || board.as_ref() != (stored.revision > 0).then_some(&stored)
+                    {
                         return Err(anyhow!("conversation_import_identity_conflict"));
                     }
                     already_present += 1;
                 }
                 Ok(_) => return Err(anyhow!("conversation_import_identity_conflict")),
                 Err(error) if error.to_string() == "conversation_not_found" => {
-                    parsed.push((conversation, events));
+                    parsed.push((conversation, events, board));
                 }
                 Err(error) => return Err(error),
             }
@@ -655,8 +668,11 @@ impl ConversationStore {
         self.with_connection(|connection| {
             let transaction =
                 connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            for (conversation, events) in &parsed {
+            for (conversation, events, board) in &parsed {
                 insert_import_entry(&transaction, conversation, events)?;
+                if let Some(board) = board {
+                    blackboards::restore(&transaction, &conversation.id, board)?;
+                }
             }
             transaction.commit()?;
             Ok(())

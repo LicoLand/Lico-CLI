@@ -1,6 +1,37 @@
 use super::support::*;
 
 #[test]
+fn workspace_report_prefers_full_scan_before_limit_without_hiding_scoped_diagnostics() {
+    let root = temp_dir("workspace-before-diagnostic");
+    let store = ClientStateStore::new(root.clone()).unwrap();
+    let report = |day: u8, agents: &[&str]| {
+        json!({
+            "schemaVersion": 7, "mode": "local-token-usage",
+            "tokenSourceMode": "native-metadata-first-incremental",
+            "generatedAt": format!("2026-07-{day:02}T12:00:00Z"),
+            "summary": {"agentCount":agents.len()},
+            "agents":agents.iter().map(|id| json!({"agentId":id,"history":{}})).collect::<Vec<_>>()
+        })
+    };
+    let mut items = vec![report(1, &["codex", "opencode"])];
+    items.extend((2..=20).map(|day| report(day, &["codex"])));
+    store
+        .write_collection("agent-usage-reports", json!({"items":items}))
+        .unwrap();
+    let mut params = json!({"stateRoot":root,"limit":"1"});
+    let workspace = agent_usage::report(&params).unwrap();
+    assert_eq!(workspace["reports"].as_array().unwrap().len(), 1);
+    assert_eq!(workspace["reports"][0]["summary"]["agentCount"], 2);
+    for key in ["agent", "target"] {
+        params[key] = json!("codex");
+        let scoped = agent_usage::report(&params).unwrap();
+        assert_eq!(scoped["reports"][0]["generatedAt"], "2026-07-20T12:00:00Z");
+        params.as_object_mut().unwrap().remove(key);
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn explicit_state_roots_isolate_model_registry_for_fresh_and_retained_usage() {
     let fixture = temp_dir("usage-registry-state-scope");
     let history = fixture.join("history");
@@ -31,6 +62,36 @@ fn explicit_state_roots_isolate_model_registry_for_fresh_and_retained_usage() {
         .unwrap();
     };
     write_catalog(&first, "example/model-1");
+    let portable = first.join("client-state");
+    let portable_scan = agent_usage::scan(&scan_params(&history, &portable)).unwrap();
+    assert!(
+        !portable_scan["modelRegistryRevision"]
+            .as_str()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        portable_scan["agents"][0]["history"]["dailyUsage"][0]["modelTokenUsage"]["example/model-1"]
+            ["totalTokens"],
+        10
+    );
+    let retained = agent_usage::report(&json!({"stateRoot":portable})).unwrap();
+    assert_eq!(
+        retained["modelRegistryRevision"],
+        portable_scan["modelRegistryRevision"]
+    );
+    assert_eq!(
+        retained["reports"][0]["agents"][0]["history"]["dailyUsage"][0]["modelTokenUsage"]["example/model-1"]
+            ["totalTokens"],
+        10
+    );
+    write_catalog(&portable, "example/override");
+    let override_scan = agent_usage::scan(&scan_params(&history, &portable)).unwrap();
+    assert_eq!(
+        override_scan["agents"][0]["history"]["dailyUsage"][0]["modelTokenUsage"]["example/override"]
+            ["totalTokens"],
+        10
+    );
     let first_report = agent_usage::scan(&scan_params(&history, &first)).unwrap();
     assert_eq!(
         first_report["agents"][0]["history"]["dailyUsage"][0]["modelTokenUsage"]["example/model-1"]

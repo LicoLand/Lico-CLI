@@ -169,10 +169,11 @@ mod dynamic_room {
     use std::path::Path;
 
     fn rpc(session: &mut Session, params: Value) -> Value {
+        let action = params["action"].clone();
         session.call(json!("room"), "client.conversation.execute", params);
         let frame = session.next();
         assert_eq!(frame["id"], "room", "{frame}");
-        assert!(frame["result"].is_object(), "{frame}");
+        assert!(frame["result"].is_object(), "{action}: {frame}");
         frame["result"].clone()
     }
 
@@ -258,6 +259,7 @@ mod dynamic_room {
         assert!(models.iter().any(|m| m["id"] == "gpt-6-astra"));
         assert_eq!(specialist("devin")["configured"], true);
         assert_eq!(specialist("devin")["status"], "configured");
+        assert_eq!(specialist("devin")["models"], json!([]));
         assert!(
             specialist("opencode")["models"]
                 .as_array()
@@ -288,7 +290,11 @@ mod dynamic_room {
     #[test]
     fn cached_roster_and_target_only_admission_work_on_both_transports() {
         let home = Home::new();
-        let mut session = Session::new(&home);
+        let mut session = Session::spawn(
+            home.command()
+                .env("PATH", &home.0)
+                .args(["serve", "--stdio"]),
+        );
         let created = room(&mut session);
         let id = &created["id"];
         let roster = json!({"action":"conversation.room.roster","conversationId":id});
@@ -308,7 +314,7 @@ mod dynamic_room {
         seed(
             "target-discovery-cache",
             json!([{"schemaVersion":"licoup.target-discovery-cache.v1","target":"codex","scanSource":"manual","runtimeReady":false,"cachedAtEpochSeconds":1,
-            "modelCatalog":{"models":[{"name":"gpt-6.3-astra"},"mini","ordinary"]}}]),
+            "modelCatalog":{"models":[{"name":"gpt-6.3-astra"},"mini","ordinary",{"name":"obsolete","source":"builtin-fallback"},"default"]}}]),
         );
         seed(
             "provider-quota-snapshots",
@@ -333,6 +339,32 @@ mod dynamic_room {
         );
         assert_eq!(codex["quotaSnapshot"]["windows"][0]["usedPercent"], 21.0);
         assert_eq!(codex["quotaSnapshot"]["status"], "stale");
+        let vendor = home.0.join(".codex");
+        fs::create_dir_all(&vendor).unwrap();
+        let cache = vendor.join("models_cache.json");
+        let refresh = |session: &mut Session| {
+            let roster = execute(
+                session,
+                json!({"action":"conversation.room.roster","refreshModels":true}),
+            );
+            roster["specialists"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["agentId"] == "codex")
+                .unwrap()["models"]
+                .clone()
+        };
+        fs::write(
+            &cache,
+            json!({"models":[{"slug":"fresh","visibility":"list"}]}).to_string(),
+        )
+        .unwrap();
+        let fresh = refresh(&mut session);
+        assert_eq!(fresh.as_array().unwrap().len(), 1);
+        assert_eq!(fresh[0]["id"], "fresh");
+        fs::write(&cache, r#"{"models":[]}"#).unwrap();
+        assert_eq!(refresh(&mut session), json!([]));
         let mut admit = json!({"action":"conversation.subagent.admit","conversationId":id,"callerMembershipId":member(&created,"agent"),"agentId":"opencode","preferredModel":"flash","workingDirectory":"relative"});
         assert_eq!(
             rpc(&mut session, admit.clone())["error"]["code"],
@@ -522,6 +554,199 @@ mod dynamic_room {
     }
 
     #[test]
+    fn blackboard_scope_authority_revisions_reset_and_mention_metadata_cross_transports() {
+        let home = Home::new();
+        let mut session = Session::new(&home);
+        let created = room(&mut session);
+        let id = &created["id"];
+        let owner = member(&created, "human");
+        let agent = member(&created, "agent");
+        let mut client = mcp(&home, &created);
+        let read = json!({"action":"conversation.room.blackboard.read","conversationId":id});
+        let empty = execute(&mut session, read.clone());
+        assert_eq!(
+            empty,
+            json!({"conversationId":id,"revision":0,"content":"","updatedByMembershipId":null,"updatedAtUnixMs":null})
+        );
+        assert_eq!(
+            mcp_call(
+                &mut client,
+                "lico_prism_blackboard_read",
+                json!({"conversationId":id})
+            ),
+            empty
+        );
+        let denied = mcp_call(
+            &mut client,
+            "lico_prism_blackboard_write",
+            json!({"conversationId":id,"content":"denied","authorMembershipId":owner}),
+        );
+        assert_eq!(denied["reasonCode"], "assistant_membership_not_authorized");
+        let mismatch = mcp_call(
+            &mut client,
+            "lico_prism_blackboard_read",
+            json!({"conversationId":"lico-group-default"}),
+        );
+        assert_eq!(mismatch["isError"], true);
+        execute(
+            &mut session,
+            json!({"action":"conversation.assistant.set","conversationId":id,"ownerMembershipId":owner,"expectedRevision":created["revision"],"membershipId":agent}),
+        );
+        let write = |text: &str| json!({"action":"conversation.room.blackboard.write","conversationId":id,"content":text,"expectedRevision":0,"authorMembershipId":owner});
+        assert_eq!(
+            rpc(&mut session, write(&"é".repeat(16385)))["error"]["code"],
+            "blackboard_too_large"
+        );
+        let oversized = mcp_call(
+            &mut client,
+            "lico_prism_blackboard_write",
+            json!({"conversationId":id,"content":"é".repeat(16385)}),
+        );
+        assert_eq!(oversized["reasonCode"], "blackboard_too_large");
+        assert_eq!(
+            rpc(&mut session, write("bad\0content"))["error"]["code"],
+            "invalid_request"
+        );
+        assert_eq!(
+            rpc(
+                &mut session,
+                json!({"action":"conversation.room.blackboard.write","conversationId":id})
+            )["error"]["code"],
+            "invalid_request"
+        );
+        let full = execute(&mut session, write(&"é".repeat(16384)));
+        assert_eq!(full["revision"], 1);
+        assert_eq!(full["updatedByMembershipId"], owner);
+        assert!(full["updatedAtUnixMs"].as_i64().unwrap() > 0);
+        assert_eq!(
+            rpc(&mut session, write("stale"))["error"]["code"],
+            "blackboard_revision_conflict"
+        );
+        let cleared = mcp_call(
+            &mut client,
+            "lico_prism_blackboard_write",
+            json!({"conversationId":id,"clear":true,"expectedRevision":1,"authorMembershipId":owner}),
+        );
+        assert_eq!(cleared["ok"], true);
+        assert_eq!(cleared["content"], "");
+        assert_eq!(cleared["revision"], 2);
+        assert_eq!(cleared["updatedByMembershipId"], agent);
+        let written = mcp_call(
+            &mut client,
+            "lico_prism_blackboard_write",
+            json!({"conversationId":id,"content":"on the board","expectedRevision":2}),
+        );
+        assert_eq!(written["revision"], 3);
+        assert_eq!(cli(&home, &read)["content"], "on the board");
+        let posted = execute(
+            &mut session,
+            json!({"action":"conversation.message.post","conversationId":id,"authorMembershipId":owner,"content":"question",
+            "mentions":[{"agentId":"pi","displayName":"Pi","model":"fixture","reasoningEffort":"low"}]}),
+        );
+        let page = execute(
+            &mut session,
+            json!({"action":"conversation.events.page","conversationId":id,"latest":true}),
+        );
+        let event = page["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == posted["event"]["id"])
+            .unwrap();
+        assert_eq!(event["parts"][0]["content"], "question");
+        let meta: Value =
+            serde_json::from_str(event["parts"][1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(meta["kind"], "dynamic-room.user-mentions");
+        assert_eq!(meta["mentions"][0]["posture"], "speech");
+        assert_eq!(meta["mentions"][0]["model"], "fixture");
+        assert_eq!(
+            execute(
+                &mut session,
+                json!({"action":"conversation.get","conversationId":id})
+            )["assistantMembershipId"],
+            agent
+        );
+        assert_eq!(
+            execute(
+                &mut session,
+                json!({"action":"conversation.room.blackboard.write","conversationId":id,"content":""})
+            )["revision"],
+            4
+        );
+        assert_eq!(
+            execute(
+                &mut session,
+                json!({"action":"conversation.room.blackboard.read","conversationId":"lico-group-default"})
+            )["revision"],
+            0
+        );
+    }
+
+    #[test]
+    fn prism_reopen_reconciles_old_manifest_and_resets_canonical_room_in_place() {
+        let home = Home::new();
+        let mut session = Session::new(&home);
+        let created = execute(
+            &mut session,
+            json!({"action":"conversation.create","title":"Prism project","isGroup":true,
+            "owner":{"id":"human:local","kind":"human","displayName":"Owner"},
+            "members":[{"principal":{"id":"agent:codex","kind":"agent","agentId":"codex","displayName":"Codex"}}]}),
+        );
+        let source = &created["id"];
+        execute(
+            &mut session,
+            json!({"action":"conversation.message.post","conversationId":source,"authorMembershipId":member(&created,"human"),"content":"preserved"}),
+        );
+        execute(
+            &mut session,
+            json!({"action":"conversation.room.blackboard.write","conversationId":source,"content":"shared"}),
+        );
+        let folder = home
+            .0
+            .join("selected/sandboxes")
+            .join(uuid::Uuid::new_v4().simple().to_string());
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("manifest.json");
+        fs::write(
+            &path,
+            json!({"conversationId":source,"extra":42}).to_string(),
+        )
+        .unwrap();
+        drop(session);
+        assert!(
+            home.command()
+                .args(["rpc", "conversation-host", "--stop"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mut session = Session::new(&home);
+        let active = execute(&mut session, json!({"action":"conversation.list"}));
+        assert_eq!(active.as_array().unwrap().len(), 1);
+        assert_eq!(active[0]["title"], "Prism");
+        let id = &active[0]["id"];
+        assert_eq!(id, "lico-group-default");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap(),
+            json!({"conversationId":id,"extra":42})
+        );
+        let read = json!({"action":"conversation.room.blackboard.read","conversationId":id});
+        assert_eq!(execute(&mut session, read.clone())["content"], "shared");
+        execute(
+            &mut session,
+            json!({"action":"conversation.archive","conversationId":id,"archived":true,"reopen":true}),
+        );
+        assert_eq!(execute(&mut session, read)["revision"], 0);
+        assert_eq!(
+            execute(
+                &mut session,
+                json!({"action":"conversation.get","conversationId":id})
+            )["title"],
+            "Prism"
+        );
+    }
+
+    #[test]
     fn prism_catalog_and_scoped_assistant_tools_match_cli_and_rpc() {
         let home = Home::new();
         let mut rpc_session = Session::new(&home);
@@ -537,7 +762,7 @@ mod dynamic_room {
         let list = client.next();
         let entries = list["result"]["tools"].as_array().unwrap();
         let tools = catalog["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 6);
+        assert_eq!(tools.len(), 8);
         assert_eq!(
             tools[0]["inputSchema"]["properties"]["refreshModels"]["type"],
             "boolean"
@@ -546,7 +771,7 @@ mod dynamic_room {
             tools[1]["inputSchema"]["properties"]["freshSession"]["type"],
             "boolean"
         );
-        assert_eq!(entries.len(), 11);
+        assert_eq!(entries.len(), 13);
         for (tool, expected) in tools.iter().zip([
             "roster",
             "summon",
@@ -554,11 +779,16 @@ mod dynamic_room {
             "sandbox_inspect",
             "sandbox_promote",
             "sandbox_discard",
+            "blackboard_read",
+            "blackboard_write",
         ]) {
             let name = format!("lico_prism_{expected}");
             assert_eq!(tool["name"], name);
             assert_eq!(tool.as_object().unwrap().len(), 5);
-            assert_eq!(tool["effect"], expected != "roster");
+            assert_eq!(
+                tool["effect"],
+                !matches!(expected, "roster" | "blackboard_read")
+            );
             assert_eq!(tool["control"], false);
             assert_eq!(tool["inputSchema"]["additionalProperties"], false);
             let entry = entries.iter().find(|t| t["name"] == name).unwrap();

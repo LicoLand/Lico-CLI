@@ -68,26 +68,29 @@ pub fn conversation_targets_with_models(
         {
             continue;
         }
-        if matches!(def.id, "codex" | "opencode" | "devin") {
+        if refresh_models
+            || matches!(
+                def.id,
+                "codex" | "opencode" | "devin" | "factory" | "claude-code"
+            )
+        {
             let mut lookup = scan_merge::model_catalog_params(
                 def.id,
                 candidate.binary_path.as_deref().map(std::path::Path::new),
                 &params,
             );
-            lookup["enableAgentCliModelLookup"] = Value::Bool(refresh_models && def.id != "codex");
+            lookup["enableAgentCliModelLookup"] =
+                Value::Bool(refresh_models && matches!(def.id, "opencode" | "devin"));
             let config = scan_merge::model_config_path(
                 def.id,
                 candidate.config_path.as_deref().map(std::path::Path::new),
             );
             let catalog = model_catalog::model_catalog_for_target(port, def.id, config, &lookup);
-            if catalog["models"]
-                .as_array()
-                .is_some_and(|models| !models.is_empty())
-            {
-                candidate.model_catalog = Some(catalog);
-            }
+            candidate.model_catalog = Some(catalog);
         }
-        target_cache::hydrate_model_catalog(port, &store, &mut candidate);
+        if !refresh_models || candidate.model_catalog.is_none() {
+            target_cache::hydrate_model_catalog(port, &store, &mut candidate);
+        }
         targets.push(candidate);
     }
     Ok(targets)

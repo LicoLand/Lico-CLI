@@ -13,6 +13,8 @@ operation; do not infer an unavailable capability from this guide.
 | --- | --- |
 | Find an available Agent | `lico_subagents_list`, then `lico_subagent_probe` for the selected target |
 | Choose a specialist | `lico_prism_roster` lists local models, advisory cost tiers, retained quota and the room's worktrees |
+| Read shared notes | Any active room member can call `lico_prism_blackboard_read` with the current `conversationId`. Notes are included in participating turns, not stored as chat messages. |
+| Replace or clear shared notes | As the designated Assistant call `lico_prism_blackboard_write` with `conversationId`, the last `expectedRevision` and either `content` (up to 32768 UTF-8 bytes) or `clear: true`. On conflict, read again before editing. |
 | Request a single turn | `lico_prism_summon` with `conversationId`, `agentId`, `prompt` and optional `sourceEventIds`, `permissionMode` or `sandboxId` |
 | Isolate work when useful | `lico_prism_sandbox_prepare` with `sourceDirectory` and optional `allowedPaths`, then use the returned `sandboxId` |
 | Review and finish isolated work | `lico_prism_sandbox_inspect` with optional trusted `verifyArgs`, then `lico_prism_sandbox_promote` or `lico_prism_sandbox_discard` |

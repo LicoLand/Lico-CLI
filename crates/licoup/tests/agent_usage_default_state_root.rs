@@ -58,8 +58,25 @@ fn agent_usage_report_without_state_root_exits_zero_with_valid_json() {
 #[test]
 fn agent_usage_scan_without_state_root_exits_zero_with_valid_json() {
     let home = isolated_home("scan");
+    fs::create_dir_all(home.join("model-registry")).unwrap();
+    fs::write(
+        home.join("model-registry/catalog.json"),
+        serde_json::json!({
+            "source":"synthetic-public-catalog","fetchedAt":"0","skippedEntries":0,
+            "catalog":{"models":{"example/fixture":{"name":"fixture"}},"providers":{}}
+        })
+        .to_string(),
+    )
+    .unwrap();
     let (code, json) = run_agent_usage(&home, &["agent-usage", "scan", "--history-days", "7"]);
     assert_eq!(code, 0, "scan must exit 0: {json}");
     assert_eq!(json["ok"], true);
     assert!(json["agents"].is_array(), "agents missing: {json}");
+    assert!(!json["modelRegistryRevision"].as_str().unwrap().is_empty());
+    let (code, retained) = run_agent_usage(&home, &["agent-usage", "report", "--limit", "1"]);
+    assert_eq!(code, 0);
+    assert_eq!(
+        retained["modelRegistryRevision"],
+        json["modelRegistryRevision"]
+    );
 }

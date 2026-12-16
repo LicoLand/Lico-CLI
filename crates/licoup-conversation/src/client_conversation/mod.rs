@@ -12,7 +12,7 @@ pub use crate::state_machine::conversation_subagent_claim::State as SubagentDisp
 
 pub const CONVERSATION_SCHEMA_VERSION: &str = "lico.conversation.v1";
 pub const DEFAULT_LOCAL_AGENT_GROUP_ID: &str = "lico-group-default";
-pub const DEFAULT_LOCAL_AGENT_GROUP_TITLE: &str = "Local";
+pub const DEFAULT_LOCAL_AGENT_GROUP_TITLE: &str = "Prism";
 pub const MAX_PROFILE_CAPABILITIES: usize = 32;
 pub const MAX_PROFILE_SKILLS: usize = 32;
 pub const MAX_PROFILE_FIELD_BYTES: usize = 128;

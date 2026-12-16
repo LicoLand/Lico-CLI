@@ -11,7 +11,7 @@ use super::catalog::TargetCandidate;
 /// The Codex quota-dependent reserve row. It is a live availability signal,
 /// not a durable model, so the persisted cache never keeps it.
 const CODEX_RESERVE_MODEL: &str = "gpt-reserve";
-use super::model_catalog::{BUILTIN_FALLBACK_SOURCE, builtin_cold_start_catalog};
+const BUILTIN_FALLBACK_SOURCE: &str = "builtin-fallback";
 use crate::port::AgentTargetPort;
 use licoup_client_state::{
     ClientStateStore, TARGET_DISCOVERY_CACHE_SCHEMA as CACHE_SCHEMA, TargetRouteRecord,
@@ -98,10 +98,13 @@ pub(super) fn hydrate_model_catalogs(
 }
 
 pub(super) fn hydrate_model_catalog(
-    port: &AgentTargetPort,
+    _port: &AgentTargetPort,
     store: &ClientStateStore,
     candidate: &mut TargetCandidate,
 ) {
+    if let Some(catalog) = candidate.model_catalog.as_mut() {
+        strip_fallback(catalog);
+    }
     if model_catalog_has_models(candidate.model_catalog.as_ref()) {
         return;
     }
@@ -109,12 +112,11 @@ pub(super) fn hydrate_model_catalog(
         && let Some(archived) = persisted_scan_catalog(record.extension.get("modelCatalog"))
     {
         candidate.model_catalog = Some(archived);
-        return;
-    }
-    if candidate_is_detected(candidate)
-        && let Some(fallback) = builtin_cold_start_catalog(port, &candidate.target)
-    {
-        candidate.model_catalog = Some(fallback);
+    } else if candidate.model_catalog.is_none() {
+        candidate.model_catalog = Some(super::model_catalog::empty_model_catalog(
+            "empty",
+            "not-scanned",
+        ));
     }
 }
 
@@ -180,6 +182,7 @@ fn persisted_scan_catalog(catalog: Option<&Value>) -> Option<Value> {
         return None;
     }
     let mut persisted = catalog.clone();
+    strip_fallback(&mut persisted);
     let codex_catalog = catalog
         .get("sources")
         .and_then(Value::as_array)
@@ -213,25 +216,51 @@ fn model_catalog_has_models(catalog: Option<&Value>) -> bool {
         .is_some_and(|models| !models.is_empty())
 }
 
-fn is_builtin_fallback(catalog: &Value) -> bool {
-    catalog
-        .get("sources")
-        .and_then(Value::as_array)
-        .is_some_and(|sources| {
-            !sources.is_empty()
-                && sources
-                    .iter()
-                    .all(|source| source.as_str() == Some(BUILTIN_FALLBACK_SOURCE))
-        })
+fn is_builtin_fallback(value: &Value) -> bool {
+    value.get("source").and_then(Value::as_str) == Some(BUILTIN_FALLBACK_SOURCE)
+        || value
+            .get("sources")
+            .and_then(Value::as_array)
+            .is_some_and(|sources| {
+                !sources.is_empty() && sources.iter().all(|s| s == BUILTIN_FALLBACK_SOURCE)
+            })
 }
 
-fn candidate_is_detected(candidate: &TargetCandidate) -> bool {
-    candidate.configured
-        || candidate.manual
-        || matches!(
-            candidate.status.as_str(),
-            "detected" | "configured" | "available"
-        )
+fn strip_fallback(catalog: &mut Value) {
+    if is_builtin_fallback(catalog) {
+        *catalog = super::model_catalog::empty_model_catalog("empty", "not-scanned");
+        return;
+    }
+    if let Some(sources) = catalog.get_mut("sources").and_then(Value::as_array_mut) {
+        sources.retain(|s| s != BUILTIN_FALLBACK_SOURCE);
+    }
+    let default = catalog
+        .get("defaultModel")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    if let Some(models) = catalog.get_mut("models").and_then(Value::as_array_mut) {
+        models.retain(|row| {
+            !is_builtin_fallback(row)
+                && !model_id(row).is_some_and(|id| id.eq_ignore_ascii_case("default"))
+        });
+        if models.is_empty() {
+            catalog["status"] = Value::from("empty");
+        }
+        if let Some(default) = default
+            && !default.is_empty()
+            && !catalog["models"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|row| model_id(row) == Some(&default)))
+        {
+            catalog["defaultModel"] = Value::from("");
+        }
+    }
+}
+
+fn model_id(row: &Value) -> Option<&str> {
+    row.as_str()
+        .or_else(|| row.get("name")?.as_str())
+        .or_else(|| row.get("id")?.as_str())
 }
 
 fn now_epoch_seconds() -> u64 {
@@ -432,7 +461,35 @@ mod tests {
     }
 
     #[test]
-    fn hydrate_uses_builtin_only_when_detected_and_no_archive() {
+    fn fallback_only_and_mixed_cache_records_do_not_restore_invented_models() {
+        let fallback = json!({"source":"builtin-fallback","models":[{"name":"invented"}]});
+        assert!(persisted_scan_catalog(Some(&fallback)).is_none());
+        let mixed = json!({"sources":["config","builtin-fallback"],"defaultModel":"invented","models":[
+            {"name":"invented","source":"builtin-fallback"},
+            {"name":"stale","sources":["builtin-fallback"]},
+            {"name":"real","sources":["config","builtin"]},
+            {"name":"default"}]});
+        let saved = persisted_scan_catalog(Some(&mixed)).unwrap();
+        assert_eq!(
+            saved["models"],
+            json!([{"name":"real","sources":["config","builtin"]}])
+        );
+        assert_eq!(saved["sources"], json!(["config"]));
+        assert_eq!(saved["defaultModel"], "");
+        let root = temp_test_dir("old-cache");
+        let store = ClientStateStore::new(root.clone()).unwrap();
+        let mut record = route("codex", None);
+        record.extension.insert("modelCatalog".into(), mixed);
+        store.write_target_routes(&[record]).unwrap();
+        let mut agent = candidate(None, None);
+        agent.model_catalog = None;
+        hydrate_model_catalog(&crate::port::fixtures::packaged(), &store, &mut agent);
+        assert_eq!(agent.model_catalog.unwrap()["models"], saved["models"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn detected_agent_without_models_or_archive_stays_empty() {
         let dir = temp_test_dir("hydrate-builtin");
         let store = ClientStateStore::new(dir.join("client-state")).unwrap();
         let mut live = candidate(Some(dir.join("codex").to_string_lossy().into_owned()), None);
@@ -446,12 +503,8 @@ mod tests {
         }));
         hydrate_model_catalog(&crate::port::fixtures::packaged(), &store, &mut live);
         let catalog = live.model_catalog.as_ref().unwrap();
-        assert!(
-            catalog["models"]
-                .as_array()
-                .is_some_and(|models| !models.is_empty())
-        );
-        assert_eq!(catalog["sources"], json!([BUILTIN_FALLBACK_SOURCE]));
+        assert_eq!(catalog["models"], json!([]));
+        assert_eq!(catalog["sources"], json!(["config"]));
         persist_discovery_cache(&store, std::slice::from_ref(&live)).unwrap();
         let route = store.target_route("codex").unwrap().unwrap();
         assert!(route.extension.get("modelCatalog").is_none());

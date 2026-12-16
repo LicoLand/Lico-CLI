@@ -345,6 +345,28 @@ impl ConversationStore {
         membership_ids: &[String],
         attachments: &[ImageAttachment],
     ) -> StoreResult<(ConversationEvent, Vec<DirectTurn>)> {
+        self.post_room_message(
+            conversation_id,
+            author_membership_id,
+            content,
+            correlation_id,
+            MessageTargets {
+                membership_ids,
+                specialists: &[],
+            },
+            attachments,
+        )
+    }
+
+    pub fn post_room_message(
+        &self,
+        conversation_id: &str,
+        author_membership_id: Option<&str>,
+        content: &str,
+        correlation_id: Option<&str>,
+        targets: MessageTargets<'_>,
+        attachments: &[ImageAttachment],
+    ) -> StoreResult<(ConversationEvent, Vec<DirectTurn>)> {
         let _arrival = self.admit_arrival()?;
         validate_identifier(conversation_id, "conversation_id")?;
         if attachments.is_empty() {
@@ -355,7 +377,7 @@ impl ConversationStore {
         if let Some(author) = author_membership_id {
             validate_identifier(author, "membership_id")?;
         }
-        if membership_ids.len() > 100 {
+        if targets.membership_ids.len() + targets.specialists.len() > 100 {
             return Err(anyhow!("mention_limit_exceeded"));
         }
         let event_id = new_id("event");
@@ -372,6 +394,23 @@ impl ConversationStore {
         self.with_connection(|connection| {
             let transaction =
                 connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if !targets.specialists.is_empty() {
+                let mut mentions = Vec::new();
+                let mut seen = BTreeSet::new();
+                for (principal,preferences) in targets.specialists {
+                    if !seen.insert(&principal.agent_id) {continue;}
+                    let id=Self::admit_specialist_in(&transaction,conversation_id,None,principal,preferences,None)?;
+                    mentions.push(serde_json::json!({
+                        "membershipId":id,"agentId":principal.agent_id,"displayName":principal.display_name,
+                        "model":preferences.preferred_model,"reasoningEffort":preferences.preferred_reasoning_effort,
+                        "posture":"speech"
+                    }));
+                }
+                parts.push(NewEventPart {
+                    id:String::new(),kind:EventPartKind::Metadata,
+                    content:serde_json::json!({"kind":"dynamic-room.user-mentions","mentions":mentions}).to_string()
+                });
+            }
             let event = insert_event(
                 &transaction,
                 &event_id,
@@ -389,7 +428,7 @@ impl ConversationStore {
                 &transaction,
                 conversation_id,
                 &event.id,
-                membership_ids,
+                targets.membership_ids,
             )?;
             transaction.commit()?;
             Ok((event, turns))

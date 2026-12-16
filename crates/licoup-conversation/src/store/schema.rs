@@ -195,6 +195,7 @@ pub(super) fn validate_current_schema(connection: &mut Connection) -> StoreResul
     // Row-free additive structures are ensured in place: a store already at the
     // current version gains them without a migration and without touching a row.
     connection.execute_batch(admission_keys::TABLE)?;
+    connection.execute_batch(blackboards::TABLE)?;
     Ok(())
 }
 
@@ -408,7 +409,11 @@ fn validate_owner_contract(connection: &Connection) -> StoreResult<()> {
         None
     };
     for table in &base_tables {
-        if table == "schema_meta" && !actual_tables.contains(table) {
+        // Version 19 predates the optional room table. Validate it if present;
+        // an older file acquires the empty table when the writer opens it.
+        if matches!(table.as_str(), "schema_meta" | "room_blackboards")
+            && !actual_tables.contains(table)
+        {
             continue;
         }
         licoup_foundation::core::sqlite_contract::validate_table(
@@ -648,6 +653,7 @@ fn upgrade_published_schema(connection: &mut Connection) -> StoreResult<()> {
 
 fn ensure_current_layout(connection: &Connection) -> StoreResult<()> {
     connection.execute_batch(CONVERSATION_SCHEMA_TABLES)?;
+    connection.execute_batch(blackboards::TABLE)?;
     connection.execute_batch(native_sessions::TABLE)?;
     connection.execute_batch(admission_keys::TABLE)?;
     ensure_column(connection, "event_parts", "execution_kind", "TEXT")?;

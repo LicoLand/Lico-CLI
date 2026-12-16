@@ -109,7 +109,14 @@ impl ConversationHostPort for NativeConversationHost {
             .and_then(Value::as_str)
             .or(caller.conversation_id.as_deref());
         if let Some(id) = scope {
-            self.verified_assistant(caller, id, None)?;
+            if operation == RoomOperation::BlackboardRead {
+                self.verified_caller(caller, id)?;
+            } else {
+                self.verified_assistant(caller, id, None)?;
+            }
+            if operation == RoomOperation::BlackboardWrite {
+                request["authorMembershipId"] = json!(caller.membership_id);
+            }
             request["conversationId"] = json!(id);
         } else if operation != RoomOperation::Roster {
             return Err(permanent(

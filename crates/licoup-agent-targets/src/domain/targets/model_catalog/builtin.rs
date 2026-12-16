@@ -95,38 +95,3 @@ pub(super) fn builtin_reasoning_efforts(target: &str, model: &str) -> Vec<String
         .map(|row| row.reasoning_efforts.clone())
         .unwrap_or_default()
 }
-
-pub const BUILTIN_FALLBACK_SOURCE: &str = "builtin-fallback";
-
-/// Cold-start model list when no live scan and no persisted archive exist.
-/// Never used once a scan archive is present.
-pub fn builtin_cold_start_catalog(port: &AgentTargetPort, target: &str) -> Option<Value> {
-    let agent_rows = builtin_catalog().agents.get(target)?;
-    if agent_rows.models.is_empty() {
-        return None;
-    }
-    let mut entries = BTreeMap::<String, ModelCatalogEntry>::new();
-    for row in &agent_rows.models {
-        add_model_catalog_entry(
-            &mut entries,
-            &row.name,
-            BUILTIN_FALLBACK_SOURCE,
-            row.reasoning_efforts
-                .iter()
-                .filter(|effort| !effort.trim().is_empty())
-                .cloned()
-                .collect(),
-        );
-    }
-    if entries.is_empty() {
-        return None;
-    }
-    Some(build_model_catalog(
-        port,
-        target,
-        entries,
-        BTreeSet::from([BUILTIN_FALLBACK_SOURCE.to_string()]),
-        Vec::new(),
-        None,
-    ))
-}

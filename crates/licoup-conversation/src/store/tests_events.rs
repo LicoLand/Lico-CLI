@@ -191,6 +191,10 @@ fn archiving_the_default_local_group_resets_it_in_place() {
     let store = ConversationStore::open(&root).unwrap();
     let local = store.ensure_default_local_group().unwrap();
     assert_eq!(local.id, DEFAULT_LOCAL_AGENT_GROUP_ID);
+    assert_eq!(local.title, "Prism");
+    store
+        .write_room_blackboard(&local.id, "reset me", Some(0), None)
+        .unwrap();
     let owner_membership = membership_of(&local, PrincipalKind::Human);
     store
         .post_message_with_mentions(
@@ -208,6 +212,8 @@ fn archiving_the_default_local_group_resets_it_in_place() {
     assert!(report.reset_in_place);
     assert!(report.successor_conversation_id.is_none());
     let reset = store.get(&local.id).unwrap();
+    assert_eq!(reset.title, "Prism");
+    assert_eq!(store.room_blackboard(&local.id).unwrap().revision, 0);
     assert!(!reset.archived);
     assert!(reset.pinned);
     assert!(reset.is_group);

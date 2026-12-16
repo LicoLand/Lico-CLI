@@ -105,19 +105,42 @@ respective application ports. Do not pass a client-selected data root per call.
 Use `client.conversation.execute` with an `action` below, or pass the same
 object on stdin to `licoup conversation execute --stdin-json true --json`.
 
+- The reserved group `lico-group-default` is named `Prism`. An empty bootstrap
+  can adopt the newest populated Prism group on open. Existing messages and
+  room activity prevent replacement. Archive resets the reserved group and
+  its shared board in place.
+- `conversation.message.post` accepts `mentions`, an optional array of objects
+  with `agentId` and optional `displayName`, `model` and `reasoningEffort`.
+  The message keeps its original text and attachments. Its
+  `dynamic-room.user-mentions` metadata records the admitted memberships
+  and per-turn selections. `conversation.dispatch.after-post` merges those
+  targets with typed mentions, dispatching each once for this message only.
+  This does not change the designated Assistant.
 - `conversation.room.capabilities` returns a closed `flr.catalog.v1` document
-  at `/result` of the application envelope. The same six tool schemas are
+  at `/result` of the application envelope. The same eight tool schemas are
   available through `licoup mcp stdio --caller <provider>` and the optional
   public gateway. Room effects require the active Assistant's conversation
   and membership scope. Inspection counts as an effect because it can run
-  verification. Only the roster is replayable.
+  verification. Only roster and blackboard reads are replayable.
+- `conversation.room.blackboard.read` takes `conversationId` and returns
+  `conversationId`, `content`, `revision`, `updatedByMembershipId` and
+  `updatedAtUnixMs`. An unwritten board has empty text, revision zero and
+  null author and timestamp. `conversation.room.blackboard.write` accepts
+  `content` (up to 32,768 UTF-8 bytes, no NUL) or `clear:true`, plus optional
+  `authorMembershipId` and `expectedRevision`. Success returns the updated
+  board and `ok:true`. Oversized writes return `blackboard_too_large`;
+  stale writes return `blackboard_revision_conflict`. Active MCP members
+  can read only their own room. Only its designated Assistant can write
+  through MCP. The local owner can edit directly. Nonblank notes accompany
+  summons and direct turns as context, not stored message text.
 - `conversation.room.roster` optionally filters sandboxes by `conversationId`.
   Its `licoup.dynamic-room.roster.v1` result includes local `specialists`,
   `quotaSnapshots`, and `sandboxes`. Each model has `id`, `tier` and
   `sandboxOptional: true`, plus `reasoningEfforts` when available. The default
   reads local settings, vendor caches and retained quota. `refreshModels: true`
   also queries installed OpenCode and Devin model lists (eight seconds per
-  target). Configuration presence is not evidence of authentication.
+  target). Empty catalogs stay empty; built-in metadata enriches discovered
+  models only. Configuration presence is not evidence of authentication.
 - `conversation.subagent.admit` accepts `conversationId`, `callerMembershipId`,
   `agentId`, optional `preferredModel`, `preferredReasoningEffort`,
   `preferredPermissionMode` and absolute `workingDirectory`. It returns the
@@ -207,6 +230,15 @@ or `backup import`, use a **separate** child with `argv = ["serve","--stdio",
 exclusive access. Send one request and close stdin. Use the normal child for
 `data.home.status`. An environment-managed root cannot be relocated by changing
 the saved locator.
+
+## Retained usage reports
+
+`agent-usage report` without `--agent` selects retained multi-agent scans
+before applying `--limit`. If none are retained, it returns the available
+single-agent or empty reports. `--agent` keeps the agent-specific view.
+The portable ledger is under `client-state`; both scans and reports use its
+own model registry when present, otherwise the sibling
+`model-registry/catalog.json` in the same data home.
 
 ## Resource samples and update replacement
 

@@ -5,6 +5,7 @@ use super::{
 use anyhow::{Result, anyhow};
 use serde_json::{Map, Value, json};
 mod sandbox;
+pub(super) use sandbox::reconcile_sandboxes;
 
 pub(super) fn execute(
     operation: licoup_application::room::RoomOperation,
@@ -19,6 +20,28 @@ pub(super) fn execute(
         Inspect => sandbox::handle_sandbox_inspect(object),
         Promote => sandbox::handle_sandbox_promote(store, object),
         Discard => sandbox::handle_sandbox_discard(object),
+        BlackboardRead => Ok(serde_json::to_value(
+            store.room_blackboard(required_str(object, "conversationId")?)?,
+        )?),
+        BlackboardWrite => {
+            let content = if object.get("clear") == Some(&Value::Bool(true)) {
+                ""
+            } else {
+                object
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| anyhow!("invalid_request"))?
+            };
+            let board = store.write_room_blackboard(
+                required_str(object, "conversationId")?,
+                content,
+                object.get("expectedRevision").and_then(Value::as_u64),
+                optional_str(object, "authorMembershipId"),
+            )?;
+            let mut value = serde_json::to_value(board)?;
+            value["ok"] = json!(true);
+            Ok(value)
+        }
     }
 }
 
@@ -83,6 +106,47 @@ fn default_display_name(agent_id: &str) -> String {
         "kilo-code" => "Kilo Code".to_owned(),
         other => other.to_owned(),
     }
+}
+
+pub(super) fn post_targets(raw: Option<&Value>) -> Result<Vec<(Principal, ProfileIntentUpdate)>> {
+    let Some(raw) = raw else {
+        return Ok(Vec::new());
+    };
+    let items = raw.as_array().ok_or_else(|| anyhow!("invalid_request"))?;
+    if items.len() > 100 {
+        return Err(anyhow!("mention_limit_exceeded"));
+    }
+    items
+        .iter()
+        .map(|value| {
+            let object = value
+                .as_object()
+                .ok_or_else(|| anyhow!("invalid_request"))?;
+            if object.iter().any(|(key, value)| {
+                !matches!(
+                    key.as_str(),
+                    "agentId" | "displayName" | "model" | "reasoningEffort" | "posture"
+                ) || !(value.is_string() || value.is_null())
+                    || value.as_str().is_some_and(|s| s.contains('\0'))
+            }) || optional_str(object, "posture").is_some_and(|posture| posture != "speech")
+            {
+                return Err(anyhow!("invalid_request"));
+            }
+            let id = required_str(object, "agentId")?;
+            let name = optional_str(object, "displayName")
+                .map(str::to_owned)
+                .unwrap_or_else(|| default_display_name(id));
+            Ok((
+                principal(id, &name),
+                ProfileIntentUpdate {
+                    preferred_model: optional_str(object, "model").map(str::to_owned),
+                    preferred_reasoning_effort: optional_str(object, "reasoningEffort")
+                        .map(str::to_owned),
+                    ..Default::default()
+                },
+            ))
+        })
+        .collect()
 }
 
 fn principal(agent_id: &str, display_name: &str) -> Principal {
@@ -695,16 +759,35 @@ fn scope_escalation(agent: &str, inspection: Option<&Value>) -> Option<Value> {
         "reason":"The workspace contains changes outside the permitted scope.","requestedScope":paths}))
 }
 
+pub(super) fn format_blackboard_context(
+    store: &ConversationStore,
+    conversation_id: &str,
+) -> Result<Option<String>> {
+    let board = store.room_blackboard(conversation_id)?;
+    Ok((!board.content.trim().is_empty()).then(|| {
+        format!(
+            "[Room Shared Blackboard — revision {}]\n{}\n[End Room Shared Blackboard]",
+            board.revision, board.content
+        )
+    }))
+}
+
 fn assemble_context_packet(
     store: &ConversationStore,
     conversation_id: &str,
     source_event_ids: &[String],
     instruction: &str,
 ) -> Result<String> {
-    if source_event_ids.is_empty() {
-        return Ok(instruction.to_owned());
+    let mut packet = String::new();
+    if let Some(board) = format_blackboard_context(store, conversation_id)? {
+        packet.push_str(&board);
+        packet.push_str("\n\n");
     }
-    let mut packet = String::from("[Room Context Packet — Original Referenced Events]\n");
+    if source_event_ids.is_empty() {
+        packet.push_str(instruction);
+        return Ok(packet);
+    }
+    packet.push_str("[Room Context Packet — Original Referenced Events]\n");
     for event_id in source_event_ids {
         let event = store
             .event(conversation_id, event_id)?
@@ -915,6 +998,49 @@ mod tests {
             Ok(json!({"ok":true,"output":"resumed"}))
         })
         .unwrap();
+    }
+
+    #[test]
+    fn blackboard_precedes_selected_context_for_every_summon_and_never_becomes_chat_text() {
+        let store = ConversationStore::open_in_memory().unwrap();
+        let room = store.ensure_default_local_group().unwrap();
+        let (source, _) = store
+            .post_message_with_mentions(&room.id, None, "source", None, &[])
+            .unwrap();
+        store
+            .write_room_blackboard(&room.id, "shared facts", Some(0), None)
+            .unwrap();
+        let block =
+            "[Room Shared Blackboard — revision 1]\nshared facts\n[End Room Shared Blackboard]\n\n";
+        for posture in ["speech", "backstage", "workcard"] {
+            for ids in [vec![], vec![source.id.clone()]] {
+                let args = json!({"conversationId":room.id,"agentId":"pi","prompt":"instruction","sourceEventIds":ids,"posture":posture});
+                summon_with(&store, args.as_object().unwrap(), |params| {
+                    let prompt = params["text"].as_str().unwrap();
+                    assert!(prompt.starts_with(block));
+                    assert_eq!(
+                        prompt.contains("Original Referenced Events"),
+                        !ids.is_empty()
+                    );
+                    assert!(prompt.ends_with("instruction"));
+                    Ok(json!({"ok":true,"output":"done"}))
+                })
+                .unwrap();
+            }
+        }
+        let events = store.page_events(&room.id, None, 50).unwrap().events;
+        assert!(
+            !serde_json::to_string(&events)
+                .unwrap()
+                .contains("shared facts")
+        );
+        store
+            .write_room_blackboard(&room.id, "   ", Some(1), None)
+            .unwrap();
+        assert_eq!(
+            assemble_context_packet(&store, &room.id, &[], "plain").unwrap(),
+            "plain"
+        );
     }
 
     #[test]

@@ -57,6 +57,17 @@ pub(crate) fn discover_history_files(
     let mut discovery = HistoryDiscovery::default();
     let mut pending = roots
         .iter()
+        // Kilo's dedicated database and legacy session roots support exact
+        // lookup, but default XDG walks already visit those same paths.
+        .filter(|root| {
+            adapter != HistoryAdapter::KiloCode
+                || root.explicitly_selected
+                || !roots.iter().any(|other| {
+                    other.source_kind == "kilo-data"
+                        && root.path != other.path
+                        && root.path.starts_with(&other.path)
+                })
+        })
         .rev()
         .map(|root| HistoryWalkItem::Path {
             path: root.path.clone(),
@@ -239,6 +250,16 @@ fn discover_path(
         return;
     }
     if metadata.is_dir() {
+        // Kilo also keeps plugins, logs and caches under its data directories.
+        // Database files and explicitly selected roots are independent of this walk.
+        if adapter == HistoryAdapter::KiloCode
+            && !explicitly_selected
+            && depth > 0
+            && !kilo_store_directory_admitted(store_root, path)
+        {
+            record_skip(discovery, path, "excluded_non_history_directory");
+            return;
+        }
         // The Hermes store root is the agent's whole application home
         // (`{home}/.hermes`): toolchains, vendored runtimes, caches, checkouts
         // and log trees sit beside the session-bearing layout. Descending
@@ -423,6 +444,29 @@ fn exact_directory_can_be_pruned(
         .filter_map(|component| component.as_os_str().to_str())
         .any(|component| exact_session_ids.iter().any(|id| component == id));
     !any_id_in_path
+}
+
+fn kilo_store_directory_admitted(root: &Path, directory: &Path) -> bool {
+    let Ok(relative) = directory.strip_prefix(root) else {
+        return false;
+    };
+    let mut parts = relative.iter().filter_map(|part| part.to_str());
+    match parts.next() {
+        Some("tasks" | "sessions" | "session") => true,
+        Some("storage") => matches!(
+            parts.next(),
+            None | Some(
+                "session"
+                    | "sessions"
+                    | "tasks"
+                    | "message"
+                    | "part"
+                    | "session_diff"
+                    | "session_share"
+            )
+        ),
+        _ => false,
+    }
 }
 
 /// Whether a directory under a Hermes store root may hold session artifacts:

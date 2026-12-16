@@ -15,16 +15,8 @@ fn catalog_lists_native_aliases_and_the_configured_current_model() {
         &json!({"homeDir": display_path(home)}),
     );
     let rows = catalog["models"].as_array().unwrap();
-    for name in [
-        "default",
-        "opus",
-        "opus[1m]",
-        "sonnet",
-        "sonnet[1m]",
-        "haiku",
-        "opusplan",
-        "deepseek-v4-flash",
-    ] {
+    assert_eq!(rows.len(), 3);
+    for name in ["opus", "sonnet", "deepseek-v4-flash"] {
         assert!(rows.iter().any(|row| row["name"] == name), "missing {name}");
     }
     let opus = rows.iter().find(|row| row["name"] == "opus").unwrap();
@@ -51,7 +43,7 @@ fn configured_fable_alias_uses_its_pinned_admitted_model() {
         &json!({"homeDir": display_path(home)}),
     );
     let rows = catalog["models"].as_array().unwrap();
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["name"], "fable");
     assert_eq!(rows[0]["displayName"], "Claude Fable 5.1");
     assert_eq!(
@@ -61,7 +53,7 @@ fn configured_fable_alias_uses_its_pinned_admitted_model() {
 }
 
 #[test]
-fn catalog_honors_available_models_and_always_keeps_default() {
+fn catalog_respects_an_empty_or_restricted_allowlist() {
     let home = temp_test_dir("claude-code-allowed-models");
     let settings_path = home.join("settings.json");
     fs::write(
@@ -81,8 +73,8 @@ fn catalog_honors_available_models_and_always_keeps_default() {
         .iter()
         .map(|row| row["name"].as_str().unwrap())
         .collect::<BTreeSet<_>>();
-    assert_eq!(names, BTreeSet::from(["default", "sonnet", "haiku"]));
-    assert_eq!(catalog["defaultModel"], "default");
+    assert_eq!(names, BTreeSet::from(["sonnet", "haiku"]));
+    assert_eq!(catalog["defaultModel"], "");
     fs::write(&settings_path, r#"{"availableModels":[]}"#).unwrap();
     let empty = model_catalog_for_target(
         &fixture(),
@@ -90,12 +82,11 @@ fn catalog_honors_available_models_and_always_keeps_default() {
         Some(&settings_path),
         &json!({"homeDir": display_path(home)}),
     );
-    assert_eq!(empty["models"].as_array().unwrap().len(), 1);
-    assert_eq!(empty["models"][0]["name"], "default");
+    assert_eq!(empty["models"], json!([]));
 }
 
 #[test]
-fn catalog_lists_native_aliases_without_a_configured_model() {
+fn unconfigured_catalog_has_no_aliases_or_implicit_default() {
     let home = temp_test_dir("claude-code-default-model");
     let catalog = model_catalog_for_target(
         &fixture(),
@@ -103,6 +94,6 @@ fn catalog_lists_native_aliases_without_a_configured_model() {
         None,
         &json!({"homeDir": display_path(home)}),
     );
-    assert_eq!(catalog["models"].as_array().unwrap().len(), 7);
-    assert_eq!(catalog["defaultModel"], "default");
+    assert_eq!(catalog["models"], json!([]));
+    assert_eq!(catalog["defaultModel"], "");
 }

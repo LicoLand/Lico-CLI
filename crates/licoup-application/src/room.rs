@@ -12,6 +12,8 @@ pub enum RoomOperation {
     Inspect,
     Promote,
     Discard,
+    BlackboardRead,
+    BlackboardWrite,
 }
 
 use RoomOperation::*;
@@ -19,6 +21,7 @@ use RoomOperation::*;
 #[derive(Clone, Copy)]
 enum Field {
     Text,
+    BoardText,
     TextList,
     Flag,
     Posture,
@@ -32,6 +35,9 @@ impl Field {
     fn schema(self) -> Value {
         match self {
             Text => json!({"type":"string","minLength":1}),
+            BoardText => {
+                json!({"type":"string","maxLength":32768,"description":"Up to 32768 UTF-8 bytes. Empty text clears the board."})
+            }
             TextList => json!({"type":"array","items":Text.schema()}),
             Flag => json!({"type":"boolean"}),
             Posture => json!({"type":"string","enum":["backstage","workcard","speech"]}),
@@ -45,6 +51,9 @@ impl Field {
             Text => value
                 .as_str()
                 .is_some_and(|s| !s.trim().is_empty() && !s.contains('\0')),
+            // The store checks UTF-8 bytes so every transport gets the same
+            // blackboard_too_large error rather than a generic schema error.
+            BoardText => value.as_str().is_some_and(|s| !s.contains('\0')),
             TextList => value
                 .as_array()
                 .is_some_and(|items| items.iter().all(|v| Text.accepts(v))),
@@ -149,6 +158,30 @@ pub const CAPABILITIES: &[RoomCapability] = &[
         fields: &[("conversationId", Text), ("sandboxId", Text)],
         required: &["sandboxId"],
     },
+    RoomCapability {
+        operation: BlackboardRead,
+        action: "conversation.room.blackboard.read",
+        name: "lico_prism_blackboard_read",
+        effect: false,
+        description: "Read shared notes and their revision in the current conversation.",
+        fields: &[("conversationId", Text)],
+        required: &["conversationId"],
+    },
+    RoomCapability {
+        operation: BlackboardWrite,
+        action: "conversation.room.blackboard.write",
+        name: "lico_prism_blackboard_write",
+        effect: true,
+        description: "Replace the current room's notes, or use clear:true to erase them. Pass expectedRevision to avoid conflicting writes.",
+        fields: &[
+            ("conversationId", Text),
+            ("content", BoardText),
+            ("clear", Flag),
+            ("expectedRevision", Timeout),
+            ("authorMembershipId", Text),
+        ],
+        required: &["conversationId"],
+    },
 ];
 
 impl RoomOperation {
@@ -222,6 +255,9 @@ pub fn catalog() -> Value {
 /// side of its private transport, never raw Git, driver or filesystem errors.
 pub fn error_code(code: &str) -> Option<&'static str> {
     const CODES: &[&str] = &[
+        "blackboard_too_large",
+        "blackboard_revision_conflict",
+        "blackboard_write_forbidden",
         "invalid_verify_command",
         "sandbox_conversation_mismatch",
         "sandbox_unsafe_symlink",
@@ -266,7 +302,10 @@ mod tests {
                 RoomCapability::by_name(capability.name).unwrap().operation,
                 capability.operation
             );
-            assert_eq!(capability.effect, capability.operation != Roster);
+            assert_eq!(
+                capability.effect,
+                !matches!(capability.operation, Roster | BlackboardRead)
+            );
             let args = capability
                 .required
                 .iter()

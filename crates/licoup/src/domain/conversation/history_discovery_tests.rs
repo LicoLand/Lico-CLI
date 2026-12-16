@@ -37,6 +37,48 @@ fn discovery_accepts_history_and_prunes_non_history_trees() {
 }
 
 #[test]
+fn kilo_auto_discovery_skips_non_session_trees_but_honors_explicit_roots() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join(".local/share/kilo");
+    for directory in [
+        "tasks/123",
+        "storage/session/abc",
+        "storage/cache",
+        "extensions",
+        "globalStorage",
+        "log",
+        "cache",
+    ] {
+        let dir = root.join(directory);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("session.jsonl"), b"{}\n").unwrap();
+    }
+    fs::write(root.join("kilo.db"), b"").unwrap();
+    let discover = |params| {
+        discover_history_files(
+            HistoryAdapter::KiloCode,
+            &super::super::source_catalog::history_roots(HistoryAdapter::KiloCode, &params),
+            HistoryDiscoveryOptions::default(),
+        )
+    };
+    let auto = discover(json!({"homeDir":home.path()}));
+    assert_eq!(auto.files_seen, 3);
+    assert!(auto.candidates.iter().any(|c| c.path.ends_with("kilo.db")));
+    assert!(
+        auto.candidates
+            .iter()
+            .any(|c| c.path.ends_with("tasks/123/session.jsonl"))
+    );
+    assert!(
+        auto.candidates
+            .iter()
+            .any(|c| c.path.ends_with("storage/session/abc/session.jsonl"))
+    );
+    let selected = discover(json!({"root":root}));
+    assert_eq!(selected.files_seen, 8);
+}
+
+#[test]
 fn discovery_does_not_stat_denied_network_volumes() {
     fn posix(parts: &[&str]) -> PathBuf {
         PathBuf::from(format!("/{}", parts.join("/")))

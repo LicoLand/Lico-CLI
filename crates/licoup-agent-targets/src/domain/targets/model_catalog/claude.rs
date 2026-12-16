@@ -2,8 +2,7 @@ use super::*;
 
 const CLAUDE_CODE_MODEL_SOURCE: &str = "claude-settings";
 
-/// Claude Code has no non-interactive catalog command. Its documented aliases
-/// remain selectable alongside configured models, subject to availableModels.
+/// Only explicit configuration supplies selectors or aliases.
 /// Never invoke an unsupported `claude models` command: that sends a prompt.
 pub(super) fn claude_code_model_catalog(
     port: &AgentTargetPort,
@@ -20,40 +19,31 @@ pub(super) fn claude_code_model_catalog(
     let mut sources = BTreeSet::from([CLAUDE_CODE_MODEL_SOURCE.to_string()]);
     let mut selectors = allowed
         .map(|models| models.iter().map(model_name_from_value).collect::<Vec<_>>())
-        .unwrap_or_else(|| {
-            [
-                "opus",
-                "opus[1m]",
-                "sonnet",
-                "sonnet[1m]",
-                "haiku",
-                "opusplan",
-            ]
-            .map(str::to_string)
-            .to_vec()
-        });
+        .unwrap_or_default();
     if allowed.is_none() {
         if let Some(model) = configured_model.as_ref() {
             selectors.push(model.clone());
         }
-        // Fable's native picker is account-gated. A local explicit binding is
-        // usable evidence; the global built-in table is not an entitlement.
-        if settings
-            .pointer("/env/ANTHROPIC_DEFAULT_FABLE_MODEL")
-            .and_then(Value::as_str)
-            .is_some()
-        {
-            selectors.push("fable".to_string());
+        if let Some(model) = settings.get("model").and_then(Value::as_str) {
+            selectors.push(model.to_owned());
+        }
+        for alias in ["opus", "sonnet", "haiku", "fable"] {
+            let key = format!("ANTHROPIC_DEFAULT_{}_MODEL", alias.to_ascii_uppercase());
+            if settings["env"]
+                .get(&key)
+                .and_then(Value::as_str)
+                .is_some_and(|value| !value.trim().is_empty())
+            {
+                selectors.push(alias.to_owned());
+            }
         }
         if let Some(custom) = settings
             .pointer("/env/ANTHROPIC_CUSTOM_MODEL_OPTION")
             .and_then(Value::as_str)
         {
-            selectors.push(custom.to_string());
+            selectors.push(custom.to_owned());
         }
     }
-    // Default is always admitted by Claude Code, even for an empty allowlist.
-    selectors.push("default".to_string());
     for selector in selectors {
         let alias = selector.split('[').next().unwrap_or(&selector);
         let env_key = match alias {
@@ -67,7 +57,6 @@ pub(super) fn claude_code_model_catalog(
             .and_then(|key| settings.get("env").and_then(|env| env.get(key)))
             .and_then(Value::as_str);
         let display = match selector.as_str() {
-            "default" => "Default".to_string(),
             "opusplan" => "Claude Opus Plan".to_string(),
             "fable" | "fable[1m]" | "opus" | "sonnet" | "haiku" | "opus[1m]" | "sonnet[1m]" => {
                 let base = pinned
@@ -82,9 +71,7 @@ pub(super) fn claude_code_model_catalog(
             _ => canonical_model_display_name(&selector),
         };
         let provider = presentation::inferred_model_provider(pinned.unwrap_or(&selector));
-        let provider = provider
-            .as_deref()
-            .or((selector == "default").then_some("anthropic"));
+        let provider = provider.as_deref();
         let efforts = pinned
             .map(|model| builtin::builtin_reasoning_efforts("claude-code", model))
             .unwrap_or_default();
@@ -114,21 +101,14 @@ pub(super) fn claude_code_model_catalog(
                 .iter()
                 .map(model_name_from_value)
                 .collect::<BTreeSet<_>>();
-            entries.retain(|_, entry| entry.name == "default" || allowed.contains(&entry.name));
+            entries.retain(|_, entry| allowed.contains(&entry.name));
         }
     }
+    entries.retain(|_, entry| !entry.name.eq_ignore_ascii_case("default"));
     apply_builtin_model_catalog_overlay("claude-code", &mut entries, &mut sources);
-    let default = configured_model
-        .filter(|model| entries.values().any(|entry| &entry.name == model))
-        .unwrap_or_else(|| "default".to_string());
-    build_model_catalog(
-        port,
-        "claude-code",
-        entries,
-        sources,
-        diagnostics,
-        Some(default),
-    )
+    let default =
+        configured_model.filter(|model| entries.values().any(|entry| &entry.name == model));
+    build_model_catalog(port, "claude-code", entries, sources, diagnostics, default)
 }
 
 fn claude_code_settings_path(config_path: Option<&Path>, params: &Value) -> Option<PathBuf> {

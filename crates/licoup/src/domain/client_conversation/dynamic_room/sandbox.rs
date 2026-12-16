@@ -76,6 +76,61 @@ fn snapshot_tree(root: &Path, scratch: &Path) -> Result<String> {
     Ok(String::from_utf8(tree)?.trim().to_owned())
 }
 
+// SQLite owns the adoption record. Replaying that record after commit also
+// repairs an interrupted rename without making the database depend on disk I/O.
+pub(in super::super) fn reconcile_sandboxes(home: &Path, store: &ConversationStore) {
+    let root = home.join("sandboxes");
+    if root.is_symlink() || !root.is_dir() {
+        return;
+    }
+    let Ok(sources) = store.consolidated_room_sources() else {
+        return;
+    };
+    if sources.is_empty() {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let dir = entry.path();
+        let file = dir.join("manifest.json");
+        let lock = dir.join("lock");
+        if !file.symlink_metadata().is_ok_and(|meta| meta.is_file()) || lock.is_symlink() {
+            continue;
+        }
+        let _lock = if lock.exists() {
+            let Ok(file) = File::open(lock) else { continue };
+            if file.try_lock().is_err() {
+                continue;
+            }
+            Some(file)
+        } else {
+            None
+        };
+        let Some(mut value) = fs::read(&file)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        else {
+            continue;
+        };
+        if value["conversationId"]
+            .as_str()
+            .is_some_and(|id| sources.iter().any(|source| source == id))
+        {
+            value["conversationId"] = json!(licoup_conversation::DEFAULT_LOCAL_AGENT_GROUP_ID);
+            if let Ok(tmp) = tempfile::NamedTempFile::new_in(&dir)
+                && serde_json::to_writer(&tmp, &value).is_ok()
+            {
+                let _ = tmp.persist(file);
+            }
+        }
+    }
+}
+
 fn root_dir() -> Result<PathBuf> {
     let home = portable_data_dir()?.canonicalize()?;
     let root = home.join("sandboxes");

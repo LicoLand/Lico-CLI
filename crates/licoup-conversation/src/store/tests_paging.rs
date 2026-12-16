@@ -495,6 +495,9 @@ fn export_import_preserves_stable_ids_and_rejects_conflicts_atomically() {
             true,
         )
         .unwrap();
+    let board = source
+        .write_room_blackboard(&conversation.id, "portable notes", Some(0), None)
+        .unwrap();
     let bundle = source_root.join("bundle.json");
     source
         .export_bundle(&bundle, std::slice::from_ref(&conversation.id))
@@ -502,6 +505,10 @@ fn export_import_preserves_stable_ids_and_rejects_conflicts_atomically() {
 
     let destination = ConversationStore::open(&destination_root).unwrap();
     assert_eq!(destination.import_bundle(&bundle).unwrap()["imported"], 1);
+    assert_eq!(
+        destination.room_blackboard(&conversation.id).unwrap(),
+        board
+    );
     let imported = destination.get(&conversation.id).unwrap();
     assert_eq!(imported.memberships[1].id, agent.id);
     assert_eq!(

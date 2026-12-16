@@ -314,7 +314,7 @@ fn stdio_rpc_executes_client_conversation_actions_on_the_bound_portable_root() {
         "startup pins exactly one canonical Local group"
     );
     assert_eq!(conversations[0]["id"], "lico-group-default");
-    assert_eq!(conversations[0]["title"], "Local");
+    assert_eq!(conversations[0]["title"], "Prism");
     assert_eq!(conversations[0]["isGroup"], true);
     assert_eq!(conversations[0]["pinned"], true);
     assert_eq!(conversations[0]["archived"], false);
