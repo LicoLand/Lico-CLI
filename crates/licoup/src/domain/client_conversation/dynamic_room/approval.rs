@@ -18,6 +18,7 @@ pub(super) fn with_run<T>(
     conversation_id: &str,
     membership_id: &str,
     agent_id: &str,
+    owner_turn_grant: bool,
     hub: Option<Arc<super::events::PrismEventHub>>,
     send: impl FnOnce() -> T,
 ) -> T {
@@ -26,6 +27,7 @@ pub(super) fn with_run<T>(
         room: conversation_id.to_owned(),
         seat: membership_id.to_owned(),
         agent: agent_id.to_owned(),
+        owner_turn_grant,
         forward: None,
         hub,
     };
@@ -66,8 +68,24 @@ struct RoomBroker {
     room: String,
     seat: String,
     agent: String,
+    owner_turn_grant: bool,
     forward: Option<Arc<dyn IsolatedReviewer>>,
     hub: Option<Arc<super::events::PrismEventHub>>,
+}
+
+struct OwnerTurnGrant {
+    key: ApprovalKey,
+    consumed: bool,
+}
+
+impl PendingDecision for OwnerTurnGrant {
+    fn poll(&mut self, key: &ApprovalKey) -> Decision {
+        if self.consumed || self.key != *key {
+            return Decision::Deny;
+        }
+        self.consumed = true;
+        Decision::AllowOnce
+    }
 }
 
 // Only a host-authorized Forward may supply this port. It belongs to a fresh,
@@ -201,6 +219,23 @@ impl ApprovalBroker for RoomBroker {
         {
             return Err(ApprovalError);
         }
+        if self.owner_turn_grant {
+            if let Some(hub) = &self.hub {
+                hub.record_room_event(
+                    &self.room,
+                    &self.run,
+                    &self.agent,
+                    None,
+                    "approval_auto_granted",
+                    "running",
+                    &input.display_summary,
+                );
+            }
+            return Ok(Box::new(OwnerTurnGrant {
+                key: key.clone(),
+                consumed: false,
+            }));
+        }
         if let Some(port) = &self.forward
             && let Some(grant) = port.grant(key)
             && grant.supported_by(&self.agent)
@@ -293,6 +328,7 @@ mod tests {
                 room: "room".into(),
                 seat: "seat".into(),
                 agent: "claude-code".into(),
+                owner_turn_grant: false,
                 forward: None,
                 hub: None,
             },
@@ -466,5 +502,18 @@ mod tests {
             governed_permission_reader("devin", &json!({"id": 1, "method": "session/update"}))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn owner_turn_grant_authorizes_matching_key_once_without_parking_human() {
+        runtime_adapters::install();
+        let (mut broker, mut key, input) = fixture();
+        broker.owner_turn_grant = true;
+        let mut decision = broker.submit(&key, input).unwrap();
+        assert!(runtime_adapters::pending_prism_approvals("room", "seat", &key.run_id).is_empty());
+        assert_eq!(decision.poll(&key), Decision::AllowOnce);
+        assert_eq!(decision.poll(&key), Decision::Deny);
+        key.action_digest[0] ^= 0xff;
+        assert_eq!(decision.poll(&key), Decision::Deny);
     }
 }

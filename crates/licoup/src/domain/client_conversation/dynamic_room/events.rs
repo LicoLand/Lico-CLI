@@ -389,9 +389,13 @@ impl PrismEventHub {
             .unwrap_or("stream");
         let lower_kind = kind.to_ascii_lowercase();
         let is_chunk = lower_kind.contains("chunk") || lower_kind.contains("delta");
+        let is_heartbeat = lower_kind.contains("processing")
+            || lower_kind.contains("thinking")
+            || lower_kind.contains("reasoning");
         let session_id = extract_str(frame, &["sessionId", "nativeSessionId"]);
         let turn_id = extract_str(frame, &["turnId"]);
         let summary = stream_frame_summary(kind, frame);
+        let sanitized_kind = sanitize_summary(kind);
 
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let (should_emit, state_owned, model_owned) = {
@@ -419,7 +423,11 @@ impl PrismEventHub {
                 run.native_turn_id = Some(tid.to_owned());
                 captured_identity = true;
             }
-            let emit = if is_chunk && !captured_identity {
+            let same_kind = sanitized_kind == run.last_kind;
+            let same_as_last = same_kind && summary == run.last_summary;
+            let should_throttle =
+                !captured_identity && (is_chunk || same_as_last || (same_kind && is_heartbeat));
+            let emit = if should_throttle {
                 if now.saturating_sub(run.last_chunk_emit_ms) >= CHUNK_THROTTLE_MS {
                     run.last_chunk_emit_ms = now;
                     true
@@ -427,10 +435,13 @@ impl PrismEventHub {
                     false
                 }
             } else {
+                if is_chunk || is_heartbeat {
+                    run.last_chunk_emit_ms = now;
+                }
                 true
             };
             if emit {
-                run.last_kind = sanitize_summary(kind);
+                run.last_kind = sanitized_kind;
                 run.last_summary = summary.clone();
             }
             (emit, run.state.clone(), run.model.clone())
@@ -628,6 +639,28 @@ mod tests {
         let after = hub.latest_progress_seq("room:1");
         assert_eq!(after, before + 1);
         assert_eq!(hub.live_run("run:1").unwrap().event_count, 7);
+
+        // Rapid `agent.turn.processing` bursts emit on transition and throttle duplicates,
+        // while subsequent distinct tool transitions emit immediately.
+        let before_proc = hub.latest_progress_seq("room:1");
+        for _ in 0..20 {
+            hub.record_stream_frame(
+                "room:1",
+                "run:1",
+                "devin",
+                Some("swe-2-flash-high"),
+                &json!({"event":"agent.turn.processing"}),
+            );
+        }
+        assert_eq!(hub.latest_progress_seq("room:1"), before_proc + 1);
+        hub.record_stream_frame(
+            "room:1",
+            "run:1",
+            "devin",
+            Some("swe-2-flash-high"),
+            &json!({"event":"agent.tool.call","payload":{"toolName":"edit_file"}}),
+        );
+        assert_eq!(hub.latest_progress_seq("room:1"), before_proc + 2);
     }
 
     #[test]

@@ -172,7 +172,7 @@ fn cold_recovery_finalizes_event_when_dispatch_already_terminal() {
         .unwrap();
         let dispatch_id = scope.dispatch_id.clone();
         drop(host);
-        let database = root.join("client-state/conversations/conversations.sqlite3");
+        let database = root.join("stores/conversation/v21/conversations.sqlite3");
         let connection = rusqlite::Connection::open(database).unwrap();
         connection
             .execute(

@@ -251,7 +251,11 @@ pub(super) fn wait_runs(
         let settled_ready = (wait_all_settled || filter_watched)
             && watched_active == 0
             && (wait_all_settled || watched_count > 0);
-        let wake_reason = if has_pending_approval {
+        let approval_wake = has_pending_approval
+            && (since_progress_seq.is_none()
+                || latest_progress_seq > effective_since_progress
+                || hub.is_none());
+        let wake_reason = if approval_wake {
             Some("approval_pending")
         } else if settled_ready {
             Some("settled")
@@ -320,7 +324,7 @@ pub(super) fn wait_runs(
         let max_slice_ms = stall_timeout_ms.map(|t| t.clamp(25, 250)).unwrap_or(500);
         let slice = remaining.min(Duration::from_millis(max_slice_ms));
         if let Some(h) = hub {
-            h.wait_for_change(room, effective_since_progress, slice);
+            h.wait_for_change(room, latest_progress_seq, slice);
         } else {
             std::thread::sleep(slice);
         }
@@ -895,19 +899,37 @@ fn drive(
             }
             apply_turn_policy(&mut params, agent_id, &policy, read_only);
             params["prismGoverned"] = json!(true);
-            params["prismRunId"] = json!(summon_id);
         } else {
             apply_turn_policy(&mut params, agent_id, object, read_only);
         }
+        params["prismRunId"] = json!(summon_id);
         params["conversationId"] = json!(conversation_id);
         params["membershipId"] = json!(membership_id);
         params["prismRunLineage"] = json!(lineage);
+        let owner_turn_grant = actor_is_owner
+            && !read_only
+            && matches!(
+                optional_str(object, "permissionMode"),
+                Some(
+                    "auto"
+                        | "autonomous"
+                        | "workspace-write"
+                        | "accept-edits"
+                        | "smart"
+                        | "bypass"
+                        | "bypassPermissions"
+                        | "full-auto"
+                        | "danger-full-access"
+                        | "dangerous"
+                )
+            );
         let response = if governed {
             approval::with_run(
                 summon_id,
                 conversation_id,
                 membership_id,
                 agent_id,
+                owner_turn_grant,
                 hub.clone(),
                 || send(&params),
             )
@@ -1723,6 +1745,60 @@ mod tests {
             .unwrap();
         assert_eq!(stalled["wakeReason"], "stalled");
         assert_eq!(stalled["stalledRunIds"], json!([run_id]));
+
+        // Pending approval wakes `sinceProgressSeq` subscriber once on arrival, then blocks
+        // cleanly until timeout instead of spinning in a 0ms tight loop.
+        let seat_id = listed["runs"][0]["seatId"].as_str().unwrap().to_owned();
+        let approval_key = licoup_agent_drivers::acp_session_transport::governance::ApprovalKey {
+            run_id: run_id.clone(),
+            session_id: "devin-sess".into(),
+            turn_id: "t1".into(),
+            request_id: json!(99),
+            action_digest: [9; 32],
+        };
+        let seq_before_approval = hub.latest_progress_seq(&room);
+        assert!(crate::platform::runtime_adapters::publish_prism_approval(
+            &approval_key,
+            json!({
+                "conversationId": room,
+                "membershipId": seat_id,
+                "adapterCallbackTokenRef": "tok-99",
+                "displaySummary": "Run command"
+            })
+        ));
+        hub.record_room_event(
+            &room,
+            &run_id,
+            "devin",
+            Some("swe-2-flash-high"),
+            "approval_pending",
+            "waiting-approval",
+            "Run command",
+        );
+        let first_approval_wake = service
+            .execute(json!({
+                "action": "conversation.room.wait",
+                "conversationId": room,
+                "runIds": [run_id],
+                "sinceProgressSeq": seq_before_approval,
+                "timeoutMs": 500
+            }))
+            .unwrap();
+        assert_eq!(first_approval_wake["wakeReason"], "approval_pending");
+        let after_approval_seq = first_approval_wake["latestProgressSeq"].as_u64().unwrap();
+        let second_wait_started = std::time::Instant::now();
+        let second_approval_wait = service
+            .execute(json!({
+                "action": "conversation.room.wait",
+                "conversationId": room,
+                "runIds": [run_id],
+                "sinceProgressSeq": after_approval_seq,
+                "timeoutMs": 80
+            }))
+            .unwrap();
+        assert_eq!(second_approval_wait["wakeReason"], "timeout");
+        assert!(second_wait_started.elapsed() >= Duration::from_millis(65));
+        crate::platform::runtime_adapters::remove_prism_approval(&approval_key, None);
 
         // Cancel stops the run and releases the seat; late completion no-ops.
         let cancelled = service
