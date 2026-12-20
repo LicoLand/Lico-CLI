@@ -13,20 +13,10 @@ use std::sync::Arc;
 /// that it may later present through the thin MCP connector. Values are
 /// validated opaque identifiers and never persisted by this helper.
 pub fn apply_subagent_caller_context(command: &mut std::process::Command, params: &Value) {
-    for (key, env_key) in [
-        ("agentId", "LICOUP_MCP_CALLER_PROVIDER"),
-        ("conversationId", "LICOUP_MCP_CONVERSATION_ID"),
-        ("membershipId", "LICOUP_MCP_MEMBERSHIP_ID"),
-        ("parentDispatchId", "LICOUP_MCP_PARENT_DISPATCH_ID"),
-    ] {
-        if let Some(value) = params
-            .get(key)
-            .and_then(Value::as_str)
-            .filter(|value| valid_context_identifier(value))
-        {
-            command.env(env_key, value);
-        }
-    }
+    licoup_foundation::platform::process_supervisor::launch_context::McpLaunchScope::from_params(
+        params,
+    )
+    .apply(command);
 }
 
 /// Bind the portable data root so a provider-spawned MCP connector can locate
@@ -58,14 +48,6 @@ fn host_call(read_only: bool, method: &str, params: &Value) -> Result<Value, Str
 fn caller_config() -> Result<super::port::CallerConfigPort, AdapterFailure> {
     super::port::caller_config()
         .ok_or_else(|| registration_failure("caller_registration_plan_failed"))
-}
-
-fn valid_context_identifier(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 256
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'.' | b'_' | b'-'))
 }
 
 pub fn production_subagent_runtimes(
@@ -114,12 +96,35 @@ pub fn production_subagent_runtimes(
     ]
 }
 
+fn production_specialist_runtimes(
+    port: licoup_agent_targets::port::AgentTargetPort,
+) -> Vec<Arc<dyn SubagentRuntimeAdapter>> {
+    ["opencode", "pi", "kimi-code", "kilo-code"]
+        .into_iter()
+        .map(|id| {
+            Arc::new(HostSubagentRuntime::new(
+                id,
+                SubagentCapabilities {
+                    create: true,
+                    exact_resume: true,
+                    observe: true,
+                    continue_turn: true,
+                    active_cancel: true,
+                    native_steer: false,
+                    instruction_policy: InstructionPolicy::OrdinaryWirePrefix,
+                },
+                port.clone(),
+            )) as Arc<dyn SubagentRuntimeAdapter>
+        })
+        .collect()
+}
+
 pub fn production_subagent_registry(
     port: licoup_agent_targets::port::AgentTargetPort,
 ) -> licoup_agent_adapters::AdapterRegistry {
     let mut registry = licoup_agent_adapters::AdapterRegistry::empty();
     let callers = production_caller_integrations();
-    let runtimes = production_subagent_runtimes(port);
+    let runtimes = production_subagent_runtimes(port.clone());
     for runtime in runtimes {
         let caller = callers
             .iter()
@@ -129,6 +134,11 @@ pub fn production_subagent_registry(
         registry
             .register_pair(caller, runtime)
             .expect("production provider identities are unique");
+    }
+    for specialist in production_specialist_runtimes(port) {
+        registry
+            .register_runtime(specialist)
+            .expect("specialist provider identities are unique");
     }
     registry
 }
@@ -737,6 +747,44 @@ mod tests {
     }
 
     #[test]
+    fn prism_lineage_needs_an_explicit_complete_launch_binding_and_never_carries_over() {
+        let mut command = std::process::Command::new("fixture");
+        command.env("UNRELATED", "keep");
+        let mut params = json!({
+            "agentId":"codex", "conversationId":"room:1", "membershipId":"seat:1",
+            "prismRunLineage":"opaque:1"
+        });
+        apply_subagent_caller_context(&mut command, &params);
+        assert_eq!(
+            command_environment(&command, "PRISM_RUN_LINEAGE").as_deref(),
+            Some("opaque:1")
+        );
+        for key in [
+            "agentId",
+            "conversationId",
+            "membershipId",
+            "prismRunLineage",
+        ] {
+            let mut incomplete = params.clone();
+            incomplete.as_object_mut().unwrap().remove(key);
+            command.env("PRISM_RUN_LINEAGE", "stale");
+            apply_subagent_caller_context(&mut command, &incomplete);
+            assert!(
+                command
+                    .get_envs()
+                    .any(|(key, value)| key == "PRISM_RUN_LINEAGE" && value.is_none())
+            );
+        }
+        params["prismRunLineage"] = json!("not\na reference");
+        apply_subagent_caller_context(&mut command, &params);
+        assert_eq!(command_environment(&command, "PRISM_RUN_LINEAGE"), None);
+        assert_eq!(
+            command_environment(&command, "UNRELATED").as_deref(),
+            Some("keep")
+        );
+    }
+
+    #[test]
     fn caller_context_forwards_only_an_explicit_subagent_parent() {
         let mut command = std::process::Command::new("fixture");
         apply_subagent_caller_context(
@@ -799,6 +847,24 @@ mod tests {
             let caps = runtime.capabilities();
             assert!(caps.create && caps.exact_resume && caps.observe);
             assert!(caps.continue_turn && caps.active_cancel);
+        }
+    }
+
+    #[test]
+    fn production_subagent_registry_admits_target_only_specialists_without_widening_callers() {
+        let port = crate::runtime_adapters::port::composition()
+            .and_then(|composition| (composition.target_port)())
+            .unwrap_or_else(fixture_target_port);
+        let registry = production_subagent_registry(port);
+        let callers = registry
+            .caller_providers()
+            .map(ProviderId::as_str)
+            .collect::<Vec<_>>();
+        assert_eq!(callers, ["antigravity", "claude-code", "codex"]);
+        for id in ["opencode", "pi", "kimi-code", "kilo-code"] {
+            let provider = ProviderId::parse(id).unwrap();
+            assert!(registry.runtime(&provider).is_some());
+            assert!(registry.caller(&provider).is_none());
         }
     }
 

@@ -60,8 +60,11 @@ impl Replay {
                         mode: None,
                         runtime_agent: None,
                         allow_all: None,
+                        model_selected_at_launch: false,
                     },
                     allow_all_authorized: false,
+                    governed_run: (scenario == "governed-approval")
+                        .then(|| "synthetic-run".to_owned()),
                     mcp_servers: Vec::new(),
                 },
                 registration,
@@ -92,6 +95,11 @@ impl FrameReplay for Replay {
 fn effect_projection(effect: ProtocolEffect) -> Value {
     match effect {
         ProtocolEffect::Send(message) => json!({"effect": "send", "message": message}),
+        ProtocolEffect::AwaitExternalApproval { request } => json!({
+            "effect":"await_external_approval", "requestId":request.id,
+            "displaySummary":request.display_summary, "optionId":request.option_id,
+            "requestedTools":request.requested_tools
+        }),
         ProtocolEffect::Complete(outcome) => {
             let outcome = *outcome;
             json!({

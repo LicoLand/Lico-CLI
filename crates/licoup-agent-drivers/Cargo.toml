@@ -22,6 +22,7 @@ test-support = []
 # composition answers. This crate reads the port; it never implements a
 # parser.
 licoup-agent-adapter-sdk.workspace = true
+licoup-a4aa-bridge.workspace = true
 # The work-context vocabulary and the `NativeProtocolAdapter` contract every
 # adapter in this seam is bound through. This crate owns the seam, never a
 # protocol: what an Agent's protocol IS arrives through the port the

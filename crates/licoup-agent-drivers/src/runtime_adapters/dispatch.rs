@@ -1,5 +1,5 @@
 use super::adapter::{CapabilityFactName, CapabilityFactState, NativeAbilityKind};
-use super::artifact::runtime_executable;
+use super::artifact::runtime_executable_for_source;
 use super::normalization::{execution_response, execution_response_named};
 use super::params::{
     AttachmentShapeFailure, LocalImageInput, MAX_IMAGE_ATTACHMENT_BYTES_PER_FILE,
@@ -143,6 +143,216 @@ pub fn send_message(
     if params.get("command").is_some() || params.get("args").is_some() {
         return Err(RuntimeAdapterError::LegacyLaunchConfiguration);
     }
+    if let Some(va_selector) = extract_virtual_agent_selector(params) {
+        return send_virtual_agent_message(port, params, &va_selector);
+    }
+    send_single_turn(port, params)
+}
+
+fn extract_virtual_agent_selector(params: &Value) -> Option<String> {
+    if let Some(explicit) = text_param(params, &["virtualAgentSelector"])
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+    {
+        return Some(explicit);
+    }
+    if let Some(binding) = text_param(params, &["virtualAgentBinding"])
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+    {
+        return Some(format!(
+            "{}{binding}",
+            licoup_a4aa_bridge::profile_custody::VIRTUAL_BINDING_PREFIX
+        ));
+    }
+    if let Some(profile) = text_param(params, &["virtualAgentProfile"])
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+    {
+        return Some(format!(
+            "{}{profile}",
+            licoup_a4aa_bridge::profile_custody::VIRTUAL_PROFILE_PREFIX
+        ));
+    }
+    let agent_id = text_param(params, &["agent", "agentId", "target"])?;
+    licoup_a4aa_bridge::profile_custody::parse_virtual_selector(&agent_id)
+        .is_some()
+        .then_some(agent_id)
+}
+
+fn send_virtual_agent_message(
+    port: &licoup_agent_targets::port::AgentTargetPort,
+    params: &Value,
+    selector_raw: &str,
+) -> Result<Value, RuntimeAdapterError> {
+    use licoup_a4aa_bridge::profile_custody::{
+        build_caller_patch, classify_turn_refusal, parse_virtual_selector, record_profile_refusal,
+        resolve_custody_chain, shared_cooldown_book, to_licoup_agent_id,
+    };
+
+    let selector = parse_virtual_selector(selector_raw)
+        .ok_or(RuntimeAdapterError::ConversationDispatchFailed)?;
+    let va_root = licoup_foundation::platform::paths::virtual_agent_home_read_only()
+        .map_err(|_| RuntimeAdapterError::ConversationDispatchFailed)?;
+    let caller_model = text_param(params, &["model"]);
+    let caller_effort = text_param(params, &["reasoningEffort", "effort"]);
+    let caller_instructions = text_param(params, &["privateInstructions", "developerInstructions"]);
+    let caller_cwd = text_param(params, &["cwd", "workingDirectory"])
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let has_caller_patch = caller_model.is_some()
+        || caller_effort.is_some()
+        || caller_instructions.is_some()
+        || caller_cwd.is_some();
+    let caller_patch = build_caller_patch(
+        caller_model.as_deref(),
+        caller_effort.as_deref(),
+        caller_instructions.as_deref(),
+        caller_cwd.as_deref(),
+    );
+    let source_id = text_param(params, &["sourceId"]);
+    let remote = SshRuntimeConnection::from_params(params, "codex")
+        .ok()
+        .flatten()
+        .is_some();
+    let cooldowns = shared_cooldown_book();
+    let candidates = resolve_custody_chain(
+        &va_root,
+        selector,
+        has_caller_patch.then_some(&caller_patch),
+        cooldowns,
+        |agent_name, _profile| {
+            if remote {
+                return Some(PathBuf::from("ssh"));
+            }
+            let target_id = to_licoup_agent_id(agent_name);
+            let Some(RuntimeLane::Dedicated(adapter)) = runtime_lane_for_agent(target_id) else {
+                return None;
+            };
+            let default_bin = if let Some(map) = params.get("binaryPaths") {
+                map.get(target_id)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or(adapter.default_binary())
+                    .to_owned()
+            } else if adapter == RuntimeAdapter::Codex {
+                codex_binary_param(params)
+            } else {
+                binary_param(params, adapter.default_binary())
+            };
+            runtime_executable_for_source(port, adapter, &default_bin, source_id.as_deref())
+                .ok()
+                .map(PathBuf::from)
+        },
+    )
+    .map_err(|_| RuntimeAdapterError::ConversationDispatchFailed)?;
+
+    let total = candidates.len();
+    for (idx, candidate) in candidates.into_iter().enumerate() {
+        let program = candidate
+            .agent
+            .lane_specs()
+            .first()
+            .map(|spec| spec.command.program.clone());
+        let profile = candidate.agent.profile();
+        let target_id = to_licoup_agent_id(&profile.agent).to_owned();
+        let mut attempt = params.clone();
+        if let Some(obj) = attempt.as_object_mut() {
+            obj.remove("virtualAgentSelector");
+            obj.remove("virtualAgentBinding");
+            obj.remove("virtualAgentProfile");
+            obj.remove("binaryPaths");
+            obj.remove("codexBinary");
+            if let Some(prog) = program {
+                obj.insert("binaryPath".to_owned(), Value::String(prog));
+            }
+            obj.insert("agent".to_owned(), Value::String(target_id.clone()));
+            obj.insert("agentId".to_owned(), Value::String(target_id.clone()));
+            if idx > 0 {
+                // Failover candidates open a fresh attempt on the backup profile
+                // instead of resuming the failed primary's session identifier.
+                obj.remove("sessionId");
+                obj.remove("nativeSessionId");
+                obj.remove("sourcePath");
+            }
+            match profile.model.as_deref() {
+                Some(m) if !m.trim().is_empty() => {
+                    obj.insert("model".to_owned(), Value::String(m.to_owned()));
+                }
+                _ => {
+                    obj.remove("model");
+                }
+            }
+            match profile.effort.as_deref() {
+                Some(e) if !e.trim().is_empty() => {
+                    obj.insert("reasoningEffort".to_owned(), Value::String(e.to_owned()));
+                }
+                _ => {
+                    obj.remove("reasoningEffort");
+                    obj.remove("effort");
+                }
+            }
+            if let Some(instr) = profile
+                .instructions
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                obj.insert(
+                    "privateInstructions".to_owned(),
+                    Value::String(instr.to_owned()),
+                );
+            }
+        }
+        let mut response = match send_single_turn(port, &attempt) {
+            Ok(resp) => resp,
+            Err(err) => {
+                if idx + 1 < total {
+                    record_profile_refusal(
+                        cooldowns,
+                        profile,
+                        licoup_a4aa_bridge::profile_custody::awp::FailureClass::ModelOverloaded,
+                        None,
+                    );
+                    continue;
+                }
+                return Err(err);
+            }
+        };
+        if let Ok(custody_json) = serde_json::to_value(&candidate.custody)
+            && let Some(obj) = response.as_object_mut()
+        {
+            obj.insert("custody".to_owned(), custody_json);
+        }
+        let ok = response.get("ok").and_then(Value::as_bool).unwrap_or(false);
+        if ok {
+            return Ok(response);
+        }
+        let err_code = response["error"]["code"].as_str().unwrap_or_default();
+        let err_msg = response["error"]["message"].as_str().unwrap_or_default();
+        let http_status = response["statusCode"]
+            .as_i64()
+            .and_then(|v| i32::try_from(v).ok());
+        let retryable = response["error"]["retryable"].as_bool();
+        let retry_after_ms = response["error"]["retryAfterMs"].as_u64();
+        if let Some((class, inferred_delay, eligible)) =
+            classify_turn_refusal(err_code, err_msg, http_status, retryable)
+        {
+            record_profile_refusal(cooldowns, profile, class, retry_after_ms.or(inferred_delay));
+            if eligible && idx + 1 < total {
+                continue;
+            }
+        }
+        return Ok(response);
+    }
+    Err(RuntimeAdapterError::ConversationDispatchFailed)
+}
+
+fn send_single_turn(
+    port: &licoup_agent_targets::port::AgentTargetPort,
+    params: &Value,
+) -> Result<Value, RuntimeAdapterError> {
     let agent_id = text_param(params, &["agent", "agentId", "target"])
         .filter(|value| !value.is_empty())
         .ok_or(RuntimeAdapterError::AgentIdentifierMissing)?;
@@ -228,7 +438,26 @@ pub fn send_message(
     let executable = if runtime_connection.is_some() {
         "ssh".to_string()
     } else {
-        runtime_executable(port, adapter, &requested_executable)?
+        let resolved = runtime_executable_for_source(
+            port,
+            adapter,
+            &requested_executable,
+            text_param(params, &["sourceId"]).as_deref(),
+        )?;
+        // Mode 1 (Interactive Chat & Prism `@`): compose the turn through AwP
+        // `ProfilePatch` (`model: None, effort: None` when unspecified, never
+        // clobbering downstream session settings) and stamp the RuntimeSource
+        // executable across every lane of the materialized `VirtualAgent`.
+        licoup_a4aa_bridge::profile_custody::materialize_interactive_turn(
+            adapter.id(),
+            &resolved,
+            text_param(params, &["model"]).as_deref(),
+            text_param(params, &["reasoningEffort", "effort"]).as_deref(),
+            text_param(params, &["privateInstructions", "developerInstructions"]).as_deref(),
+            cwd.as_deref(),
+        )
+        .map(|materialized| materialized.program)
+        .unwrap_or(resolved)
     };
 
     // Which Agent's driver runs a turn is that Agent's own fact, so it arrives
@@ -322,6 +551,7 @@ fn normalize_generic_cli(
         None
     } else {
         Some(NormalizedFailure {
+            retry_after_ms: None,
             code: if execution.timed_out {
                 "generic_cli_timeout".to_owned()
             } else {

@@ -221,6 +221,7 @@ fn caller_context(claim: &ActorClaim) -> Result<CallerContext, ApplicationFailur
         conversation_id,
         membership_id,
         parent_dispatch_id,
+        prism_run_lineage,
     } = claim
     else {
         return Err(missing_caller_scope());
@@ -232,6 +233,7 @@ fn caller_context(claim: &ActorClaim) -> Result<CallerContext, ApplicationFailur
         conversation_id: conversation_id.clone(),
         membership_id: membership_id.clone(),
         parent_dispatch_id: parent_dispatch_id.clone(),
+        prism_run_lineage: prism_run_lineage.clone(),
         authenticated: true,
     })
 }
@@ -246,6 +248,10 @@ fn missing_caller_scope() -> ApplicationFailure {
 pub(crate) fn subagent_invocation(command: &SubagentCommand) -> (String, Map<String, Value>) {
     match command {
         SubagentCommand::List => ("lico_subagents_list".to_owned(), Map::new()),
+        SubagentCommand::Room {
+            operation,
+            arguments,
+        } => (operation.capability().name.to_owned(), arguments.clone()),
         SubagentCommand::Probe { agent_id } => (
             "lico_subagent_probe".to_owned(),
             object(json!({"agentId": agent_id})),
@@ -416,6 +422,22 @@ fn object(value: Value) -> Map<String, Value> {
 /// state it published for it. Nothing here invents a second identity.
 fn subagent_outcome(command: &SubagentCommand, answer: Value) -> CommandOutcome {
     match command {
+        SubagentCommand::Room { .. } => {
+            let mut reference = OperationReference::new(
+                command.operation(),
+                optional_text(&answer, "summonId")
+                    .or_else(|| optional_text(&answer, "sandboxId"))
+                    .unwrap_or_default(),
+                if answer["ok"] == false {
+                    OperationState::Failed
+                } else {
+                    OperationState::Completed
+                },
+            );
+            reference.conversation_id = optional_text(&answer, "conversationId");
+            reference.membership_id = optional_text(&answer, "membershipId");
+            CommandOutcome::new(reference).with_payload(answer)
+        }
         SubagentCommand::List | SubagentCommand::Probe { .. } => {
             read_outcome(command.operation(), answer)
         }
@@ -847,6 +869,20 @@ mod tests {
             .expect_err("an unadmitted provider has no caller scope");
         assert_eq!(refusal.code, "subagents_caller_invalid");
         assert_eq!(refusal.stage, CALLER_STAGE);
+    }
+
+    #[test]
+    fn prism_lineage_is_preserved_separately_from_dispatch_parent() {
+        let claim = ActorClaim::Membership {
+            provider_id: "codex".into(),
+            conversation_id: Some("room:1".into()),
+            membership_id: Some("seat:1".into()),
+            parent_dispatch_id: Some("dispatch:one".into()),
+            prism_run_lineage: Some("opaque:1".into()),
+        };
+        let caller = caller_context(&claim).unwrap();
+        assert_eq!(caller.prism_run_lineage.as_deref(), Some("opaque:1"));
+        assert_eq!(caller.parent_dispatch_id.as_deref(), Some("dispatch:one"));
     }
 
     #[test]

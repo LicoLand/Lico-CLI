@@ -10,6 +10,13 @@ enum Alias {
     Ambiguous,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Resolution {
+    Live,
+    Historical,
+    HistoricalStem,
+}
+
 /// Immutable indexes shared by every consumer for the lifetime of a report.
 #[derive(Clone, Debug)]
 pub struct RegistrySnapshot {
@@ -217,7 +224,7 @@ impl RegistrySnapshot {
         provider_id: Option<&str>,
         source_agent_id: Option<&str>,
     ) -> Option<&CanonicalModel> {
-        self.resolve_model(raw, provider_id, source_agent_id, false)
+        self.resolve_model(raw, provider_id, source_agent_id, Resolution::Live)
     }
 
     /// Historical usage cannot infer an earlier destination from a provider's
@@ -229,7 +236,17 @@ impl RegistrySnapshot {
         provider_id: Option<&str>,
         source_agent_id: Option<&str>,
     ) -> Option<&CanonicalModel> {
-        self.resolve_model(raw, provider_id, source_agent_id, true)
+        self.resolve_model(raw, provider_id, source_agent_id, Resolution::Historical)
+    }
+
+    /// Resolve stable historical evidence without inferring any terminal
+    /// variant. The caller owns the source-specific selector grammar.
+    pub fn resolve_historical_stem(
+        &self,
+        raw: &str,
+        source_agent_id: &str,
+    ) -> Option<&CanonicalModel> {
+        self.resolve_model(raw, None, Some(source_agent_id), Resolution::HistoricalStem)
     }
 
     fn resolve_model(
@@ -237,8 +254,9 @@ impl RegistrySnapshot {
         raw: &str,
         provider_id: Option<&str>,
         source_agent_id: Option<&str>,
-        historical: bool,
+        resolution: Resolution,
     ) -> Option<&CanonicalModel> {
+        let historical = resolution != Resolution::Live;
         let raw = raw.trim();
         let key = normalize(raw);
         if key.is_empty() {
@@ -305,7 +323,9 @@ impl RegistrySnapshot {
                 resolved = Some(model);
                 continue;
             }
-            if let Some(unwrapped) = strip_suffix(&candidate) {
+            if resolution != Resolution::HistoricalStem
+                && let Some(unwrapped) = strip_suffix(&candidate)
+            {
                 pending.push_back(unwrapped.to_owned());
             }
             let mut prefix = String::new();

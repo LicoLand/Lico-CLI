@@ -9,6 +9,7 @@ use super::protocol::SessionProtocol;
 use super::supervision::PersistentTransport;
 use licoup_agent_targets::platform::virtual_machine::SshRuntimeConnection;
 use licoup_foundation::core::acp;
+use licoup_foundation::platform::process_supervisor::launch_context::McpLaunchScope;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, SyncSender, TryRecvError};
@@ -25,6 +26,8 @@ pub struct TransportKey {
     executable: String,
     cwd: PathBuf,
     runtime_connection: Option<SshRuntimeConnection>,
+    isolated_turn: Option<String>,
+    caller_scope: McpLaunchScope,
 }
 
 impl TransportKey {
@@ -44,7 +47,15 @@ impl TransportKey {
             executable: executable.to_string(),
             cwd: cwd.to_path_buf(),
             runtime_connection: runtime_connection.cloned(),
+            isolated_turn: None,
+            caller_scope: McpLaunchScope::default(),
         }
+    }
+
+    pub(super) fn with_scope(mut self, scope: McpLaunchScope, turn_id: &str) -> Self {
+        self.isolated_turn = scope.isolated().then(|| turn_id.to_owned());
+        self.caller_scope = scope;
+        self
     }
 }
 
@@ -82,6 +93,7 @@ pub struct ManagedTransport {
     pub active_session: Mutex<Option<String>>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn acquire_transport(
     driver: AcpSessionDriverSpec,
     executable: &str,
@@ -90,8 +102,18 @@ pub fn acquire_transport(
     max_stdout: Option<usize>,
     max_stderr: usize,
     runtime_connection: Option<&SshRuntimeConnection>,
+    scope: McpLaunchScope,
+    turn_id: &str,
 ) -> Result<Arc<ManagedTransport>, ProtocolFailure> {
-    let key = TransportKey::for_runtime(driver, executable, cwd, runtime_connection);
+    if runtime_connection.is_some() && scope.isolated() {
+        return Err(ProtocolFailure::new(
+            "prism_contract_unavailable",
+            "This transport cannot bind the local caller scope.",
+            "process/configure",
+        ));
+    }
+    let key = TransportKey::for_runtime(driver, executable, cwd, runtime_connection)
+        .with_scope(scope, turn_id);
     if let Some(existing) = transport_pool()
         .lock()
         .map_err(|_| supervisor_failure())?
@@ -113,8 +135,9 @@ pub fn acquire_transport(
         ));
     }
     let (control_sender, control_receiver) = mpsc::sync_channel(CONTROL_QUEUE_CAPACITY);
-    let launch = LaunchSpec::new(driver, executable, cwd)
+    let mut launch = LaunchSpec::new(driver, executable, cwd)
         .with_runtime_connection(runtime_connection.cloned());
+    launch.caller_scope = key.caller_scope.clone();
     let transport = PersistentTransport::spawn(
         &launch,
         control_receiver,
@@ -198,7 +221,7 @@ pub fn remove_transport(managed: &Arc<ManagedTransport>, cleanup: bool) {
 
 pub fn handle_control_requests(
     transport: &mut PersistentTransport,
-    protocol: &SessionProtocol,
+    protocol: &mut SessionProtocol,
 ) -> Option<ProtocolFailure> {
     loop {
         match transport.control_receiver.try_recv() {
@@ -209,6 +232,7 @@ pub fn handle_control_requests(
                 let matches = protocol.session_id.as_deref() == Some(session_id.as_str());
                 let written =
                     matches && write_cancel_notification(&mut transport.stdin, &session_id).is_ok();
+                protocol.cancelled |= written;
                 let _ = acknowledged.send(written);
                 if matches && !written {
                     return Some(protocol.failure_with_ids(

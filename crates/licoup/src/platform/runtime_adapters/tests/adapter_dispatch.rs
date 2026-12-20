@@ -687,7 +687,7 @@ fn declared_capability_requirements_pass_admission() {
 #[test]
 fn claude_request_preserves_exact_text_and_native_identity() {
     use super::super::params::text_param;
-    use licoup_agent_claude_code::protocol::{DriverConfig, LaunchIdentity};
+    use a4aa_claude::stream_json::{DriverConfig, LaunchIdentity};
 
     let text = "  exact synthetic prompt  \n";
     let session = "native-session:exact-1";
@@ -695,7 +695,7 @@ fn claude_request_preserves_exact_text_and_native_identity() {
     let prompt = message_param(&params, &["text", "message", "prompt"]).unwrap();
     let native_id = text_param(&params, &["sessionId", "nativeSessionId"]).unwrap();
     let config = DriverConfig::from_params(&params, &prompt, &native_id, None).unwrap();
-    let message = config.stdin_message().unwrap();
+    let message = config.stdin_message();
     assert_eq!(message["message"]["content"][0]["text"], text);
     let args = LaunchIdentity::new("claude", &config, None).args();
     assert!(args.windows(2).any(|pair| pair == ["--resume", session]));

@@ -3,6 +3,11 @@ use super::scan_paths::{self, HostRoots, probe_is_file};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// The bounded budget for one `--version` probe of a discovered runtime.
+const VERSION_PROBE_TIMEOUT: Duration = Duration::from_millis(4000);
+const VERSION_PROBE_MAX_OUTPUT: usize = 64 * 1024;
 
 pub(super) const BINARY_SOURCE_APPLICATION_STORE: &str = "application-store";
 pub(super) const BINARY_SOURCE_PACKAGE_MANAGER: &str = "package-manager";
@@ -33,6 +38,9 @@ pub(super) fn find_target_binary(def: &TargetDef, params: &Value) -> Option<Path
     }
     if def.id == "codex" {
         return find_codex_binary_with_source().map(|(path, _)| path);
+    }
+    if def.id == "factory" {
+        return find_factory_binary_with_source().map(|(path, _)| path);
     }
     find_binary(def.binary_names)
 }
@@ -72,6 +80,9 @@ pub(super) fn find_target_binary_with_source(
     if def.id == "codex" {
         return find_codex_binary_with_source();
     }
+    if def.id == "factory" {
+        return find_factory_binary_with_source();
+    }
     if let Some(path) = find_target_binary(def, params) {
         let source = classify_binary_source(&path);
         return Some((path, source));
@@ -80,6 +91,102 @@ pub(super) fn find_target_binary_with_source(
         let source = classify_binary_source(&path);
         (path, source)
     })
+}
+
+/// The target's declared runtime install sources in priority order, with
+/// each launchable's version probed when `probe_versions` asks for it (a
+/// bounded, tool-free `--version` invocation per source — the caller's
+/// explicit opt-in; the read-only readiness projection passes `false`).
+/// Agents without declared channels return an empty vector and keep their
+/// single-runtime resolution.
+pub(super) fn find_target_sources(
+    def: &TargetDef,
+    probe_versions: bool,
+) -> Vec<super::catalog::RuntimeSourceEntry> {
+    scan_paths::agent_runtime_sources(def.id)
+        .into_iter()
+        .map(|source| {
+            let executable = source
+                .executables
+                .first()
+                .map(|path| super::support::display_path(path.clone()));
+            let version = if probe_versions {
+                executable.as_deref().and_then(|path| {
+                    probe_runtime_version(Path::new(path)).or_else(|| {
+                        // A wrapper launcher reports its target's version;
+                        // try the next attributed path before giving up.
+                        source
+                            .executables
+                            .get(1)
+                            .and_then(|alternate| probe_runtime_version(alternate))
+                    })
+                })
+            } else {
+                None
+            };
+            super::catalog::RuntimeSourceEntry {
+                source_id: source.source_id,
+                kind: source.kind,
+                label: source.label,
+                version,
+                executable,
+            }
+        })
+        .collect()
+}
+
+/// One bounded `--version` probe of a discovered runtime. The scan admitted
+/// the path already; the probe stays tool-free and never resumes a session.
+fn probe_runtime_version(executable: &Path) -> Option<String> {
+    let mut command = std::process::Command::new(executable);
+    command.arg("--version");
+    let output =
+        licoup_foundation::platform::process_supervisor::run_bounded_untrusted_agent_output(
+            &mut command,
+            VERSION_PROBE_TIMEOUT,
+            VERSION_PROBE_MAX_OUTPUT,
+        )
+        .ok()?;
+    if output.timed_out || !output.status.is_some_and(|status| status.success()) {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout).to_string();
+    let first_line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    // CLIs spell their banner differently (`1.36.1`, `codex-cli 0.179.0`):
+    // the version-like trailing token is the stable display form.
+    let version = first_line
+        .rsplit(char::is_whitespace)
+        .next()
+        .unwrap_or(first_line);
+    (!version.is_empty() && version.len() <= 64).then(|| version.to_string())
+}
+
+/// The manual entry's own version probe: the user picked the executable, so
+/// the scan states what it runs.
+pub(super) fn probe_manual_source_version(executable: &Path) -> Option<String> {
+    probe_runtime_version(executable)
+}
+
+/// Prefer the Factory desktop bundle's `droid`; a standalone install (for
+/// example `~/.local/bin/droid`) can lag releases behind the packaged binary.
+/// The standalone search stays the fallback so Factory.app is never required.
+fn find_factory_binary_with_source() -> Option<(PathBuf, &'static str)> {
+    let roots = HostRoots::from_environment();
+    let os = std::env::consts::OS;
+    let bundled_dirs = scan_paths::agent_binary_dirs("factory", os, &roots);
+    find_factory_binary_with_source_from_dirs(&bundled_dirs, || find_binary(&["droid", "factory"]))
+}
+
+fn find_factory_binary_with_source_from_dirs(
+    bundled_dirs: &[PathBuf],
+    standalone: impl FnOnce() -> Option<PathBuf>,
+) -> Option<(PathBuf, &'static str)> {
+    let candidate = bundled_dirs
+        .iter()
+        .find_map(|dir| find_binary_in_dirs(&["droid"], std::slice::from_ref(dir)))
+        .or_else(standalone)?;
+    let source = classify_binary_source(&candidate);
+    Some((candidate, source))
 }
 
 /// Prefer the official desktop package entrypoint; standalone Codex CLIs stay
@@ -100,11 +207,63 @@ fn find_codex_binary_with_source_from_dirs(
     path_dirs: impl FnOnce() -> Vec<PathBuf>,
     fallback_dirs: impl FnOnce() -> Vec<PathBuf>,
 ) -> Option<(PathBuf, &'static str)> {
-    let candidate = find_binary_in_dirs(&["codex"], bundled_dirs)
+    let candidate = bundled_dirs
+        .iter()
+        .find_map(|dir| {
+            let path = find_binary_in_dirs(&["codex"], std::slice::from_ref(dir))?;
+            (!dir.ends_with("CodexCLI.app/Contents/MacOS") || executable_file(&path))
+                .then_some(path)
+        })
         .or_else(|| find_binary_in_dirs(&["codex"], &path_dirs()))
         .or_else(|| find_binary_in_dirs(&["codex"], &fallback_dirs()))?;
     let source = classify_binary_source(&candidate);
     Some((candidate, source))
+}
+
+fn executable_file(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    path.is_file()
+}
+
+/// Keep explicit standalone installations intact. Only the official bundle
+/// launcher or an entrypoint delegating to it is interchangeable with its native child.
+#[cfg(target_os = "macos")]
+pub fn native_codex_executable(path: &Path) -> Option<PathBuf> {
+    let dirs = scan_paths::agent_binary_dirs("codex", "macos", &HostRoots::from_environment());
+    native_codex_from_dirs(path, &dirs)
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn native_codex_from_dirs(path: &Path, dirs: &[PathBuf]) -> Option<PathBuf> {
+    let resolved = path.canonicalize().ok()?;
+    let script = if resolved.metadata().ok()?.len() <= 16 * 1024 {
+        fs::read_to_string(&resolved)
+            .ok()
+            .filter(|s| s.starts_with("#!"))
+    } else {
+        None
+    };
+    for dir in dirs.iter().filter(|dir| dir.ends_with("codex-cli/bin")) {
+        let entry = dir.join("codex");
+        if resolved != entry
+            && !script
+                .as_deref()
+                .is_some_and(|s| s.contains(entry.to_string_lossy().as_ref()))
+        {
+            continue;
+        }
+        let native = dir.parent()?.join("CodexCLI.app/Contents/MacOS/codex");
+        if executable_file(&native) && native.canonicalize().ok()? == native {
+            return Some(native);
+        }
+    }
+    None
 }
 
 /// Some targets ship their official executable inside a product package
@@ -410,6 +569,35 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn codex_symlink_and_shell_entry_resolve_to_executable_native_bundle_only() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let root = unique_temp_dir("codex-native").canonicalize().unwrap();
+        let launcher = root.join("codex-cli/bin");
+        let native = root.join("codex-cli/CodexCLI.app/Contents/MacOS/codex");
+        fs::create_dir_all(native.parent().unwrap()).unwrap();
+        fs::create_dir_all(&launcher).unwrap();
+        fs::write(launcher.join("codex"), []).unwrap();
+        fs::write(&native, []).unwrap();
+        let link = root.join("codex");
+        symlink(launcher.join("codex"), &link).unwrap();
+        let dirs = std::slice::from_ref(&launcher);
+        assert!(native_codex_from_dirs(&link, dirs).is_none());
+        fs::set_permissions(&native, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(native_codex_from_dirs(&link, dirs), Some(native.clone()));
+        let script = root.join("wrapper");
+        fs::write(
+            &script,
+            format!("#!/bin/sh\nexec \"{}/codex\" \"$@\"", launcher.display()),
+        )
+        .unwrap();
+        assert_eq!(native_codex_from_dirs(&script, dirs), Some(native));
+        fs::write(&script, "#!/bin/sh\nexec other").unwrap();
+        assert!(native_codex_from_dirs(&script, dirs).is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn codex_bundle_precedes_shell_path_and_cli_path_remains_a_fallback() {
         let dir = unique_temp_dir("codex-bundle-precedence");
         let path_dir = dir.join("shell-bin");
@@ -449,6 +637,37 @@ mod tests {
             find_codex_binary_with_source_from_dirs(&[], Vec::new, || vec![manifest_dir.clone()])
                 .unwrap();
         assert_eq!(found.0, manifest_cli);
+        assert_eq!(found.1, BINARY_SOURCE_EXECUTABLE_PATH);
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn factory_bundle_precedes_standalone_droid_on_path() {
+        let dir = unique_temp_dir("factory-bundle-precedence");
+        let path_dir = dir.join("shell-bin");
+        let bundled_dir = dir.join("Applications/Factory.app/Contents/Resources/bin");
+        fs::create_dir_all(&path_dir).unwrap();
+        fs::create_dir_all(&bundled_dir).unwrap();
+
+        let standalone = path_dir.join("droid");
+        fs::write(&standalone, []).unwrap();
+        let bundled = bundled_dir.join("droid");
+        fs::write(&bundled, []).unwrap();
+
+        let found =
+            find_factory_binary_with_source_from_dirs(std::slice::from_ref(&bundled_dir), || {
+                panic!("bundle hit must not read the standalone search")
+            })
+            .unwrap();
+        assert_eq!(found.0, bundled);
+        assert_eq!(found.1, BINARY_SOURCE_APPLICATION_STORE);
+
+        fs::remove_file(&bundled).unwrap();
+        let found =
+            find_factory_binary_with_source_from_dirs(&[], || Some(standalone.clone())).unwrap();
+        assert_eq!(found.0, standalone);
         assert_eq!(found.1, BINARY_SOURCE_EXECUTABLE_PATH);
 
         let _ = fs::remove_dir_all(dir);

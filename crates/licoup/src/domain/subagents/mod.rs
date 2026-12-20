@@ -120,6 +120,7 @@ fn client_caller_context(
         conversation_id: Some(conversation_id.to_owned()),
         membership_id: Some(caller_membership_id.to_owned()),
         parent_dispatch_id: None,
+        prism_run_lineage: None,
         authenticated: true,
     })
 }
@@ -134,7 +135,7 @@ pub const MAX_SUBAGENT_STDOUT_BYTES: u64 = 64 * 1024 * 1024;
 pub const MIN_SUBAGENT_STDERR_BYTES: u64 = 16 * 1024;
 pub const MAX_SUBAGENT_STDERR_BYTES: u64 = 4 * 1024 * 1024;
 
-pub const TOOL_NAMES: &[&str] = &[
+const NATIVE_NAMES: &[&str] = &[
     "lico_assistant_profiles",
     "lico_assistant_workflow_execute",
     "lico_assistant_workflow_inspect",
@@ -146,6 +147,10 @@ pub const TOOL_NAMES: &[&str] = &[
     "lico_subagent_cancel",
 ];
 
+pub const TOOL_NAMES: &[&str] = &licoup_application::room::with_room_names::<
+    { NATIVE_NAMES.len() + licoup_application::room::CAPABILITIES.len() },
+>(NATIVE_NAMES);
+
 /// Authenticated server context. Membership and parent lineage are supplied by
 /// the client-owned HTTP service, never accepted from tool arguments.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -154,6 +159,7 @@ pub struct CallerContext {
     pub conversation_id: Option<String>,
     pub membership_id: Option<String>,
     pub parent_dispatch_id: Option<String>,
+    pub prism_run_lineage: Option<String>,
     pub authenticated: bool,
 }
 
@@ -194,6 +200,14 @@ pub struct TargetMembership {
 /// Canonical Conversation and PersistentTurn authority. Implementations must
 /// commit a claim before returning it and retain native binding data privately.
 pub trait ConversationHostPort: Send + Sync {
+    fn room(
+        &self,
+        _caller: &CallerContext,
+        _operation: licoup_application::room::RoomOperation,
+        _arguments: &Map<String, Value>,
+    ) -> Result<Value, SubagentError> {
+        Err(permanent("room_unavailable", "room/execute"))
+    }
     fn verify_caller(
         &self,
         caller: &CallerContext,
@@ -702,6 +716,18 @@ impl SubagentApplication {
                 "caller/authenticate",
             ));
         }
+        if let Some(descriptor) = licoup_application::room::RoomCapability::by_name(name) {
+            if !descriptor.accepts(arguments, false) {
+                return Err(permanent("invalid_request", "schema/validate"));
+            }
+            return self
+                .conversation
+                .room(context.caller, descriptor.operation, arguments);
+        }
+        // Legacy delegation cannot account for a Prism run's remaining allowance.
+        if context.caller.prism_run_lineage.is_some() {
+            return Err(permanent("prism_scope_denied", "conversation/authorize"));
+        }
         match name {
             "lico_assistant_profiles" => self
                 .conversation
@@ -904,7 +930,7 @@ fn optional_bounded_text(
 }
 
 pub fn tool_catalog() -> Vec<Value> {
-    vec![
+    let mut tools = vec![
         tool(
             "lico_assistant_profiles",
             &[("conversationId", bounded_string(MAX_ID_BYTES))],
@@ -973,7 +999,13 @@ pub fn tool_catalog() -> Vec<Value> {
             ],
             &[],
         ),
-    ]
+    ];
+    tools.extend(
+        licoup_application::room::CAPABILITIES
+            .iter()
+            .map(|descriptor| descriptor.tool()),
+    );
+    tools
 }
 
 fn dispatch_tool(name: &'static str) -> Value {
@@ -1044,6 +1076,9 @@ fn bounded_string(max: usize) -> Value {
 }
 
 pub fn validate_tool_arguments(name: &str, arguments: &Map<String, Value>) -> bool {
+    if let Some(descriptor) = licoup_application::room::RoomCapability::by_name(name) {
+        return descriptor.accepts(arguments, false);
+    }
     let Some(schema) = tool_catalog()
         .into_iter()
         .find(|tool| tool.get("name").and_then(Value::as_str) == Some(name))

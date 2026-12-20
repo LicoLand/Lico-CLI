@@ -8,11 +8,17 @@
 
 pub mod lane;
 pub mod telegram;
+pub mod tool_catalog;
 pub use fairliny_registrar::{
     McpApplication, McpApplicationError, McpServerDefinition, McpServerEngine, McpSessionState,
     McpStdioFrame, McpToolCallContext, read_stdio_frame, wire,
 };
 pub use wire::*;
+
+// MCP sends the roster both as structuredContent and as escaped JSON text.
+// Enforce the existing request budget separately from the response frame.
+pub const MAX_MCP_FRAME_BYTES: usize = 1024 * 1024;
+const MAX_MCP_REQUEST_BYTES: usize = 64 * 1024;
 
 #[cfg(feature = "service")]
 pub mod application;
@@ -33,7 +39,7 @@ pub fn serve_stdio<A: McpApplication, R: std::io::BufRead, W: std::io::Write>(
     let session = McpSessionState::default();
     let limit = engine.definition().max_message_bytes;
     loop {
-        let response = match read_stdio_frame(&mut reader, limit) {
+        let response = match read_stdio_frame(&mut reader, limit.min(MAX_MCP_REQUEST_BYTES)) {
             McpStdioFrame::Eof => return Ok(writer),
             McpStdioFrame::Invalid(response) => Some(response),
             McpStdioFrame::Message(message) => engine.handle(&session, caller, message),

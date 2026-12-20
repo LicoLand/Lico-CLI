@@ -110,8 +110,108 @@ fn adapter_or_err(agent_id: &str) -> Result<RuntimeAdapter> {
         .ok_or_else(|| anyhow!("unsupported runtime adapter: {}", agent_id))
 }
 
+fn extract_va_selector(params: &Value) -> Option<String> {
+    if let Some(explicit) = runtime_adapters::text_param_public(params, &["virtualAgentSelector"])
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+    {
+        return Some(explicit);
+    }
+    if let Some(binding) = runtime_adapters::text_param_public(params, &["virtualAgentBinding"])
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+    {
+        return Some(format!(
+            "{}{binding}",
+            licoup_a4aa_bridge::profile_custody::VIRTUAL_BINDING_PREFIX
+        ));
+    }
+    if let Some(profile) = runtime_adapters::text_param_public(params, &["virtualAgentProfile"])
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+    {
+        return Some(format!(
+            "{}{profile}",
+            licoup_a4aa_bridge::profile_custody::VIRTUAL_PROFILE_PREFIX
+        ));
+    }
+    let agent_id = runtime_adapters::text_param_public(params, &["agent", "agentId", "target"])?;
+    licoup_a4aa_bridge::profile_custody::parse_virtual_selector(&agent_id)
+        .is_some()
+        .then_some(agent_id)
+}
+
+fn sync_virtual_agent_balance_windows() -> Vec<crate::domain::provider_quota::DepletedBalanceWindow>
+{
+    let (depleted, healthy) =
+        crate::domain::provider_quota::current_depleted_windows_and_healthy_agents();
+    if let Ok(va_root) = licoup_foundation::platform::paths::virtual_agent_home_read_only() {
+        let facts: Vec<_> = depleted
+            .iter()
+            .map(crate::domain::provider_quota::DepletedBalanceWindow::to_bridge_fact)
+            .collect();
+        let _ = licoup_a4aa_bridge::profile_custody::sync_depleted_balance_windows(
+            &va_root,
+            licoup_a4aa_bridge::profile_custody::shared_cooldown_book(),
+            &facts,
+            &healthy,
+        );
+    }
+    depleted
+}
+
 /// Open or resume a native conversation binding without sending a prompt.
 pub fn open_or_resume(params: &Value) -> Result<Value> {
+    if let Some(va_selector) = extract_va_selector(params) {
+        use licoup_a4aa_bridge::profile_custody::{
+            parse_virtual_selector, resolve_custody_chain, shared_cooldown_book, to_licoup_agent_id,
+        };
+        let depleted = sync_virtual_agent_balance_windows();
+        let selector = parse_virtual_selector(&va_selector)
+            .ok_or_else(|| anyhow!("invalid virtual-agent selector: {va_selector}"))?;
+        let va_root = licoup_foundation::platform::paths::virtual_agent_home_read_only()?;
+        let candidates = resolve_custody_chain(
+            &va_root,
+            selector,
+            None,
+            shared_cooldown_book(),
+            |_agent_name, _profile| Some(std::path::PathBuf::from("/bin/sh")),
+        )
+        .map_err(|e| anyhow!(e))?;
+        let selected = candidates
+            .into_iter()
+            .next()
+            .ok_or_else(|| anyhow!("virtual_agent_no_available_candidates"))?;
+        let target_id = to_licoup_agent_id(&selected.agent.profile().agent).to_owned();
+        let mut delegated = params.clone();
+        if let Some(obj) = delegated.as_object_mut() {
+            obj.remove("virtualAgentSelector");
+            obj.remove("virtualAgentBinding");
+            obj.remove("virtualAgentProfile");
+            obj.insert("agent".to_owned(), Value::String(target_id));
+            if !depleted.is_empty() {
+                obj.remove("sessionId");
+                obj.remove("nativeSessionId");
+            }
+        }
+        let mut opened = open_or_resume(&delegated)?;
+        if let Some(obj) = opened.as_object_mut() {
+            obj.insert(
+                "custody".to_owned(),
+                serde_json::to_value(&selected.custody)?,
+            );
+            if !depleted.is_empty() {
+                obj.insert(
+                    "quotaFailover".to_owned(),
+                    json!({
+                        "signal": "balance_window_depleted",
+                        "depletedWindows": depleted,
+                    }),
+                );
+            }
+        }
+        return Ok(opened);
+    }
     let agent_id = agent_id_param(params)?;
     let adapter = adapter_or_err(&agent_id)?;
     let runtime_connection =
@@ -134,7 +234,7 @@ pub fn open_or_resume(params: &Value) -> Result<Value> {
         lane_family(adapter)
     };
     let effective_runtime_protocol = if uses_hermes_gateway {
-        licoup_agent_hermes::tui_gateway::RUNTIME_PROTOCOL
+        super::vendor_runtime::gateways::hermes::TUI_GATEWAY_RUNTIME_PROTOCOL
     } else {
         adapter.runtime_protocol()
     };
@@ -237,7 +337,7 @@ pub fn open_or_resume(params: &Value) -> Result<Value> {
         // still fails closed on an unknown or diverged conversation.
     }
 
-    Ok(json!({
+    let mut opened = json!({
         "ok": true,
         "agentId": adapter.id(),
         "laneFamily": effective_lane_family,
@@ -252,7 +352,11 @@ pub fn open_or_resume(params: &Value) -> Result<Value> {
         "serve": serve_status,
         "gateway": gateway_status,
         "events": []
-    }))
+    });
+    if let Some(win) = crate::domain::provider_quota::depleted_window_for_agent(adapter.id()) {
+        opened["quotaObservation"] = win.transparent_notice_json();
+    }
+    Ok(opened)
 }
 
 /// Cancel an in-flight turn when the canonical driver owns a supervised,
@@ -297,62 +401,84 @@ pub fn cancel_turn(params: &Value) -> Result<Value> {
                 })?;
         let disposition = match adapter {
             RuntimeAdapter::Codex => {
-                match licoup_agent_codex::app_server::driver::active_control::interrupt(&session_id) {
-                    licoup_agent_codex::app_server::driver::active_control::ControlDisposition::Accepted => 0,
-                    licoup_agent_codex::app_server::driver::active_control::ControlDisposition::NoActiveTurn => 1,
-                    licoup_agent_codex::app_server::driver::active_control::ControlDisposition::SessionUnavailable => 2,
-                    licoup_agent_codex::app_server::driver::active_control::ControlDisposition::TransportUnavailable => 3,
+                match super::vendor_runtime::codex::active_control::interrupt(&session_id) {
+                    super::vendor_runtime::codex::active_control::ControlDisposition::Accepted => 0,
+                    super::vendor_runtime::codex::active_control::ControlDisposition::NoActiveTurn => 1,
+                    super::vendor_runtime::codex::active_control::ControlDisposition::SessionUnavailable => 2,
+                    super::vendor_runtime::codex::active_control::ControlDisposition::TransportUnavailable => 3,
                 }
             }
-            RuntimeAdapter::ClaudeCode => match licoup_agent_claude_code::driver::cancel(&session_id) {
-                licoup_agent_claude_code::driver::ControlDisposition::Accepted => 0,
-                licoup_agent_claude_code::driver::ControlDisposition::NoActiveTurn => 1,
-                licoup_agent_claude_code::driver::ControlDisposition::SessionUnavailable => 2,
-                licoup_agent_claude_code::driver::ControlDisposition::TransportUnavailable => 3,
-            },
-            RuntimeAdapter::Antigravity => match licoup_agent_antigravity::driver::cancel(&session_id) {
-                licoup_agent_antigravity::driver::ControlDisposition::Accepted => 0,
-                licoup_agent_antigravity::driver::ControlDisposition::NoActiveTurn => 1,
-                licoup_agent_antigravity::driver::ControlDisposition::NotPersisted
-                | licoup_agent_antigravity::driver::ControlDisposition::SessionUnavailable => 2,
-                licoup_agent_antigravity::driver::ControlDisposition::TransportUnavailable => 3,
-            },
-            RuntimeAdapter::Hermes => match licoup_agent_hermes::driver::cancel(&session_id) {
-                super::acp_session_transport::ControlDisposition::Accepted => 0,
-                super::acp_session_transport::ControlDisposition::NoActiveTurn => 1,
-                super::acp_session_transport::ControlDisposition::SessionUnavailable => 2,
-                super::acp_session_transport::ControlDisposition::TransportUnavailable => 3,
-            },
-            RuntimeAdapter::OpenCode => match licoup_agent_opencode::driver::cancel(&session_id) {
-                super::local_service::turn_control::ControlDisposition::Accepted => 0,
-                super::local_service::turn_control::ControlDisposition::NoActiveTurn => 1,
-                super::local_service::turn_control::ControlDisposition::SessionUnavailable => 2,
-                super::local_service::turn_control::ControlDisposition::TransportUnavailable => 3,
-            },
+            RuntimeAdapter::ClaudeCode => {
+                match super::vendor_runtime::claude_code::cancel(&session_id) {
+                    super::vendor_runtime::claude_code::ControlDisposition::Accepted => 0,
+                    super::vendor_runtime::claude_code::ControlDisposition::NoActiveTurn => 1,
+                    super::vendor_runtime::claude_code::ControlDisposition::SessionUnavailable => 2,
+                    super::vendor_runtime::claude_code::ControlDisposition::TransportUnavailable => {
+                        3
+                    }
+                }
+            }
+            RuntimeAdapter::Antigravity => {
+                match super::vendor_runtime::antigravity::cancel(&session_id) {
+                    super::vendor_runtime::antigravity::ControlDisposition::Accepted => 0,
+                    super::vendor_runtime::antigravity::ControlDisposition::NoActiveTurn => 1,
+                    super::vendor_runtime::antigravity::ControlDisposition::NotPersisted
+                    | super::vendor_runtime::antigravity::ControlDisposition::SessionUnavailable => {
+                        2
+                    }
+                    super::vendor_runtime::antigravity::ControlDisposition::TransportUnavailable => {
+                        3
+                    }
+                }
+            }
+            RuntimeAdapter::Hermes => {
+                match super::vendor_runtime::gateways::hermes::cancel(&session_id) {
+                    super::acp_session_transport::ControlDisposition::Accepted => 0,
+                    super::acp_session_transport::ControlDisposition::NoActiveTurn => 1,
+                    super::acp_session_transport::ControlDisposition::SessionUnavailable => 2,
+                    super::acp_session_transport::ControlDisposition::TransportUnavailable => 3,
+                }
+            }
+            RuntimeAdapter::OpenCode => {
+                match super::vendor_runtime::serve_openagent::opencode::cancel(&session_id) {
+                    super::local_service::turn_control::ControlDisposition::Accepted => 0,
+                    super::local_service::turn_control::ControlDisposition::NoActiveTurn => 1,
+                    super::local_service::turn_control::ControlDisposition::SessionUnavailable => 2,
+                    super::local_service::turn_control::ControlDisposition::TransportUnavailable => {
+                        3
+                    }
+                }
+            }
             RuntimeAdapter::KiloCode => match super::kilo_code_host::cancel(&session_id) {
                 super::local_service::turn_control::ControlDisposition::Accepted => 0,
                 super::local_service::turn_control::ControlDisposition::NoActiveTurn => 1,
                 super::local_service::turn_control::ControlDisposition::SessionUnavailable => 2,
                 super::local_service::turn_control::ControlDisposition::TransportUnavailable => 3,
             },
-            RuntimeAdapter::OpenClaw => match licoup_agent_openclaw::driver::cancel(&session_id) {
-                super::acp_driver_runtime::ControlDisposition::Accepted => 0,
-                super::acp_driver_runtime::ControlDisposition::NoActiveTurn => 1,
-                super::acp_driver_runtime::ControlDisposition::SessionUnavailable => 2,
-                super::acp_driver_runtime::ControlDisposition::TransportUnavailable => 3,
-            },
-            RuntimeAdapter::Copilot => match licoup_agent_copilot::driver::cancel(&session_id) {
-                super::acp_driver_runtime::ControlDisposition::Accepted => 0,
-                super::acp_driver_runtime::ControlDisposition::NoActiveTurn => 1,
-                super::acp_driver_runtime::ControlDisposition::SessionUnavailable => 2,
-                super::acp_driver_runtime::ControlDisposition::TransportUnavailable => 3,
-            },
-            RuntimeAdapter::KimiCode => match licoup_agent_kimi::driver::cancel(&session_id) {
-                super::acp_driver_runtime::ControlDisposition::Accepted => 0,
-                super::acp_driver_runtime::ControlDisposition::NoActiveTurn => 1,
-                super::acp_driver_runtime::ControlDisposition::SessionUnavailable => 2,
-                super::acp_driver_runtime::ControlDisposition::TransportUnavailable => 3,
-            },
+            RuntimeAdapter::OpenClaw => {
+                match super::vendor_runtime::gateways::openclaw::cancel(&session_id) {
+                    super::acp_driver_runtime::ControlDisposition::Accepted => 0,
+                    super::acp_driver_runtime::ControlDisposition::NoActiveTurn => 1,
+                    super::acp_driver_runtime::ControlDisposition::SessionUnavailable => 2,
+                    super::acp_driver_runtime::ControlDisposition::TransportUnavailable => 3,
+                }
+            }
+            RuntimeAdapter::Copilot => {
+                match super::vendor_runtime::acp_standard::copilot::cancel(&session_id) {
+                    super::acp_driver_runtime::ControlDisposition::Accepted => 0,
+                    super::acp_driver_runtime::ControlDisposition::NoActiveTurn => 1,
+                    super::acp_driver_runtime::ControlDisposition::SessionUnavailable => 2,
+                    super::acp_driver_runtime::ControlDisposition::TransportUnavailable => 3,
+                }
+            }
+            RuntimeAdapter::KimiCode => {
+                match super::vendor_runtime::acp_standard::kimi_code::cancel(&session_id) {
+                    super::acp_driver_runtime::ControlDisposition::Accepted => 0,
+                    super::acp_driver_runtime::ControlDisposition::NoActiveTurn => 1,
+                    super::acp_driver_runtime::ControlDisposition::SessionUnavailable => 2,
+                    super::acp_driver_runtime::ControlDisposition::TransportUnavailable => 3,
+                }
+            }
             _ => 3,
         };
         let prefix = match adapter {
@@ -477,28 +603,30 @@ pub fn cleanup_conversation(params: &Value) -> Result<Value> {
         .ok_or_else(|| anyhow!("cleanup requires an exact native session identifier"))?;
     let disposition = match adapter {
         RuntimeAdapter::ClaudeCode => {
-            match licoup_agent_claude_code::driver::cleanup_session(&session_id) {
-                licoup_agent_claude_code::driver::ControlDisposition::Accepted => 0,
-                licoup_agent_claude_code::driver::ControlDisposition::SessionUnavailable => 1,
+            match super::vendor_runtime::claude_code::cleanup_session(&session_id) {
+                super::vendor_runtime::claude_code::ControlDisposition::Accepted => 0,
+                super::vendor_runtime::claude_code::ControlDisposition::SessionUnavailable => 1,
                 _ => 2,
             }
         }
         RuntimeAdapter::Antigravity => {
-            match licoup_agent_antigravity::driver::cleanup_session(&session_id) {
-                licoup_agent_antigravity::driver::ControlDisposition::Accepted => 0,
-                licoup_agent_antigravity::driver::ControlDisposition::NotPersisted => 3,
-                licoup_agent_antigravity::driver::ControlDisposition::SessionUnavailable => 1,
+            match super::vendor_runtime::antigravity::cleanup_session(&session_id) {
+                super::vendor_runtime::antigravity::ControlDisposition::Accepted => 0,
+                super::vendor_runtime::antigravity::ControlDisposition::NotPersisted => 3,
+                super::vendor_runtime::antigravity::ControlDisposition::SessionUnavailable => 1,
                 _ => 2,
             }
         }
         RuntimeAdapter::DeepSeekHarness => {
-            match licoup_agent_deepseek::driver::cleanup_session(&session_id) {
-                licoup_agent_deepseek::driver::CleanupDisposition::Accepted => 0,
-                licoup_agent_deepseek::driver::CleanupDisposition::SessionUnavailable => 1,
-                licoup_agent_deepseek::driver::CleanupDisposition::Unavailable => 2,
+            match super::vendor_runtime::deepseek_harness::cleanup_session(&session_id) {
+                super::vendor_runtime::deepseek_harness::CleanupDisposition::Accepted => 0,
+                super::vendor_runtime::deepseek_harness::CleanupDisposition::SessionUnavailable => {
+                    1
+                }
+                super::vendor_runtime::deepseek_harness::CleanupDisposition::Unavailable => 2,
             }
         }
-        _ => match licoup_agent_hermes::driver::cleanup_session(&session_id) {
+        _ => match super::vendor_runtime::gateways::hermes::cleanup_session(&session_id) {
             super::acp_session_transport::ControlDisposition::Accepted => 0,
             super::acp_session_transport::ControlDisposition::SessionUnavailable => 1,
             _ => 2,
@@ -579,7 +707,7 @@ pub fn process_local_history(params: &Value) -> Result<Value> {
         })
         .transpose()?
         .unwrap_or(50);
-    let Some(mut history) = licoup_agent_claude_code::driver::history(&session_id, before, limit)
+    let Some(mut history) = super::vendor_runtime::claude_code::history(&session_id, before, limit)
     else {
         return Ok(json!({
             "ok": false,
@@ -642,15 +770,15 @@ pub fn steer_turn(params: &Value) -> Result<Value> {
         .ok_or_else(|| anyhow!("steer requires non-empty guidance"))?;
     let disposition = match adapter {
         RuntimeAdapter::ClaudeCode => {
-            match licoup_agent_claude_code::driver::steer(&session_id, &text) {
-                licoup_agent_claude_code::driver::ControlDisposition::Accepted => "accepted",
-                licoup_agent_claude_code::driver::ControlDisposition::NoActiveTurn => {
+            match super::vendor_runtime::claude_code::steer(&session_id, &text) {
+                super::vendor_runtime::claude_code::ControlDisposition::Accepted => "accepted",
+                super::vendor_runtime::claude_code::ControlDisposition::NoActiveTurn => {
                     "no_active_turn"
                 }
-                licoup_agent_claude_code::driver::ControlDisposition::SessionUnavailable => {
+                super::vendor_runtime::claude_code::ControlDisposition::SessionUnavailable => {
                     "session_unavailable"
                 }
-                licoup_agent_claude_code::driver::ControlDisposition::TransportUnavailable => {
+                super::vendor_runtime::claude_code::ControlDisposition::TransportUnavailable => {
                     "unavailable"
                 }
             }
@@ -659,26 +787,35 @@ pub fn steer_turn(params: &Value) -> Result<Value> {
             let turn_id = runtime_adapters::text_param_public(params, &["turnId"])
                 .filter(|value| !value.is_empty())
                 .ok_or_else(|| anyhow!("Codex steer requires the active native turn identifier"))?;
-            match licoup_agent_codex::app_server::driver::active_control::steer(&session_id, &turn_id, &text) {
-                licoup_agent_codex::app_server::driver::active_control::ControlDisposition::Accepted => "accepted",
-                licoup_agent_codex::app_server::driver::active_control::ControlDisposition::NoActiveTurn => "no_active_turn",
-                licoup_agent_codex::app_server::driver::active_control::ControlDisposition::SessionUnavailable => {
+            match super::vendor_runtime::codex::active_control::steer(&session_id, &turn_id, &text)
+            {
+                super::vendor_runtime::codex::active_control::ControlDisposition::Accepted => {
+                    "accepted"
+                }
+                super::vendor_runtime::codex::active_control::ControlDisposition::NoActiveTurn => {
+                    "no_active_turn"
+                }
+                super::vendor_runtime::codex::active_control::ControlDisposition::SessionUnavailable => {
                     "session_unavailable"
                 }
-                licoup_agent_codex::app_server::driver::active_control::ControlDisposition::TransportUnavailable => "unavailable",
+                super::vendor_runtime::codex::active_control::ControlDisposition::TransportUnavailable => {
+                    "unavailable"
+                }
             }
         }
         RuntimeAdapter::Pi => {
             let turn_id = runtime_adapters::text_param_public(params, &["turnId"])
                 .filter(|value| !value.is_empty())
                 .ok_or_else(|| anyhow!("Pi steer requires the active native turn identifier"))?;
-            match licoup_agent_pi::driver::steer(&session_id, &turn_id, &text) {
-                licoup_agent_pi::driver::ControlDisposition::Accepted => "accepted",
-                licoup_agent_pi::driver::ControlDisposition::NoActiveTurn => "no_active_turn",
-                licoup_agent_pi::driver::ControlDisposition::SessionUnavailable => {
+            match super::vendor_runtime::pi::steer(&session_id, &turn_id, &text) {
+                super::vendor_runtime::pi::ControlDisposition::Accepted => "accepted",
+                super::vendor_runtime::pi::ControlDisposition::NoActiveTurn => "no_active_turn",
+                super::vendor_runtime::pi::ControlDisposition::SessionUnavailable => {
                     "session_unavailable"
                 }
-                licoup_agent_pi::driver::ControlDisposition::TransportUnavailable => "unavailable",
+                super::vendor_runtime::pi::ControlDisposition::TransportUnavailable => {
+                    "unavailable"
+                }
             }
         }
         _ => "unavailable",
@@ -790,6 +927,12 @@ pub fn dispatch_lane_operation(
 /// Finite deadlines come only from an explicit caller value or a configured
 /// policy entry.
 fn send_and_settle(params: &Value) -> std::result::Result<Value, RuntimeAdapterError> {
+    let is_virtual_agent = extract_va_selector(params).is_some();
+    let depleted_windows = if is_virtual_agent {
+        sync_virtual_agent_balance_windows()
+    } else {
+        Vec::new()
+    };
     let resolved_timeout = crate::domain::dispatch_timeout_policy::resolve_dispatch_timeout(params)
         .map_err(|_| RuntimeAdapterError::InvalidRuntimeSetting { field: "timeoutMs" })?;
     let explicit_deadline = resolved_timeout > 0;
@@ -824,6 +967,28 @@ fn send_and_settle(params: &Value) -> std::result::Result<Value, RuntimeAdapterE
             emit_user_message_projection(params, &arbiter, session_id, turn_id);
             projected_deltas.extend(deltas);
             project_settlement(&mut response, outcome, &arbiter, &projected_deltas);
+            if is_virtual_agent {
+                if !depleted_windows.is_empty()
+                    && let Some(obj) = response.as_object_mut()
+                {
+                    obj.insert(
+                        "quotaFailover".to_owned(),
+                        json!({
+                            "signal": "balance_window_depleted",
+                            "depletedWindows": depleted_windows,
+                        }),
+                    );
+                }
+            } else if let Ok(requested_agent) = agent_id_param(params)
+                && let Some(win) =
+                    crate::domain::provider_quota::depleted_window_for_agent(&requested_agent)
+                && let Some(obj) = response.as_object_mut()
+            {
+                // Mode 1 (Interactive 1:1 chat & user-explicit model selection):
+                // surface `balance_window_depleted` transparently without ever
+                // swapping or mutating the user's chosen model/agent.
+                obj.insert("quotaObservation".to_owned(), win.transparent_notice_json());
+            }
             Ok(response)
         }
         Err(error) => {

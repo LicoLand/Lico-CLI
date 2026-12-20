@@ -1,4 +1,6 @@
-use super::binaries::find_target_binary_with_source;
+use super::binaries::{
+    find_target_binary_with_source, find_target_sources, probe_manual_source_version,
+};
 use super::catalog::{
     TargetCandidate, TargetDef, adapter_capabilities_for, candidate_runtime_is_available,
 };
@@ -84,15 +86,66 @@ fn scan_target_with_manual_projection(
             }
         });
     let manual_binary = manual.and_then(|item| item.binary_path.clone());
-    let located_binary = manual_binary.map(|path| (path, "manual")).or_else(|| {
-        if isolate_automatic_sources {
-            None
-        } else {
-            find_target_binary_with_source(def, params)
-        }
-    });
+    let located_binary = manual_binary
+        .clone()
+        .map(|path| (path, "manual"))
+        .or_else(|| {
+            if isolate_automatic_sources {
+                None
+            } else {
+                find_target_binary_with_source(def, params)
+            }
+        });
     let binary_path = located_binary.as_ref().map(|(path, _)| path.clone());
     let binary_source = located_binary.as_ref().map(|(_, source)| *source);
+    // Declared runtime install sources, priority first. The user's manual
+    // path leads as its own source so an explicit override never shadows
+    // the automatic installs the same Agent also offers; versions are
+    // probed only on the full projection (read-only passes execute
+    // nothing).
+    let mut available_sources = find_target_sources(
+        def,
+        projection == TargetScanProjection::Full && !isolate_automatic_sources,
+    );
+    if let Some(manual_path) = &manual_binary {
+        let version = (projection == TargetScanProjection::Full)
+            .then(|| probe_manual_source_version(Path::new(manual_path)))
+            .flatten();
+        available_sources.insert(
+            0,
+            super::catalog::RuntimeSourceEntry {
+                source_id: "manual".to_string(),
+                kind: "cli".to_string(),
+                label: "Manual".to_string(),
+                version,
+                executable: Some(display_path(manual_path.clone())),
+            },
+        );
+    }
+    // The model catalog is keyed by the selected source: an explicit
+    // `modelCatalogSourceId` resolves that channel's executable, anything
+    // else keeps the default (highest-priority healthy) runtime.
+    let catalog_executable = param_string(params, "modelCatalogSourceId")
+        .and_then(|source_id| {
+            available_sources
+                .iter()
+                .find(|source| source.source_id == source_id)
+                .and_then(|source| source.executable.clone())
+        })
+        .map(PathBuf::from)
+        .or_else(|| binary_path.clone());
+    // For agents with declared channels the default runtime IS the top
+    // healthy source: the legacy finder's PATH hit (a standalone shim the
+    // declared channels also carry) never outranks the declared priority.
+    let binary_path = if available_sources.is_empty() {
+        binary_path
+    } else {
+        available_sources
+            .iter()
+            .find_map(|source| source.executable.clone())
+            .map(PathBuf::from)
+            .or(binary_path)
+    };
     let detection_path = (!isolate_automatic_sources)
         .then(|| default_detection_path_with_params(def.id, params))
         .flatten();
@@ -210,11 +263,11 @@ fn scan_target_with_manual_projection(
     let model_catalog = if projection == TargetScanProjection::ReadOnly {
         None
     } else if detected || manual_entry {
-        let catalog_params = model_catalog_params(def.id, binary_path.as_deref(), params);
+        let catalog_params = model_catalog_params(def.id, catalog_executable.as_deref(), params);
         Some(model_catalog_for_target(
             port,
             def.id,
-            config_path.as_deref(),
+            model_config_path(def.id, config_path.as_deref()),
             &catalog_params,
         ))
     } else {
@@ -263,6 +316,7 @@ fn scan_target_with_manual_projection(
             .to_string(),
         ),
         model_catalog,
+        available_sources,
     })
 }
 
@@ -410,12 +464,15 @@ fn project_virtual_machine_target(
             "unavailable",
             "virtual-machine-runtime-deferred",
         )),
+        available_sources: Vec::new(),
     }
 }
 
 /// Reuse the executable already bound for this candidate so selected-agent
 /// model lookup does not depend on a second PATH search. This is required for
-/// package-bundled CLIs such as Kilo Code's extension binary.
+/// package-bundled CLIs such as Kilo Code's extension binary. A scan that
+/// names a `modelCatalogSourceId` overrides instead: the caller asked for
+/// that source's catalog, so its executable replaces any stale parameter.
 pub(super) fn model_catalog_params(
     target: &str,
     binary_path: Option<&Path>,
@@ -429,16 +486,129 @@ pub(super) fn model_catalog_params(
         "antigravity" => "antigravityCliPath",
         "claude-code" => "claudeCliPath",
         "codex" => "codexCliPath",
+        "devin" => "devinCliPath",
         "deepseek-harness" => "deepseekHarnessCliPath",
+        "factory" => "factoryCliPath",
         "kilo-code" => "kiloCliPath",
         "opencode" => "opencodeCliPath",
         "pi" => "piCliPath",
         _ => return next,
     };
+    let override_existing =
+        param_string(params, "modelCatalogSourceId").is_some_and(|source| !source.is_empty());
     if let Some(object) = next.as_object_mut() {
-        object
-            .entry(parameter)
-            .or_insert_with(|| json!(display_path(binary_path.to_path_buf())));
+        if override_existing {
+            object.insert(
+                parameter.to_string(),
+                json!(display_path(binary_path.to_path_buf())),
+            );
+        } else {
+            object
+                .entry(parameter.to_string())
+                .or_insert_with(|| json!(display_path(binary_path.to_path_buf())));
+        }
     }
     next
+}
+
+// A credential file is presence evidence only, never model-catalog input.
+pub(super) fn model_config_path<'a>(target: &str, path: Option<&'a Path>) -> Option<&'a Path> {
+    path.filter(|path| {
+        target != "devin" || path.file_name().is_some_and(|file| file == "config.json")
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::catalog::RuntimeSourceEntry;
+    use super::super::catalog::adapter_capabilities_for;
+    use super::*;
+
+    #[test]
+    fn a_selected_source_overrides_a_stale_catalog_executable() {
+        let params = json!({
+            "factoryCliPath": "/stale/Factory.app/Contents/Resources/bin/droid",
+            "modelCatalogSourceId": "cli"
+        });
+        let next = model_catalog_params(
+            "factory",
+            Some(Path::new("/Users/u/.local/bin/droid")),
+            &params,
+        );
+        assert_eq!(
+            next["factoryCliPath"],
+            json!(display_path(PathBuf::from("/Users/u/.local/bin/droid")))
+        );
+    }
+
+    #[test]
+    fn without_a_selected_source_the_bound_executable_never_overrides_params() {
+        let params = json!({
+            "factoryCliPath": "/explicit/from/caller/droid"
+        });
+        let next = model_catalog_params(
+            "factory",
+            Some(Path::new("/Users/u/.local/bin/droid")),
+            &params,
+        );
+        assert_eq!(next["factoryCliPath"], json!("/explicit/from/caller/droid"));
+    }
+
+    #[test]
+    fn sources_project_onto_the_candidate_in_declared_priority_order() {
+        let manifest: TargetCandidate = TargetCandidate {
+            id: None,
+            target: "factory".to_string(),
+            label: "Factory".to_string(),
+            kind: "cli".to_string(),
+            status: "detected".to_string(),
+            configured: true,
+            confidence: 0.72,
+            detail: String::new(),
+            config_path: None,
+            binary_path: Some("/Applications/Factory.app/Contents/Resources/bin/droid".to_string()),
+            history_roots: Vec::new(),
+            location: "local".to_string(),
+            runtime_connection: None,
+            manual: false,
+            adapter_status: "implemented".to_string(),
+            adapter_capabilities: adapter_capabilities_for(
+                &crate::port::fixtures::packaged(),
+                "factory",
+            ),
+            supported_actions: Vec::new(),
+            scan_source: Some("application-store".to_string()),
+            model_catalog: None,
+            available_sources: vec![
+                RuntimeSourceEntry {
+                    source_id: "desktop-app".to_string(),
+                    kind: "desktop-app".to_string(),
+                    label: "Desktop App".to_string(),
+                    version: Some("1.36.1".to_string()),
+                    executable: Some(
+                        "/Applications/Factory.app/Contents/Resources/bin/droid".to_string(),
+                    ),
+                },
+                RuntimeSourceEntry {
+                    source_id: "cli".to_string(),
+                    kind: "cli".to_string(),
+                    label: "Droid CLI".to_string(),
+                    version: Some("1.37.0".to_string()),
+                    executable: Some("/Users/u/.local/bin/droid".to_string()),
+                },
+            ],
+        };
+        let serialized = serde_json::to_value(&manifest).unwrap();
+        let sources = serialized["availableSources"].as_array().unwrap();
+        assert_eq!(sources.len(), 2);
+        assert_eq!(sources[0]["sourceId"], json!("desktop-app"));
+        assert_eq!(sources[0]["label"], json!("Desktop App"));
+        assert_eq!(sources[0]["version"], json!("1.36.1"));
+        assert_eq!(sources[1]["sourceId"], json!("cli"));
+        // The default executable stays the top-priority source's path.
+        assert_eq!(
+            serialized["binaryPath"],
+            json!("/Applications/Factory.app/Contents/Resources/bin/droid")
+        );
+    }
 }

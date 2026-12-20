@@ -67,6 +67,7 @@ fn session_bound_delegate_accepts_agent_and_prompt() {
         conversation_id: Some(conversation.id.clone()),
         membership_id: Some(by_provider["codex"].clone()),
         parent_dispatch_id: None,
+        prism_run_lineage: None,
         authenticated: true,
     };
     let receipt = invoke(
@@ -233,6 +234,7 @@ fn test_atomic_admission_binds_member_profile_and_cwd_together() {
         conversation_id: Some(conversation.id.clone()),
         membership_id: Some(caller_member_id),
         parent_dispatch_id: None,
+        prism_run_lineage: None,
         authenticated: true,
     };
 
@@ -307,6 +309,7 @@ fn test_atomic_admission_failure_rolls_back_and_leaves_no_half_member() {
         conversation_id: Some(conversation.id.clone()),
         membership_id: Some(caller_member_id),
         parent_dispatch_id: None,
+        prism_run_lineage: None,
         authenticated: true,
     };
 
@@ -416,6 +419,7 @@ fn test_resume_rejects_conflicting_working_directory_end_to_end() {
         conversation_id: Some(conversation.id.clone()),
         membership_id: Some(caller_member_id),
         parent_dispatch_id: None,
+        prism_run_lineage: None,
         authenticated: true,
     };
 
@@ -481,6 +485,7 @@ fn test_resume_inherits_recorded_working_directory_end_to_end() {
         conversation_id: Some(conversation.id.clone()),
         membership_id: Some(caller_member_id),
         parent_dispatch_id: None,
+        prism_run_lineage: None,
         authenticated: true,
     };
 
@@ -528,6 +533,7 @@ fn test_relative_working_directory_rejected() {
         conversation_id: Some(conversation.id.clone()),
         membership_id: Some(caller_member_id),
         parent_dispatch_id: None,
+        prism_run_lineage: None,
         authenticated: true,
     };
 
@@ -579,6 +585,7 @@ fn test_continue_to_unseated_agent_does_not_auto_admit() {
         conversation_id: Some(conversation.id.clone()),
         membership_id: Some(caller_member_id),
         parent_dispatch_id: None,
+        prism_run_lineage: None,
         authenticated: true,
     };
 

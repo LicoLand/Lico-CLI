@@ -23,7 +23,47 @@ impl PersistentConversationRuntime {
         self.resolve_dispatch_params(&resolved)
     }
 
+    fn member_admission(&self, member: &str) -> Arc<Mutex<()>> {
+        let mut locks = self
+            .inner
+            .member_admissions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(lock) = locks.get(member).and_then(Weak::upgrade) {
+            return lock;
+        }
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        let lock = Arc::new(Mutex::new(()));
+        locks.insert(member.to_owned(), Arc::downgrade(&lock));
+        lock
+    }
+
     pub(super) fn begin_with(
+        &self,
+        params: &Value,
+        admission: PersistentTurnAdmission,
+    ) -> std::result::Result<Arc<PersistentTurn>, ClientError> {
+        let (Some(room), Some(member)) = (
+            params["conversationId"].as_str(),
+            params["membershipId"].as_str(),
+        ) else {
+            return self.register_turn(params, admission);
+        };
+        let lock = self.member_admission(member);
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if self.live_turn_for_membership(member)
+            || !self
+                .inner
+                .store
+                .runtime_member_idle(room, member, params["dispatchId"].as_str())
+                .map_err(|_| stdio_rpc_client_error("conversation_persistence_failed"))?
+        {
+            return Err(stdio_rpc_client_error("conversation_membership_busy"));
+        }
+        self.register_turn(params, admission)
+    }
+
+    fn register_turn(
         &self,
         params: &Value,
         admission: PersistentTurnAdmission,
@@ -77,16 +117,23 @@ impl PersistentConversationRuntime {
             )
             .map_err(|_| stdio_rpc_client_error("conversation_persistence_failed"))?;
         let continuity_kind = admission.continuity_kind(&params);
-        self.inner
-            .store
-            .record_runtime_request(&scope, &params)
-            .map_err(|_| stdio_rpc_client_error("conversation_persistence_failed"))?;
         let admitted_assistant_turn = admission.admits_assistant_turn(&params);
-        if admitted_assistant_turn {
-            self.inner
-                .store
-                .admit_runtime_response_mode(&scope, TRUSTED_RESPONSE_MODE_ASSISTANT_TURN)
-                .map_err(|_| stdio_rpc_client_error("conversation_persistence_failed"))?;
+        let store = &self.inner.store;
+        if store.record_runtime_request(&scope, &params).is_err()
+            || (admitted_assistant_turn
+                && store
+                    .admit_runtime_response_mode(&scope, TRUSTED_RESPONSE_MODE_ASSISTANT_TURN)
+                    .is_err())
+        {
+            // The dispatch already exists, but there is no registered turn
+            // whose eventual settlement could release this membership.
+            let _ = store.finish_runtime_dispatch(
+                &scope,
+                &json!({"ok": false, "code": "conversation_persistence_failed"}),
+                DispatchState::Failed,
+                Some("conversation_persistence_failed"),
+            );
+            return Err(stdio_rpc_client_error("conversation_persistence_failed"));
         }
         let turn = Arc::new(PersistentTurn {
             scope: scope.clone(),
@@ -433,6 +480,17 @@ impl PersistentConversationRuntime {
             self.abandon_turn(&handle);
             return Err(RuntimeAdapterError::ConversationDispatchFailed);
         };
+        self.spawn_registered(turn, params, portable_data_dir)
+    }
+
+    fn spawn_registered(
+        &self,
+        turn: Arc<PersistentTurn>,
+        params: &Value,
+        portable_data_dir: Option<PathBuf>,
+    ) -> std::result::Result<Value, RuntimeAdapterError> {
+        let handle = turn.scope.dispatch_id.clone();
+        turn.state.lock().expect("turn state lock").continuation_dir = portable_data_dir.clone();
         let receipt = json!({
             "ok": true,
             "accepted": true,
@@ -473,8 +531,15 @@ impl PersistentConversationRuntime {
         let turn = self
             .begin_with(params, admission)
             .map_err(|_| RuntimeAdapterError::ConversationDispatchFailed)?;
+        Self::record_acceptance(&turn)?;
+        Ok(turn)
+    }
+
+    fn record_acceptance(
+        turn: &Arc<PersistentTurn>,
+    ) -> std::result::Result<(), RuntimeAdapterError> {
         if Self::record_event(
-            &turn,
+            turn,
             json!({
                 "event": "agent.turn.accepted",
                 "sessionId": "",
@@ -488,12 +553,12 @@ impl PersistentConversationRuntime {
         .is_err()
         {
             persist_runtime_failure(
-                &turn,
+                turn,
                 &stdio_rpc_client_error("conversation_persistence_failed"),
             );
             return Err(RuntimeAdapterError::ConversationDispatchFailed);
         }
-        Ok(turn)
+        Ok(())
     }
 
     pub(super) fn run_started_turn(
@@ -503,7 +568,7 @@ impl PersistentConversationRuntime {
         portable_data_dir: Option<PathBuf>,
     ) -> std::result::Result<Value, RuntimeAdapterError> {
         let params = self.params_for_turn(&turn, params);
-        let continuation_dir = portable_data_dir.clone();
+        turn.state.lock().expect("turn state lock").continuation_dir = portable_data_dir.clone();
         let persistence_failed = Arc::new(AtomicBool::new(false));
         let sink_failed = Arc::clone(&persistence_failed);
         let sink_turn = Arc::clone(&turn);
@@ -522,7 +587,7 @@ impl PersistentConversationRuntime {
         drop(raw_scope);
         Self::close_raw_execution_observer(&turn, &raw_observer);
 
-        let result = match execution {
+        match execution {
             Ok(Ok(value)) => {
                 if Self::finish(
                     &turn,
@@ -559,13 +624,29 @@ impl PersistentConversationRuntime {
                 );
                 Err(RuntimeAdapterError::ConversationDispatchFailed)
             }
-        };
-        self.start_next_boundary_turn(
-            &turn.scope.conversation_id,
-            &turn.scope.membership_id,
-            continuation_dir,
-        );
-        result
+        }
+    }
+
+    pub(crate) fn kick_prism_wakes(
+        &self,
+        conversation_id: &str,
+        assistant_id: &str,
+        portable_data_dir: Option<PathBuf>,
+    ) {
+        if let Some(root) = &portable_data_dir {
+            self.inner.prism_root.get_or_init(|| root.clone());
+        }
+        self.start_next_boundary_turn(conversation_id, assistant_id, portable_data_dir);
+    }
+
+    pub(crate) fn recover_prism_wakes(&self, portable_data_dir: Option<PathBuf>) -> Result<()> {
+        if let Some(root) = &portable_data_dir {
+            self.inner.prism_root.get_or_init(|| root.clone());
+        }
+        for (room, assistant) in self.inner.store.reconcile_prism_wakes()? {
+            self.kick_prism_wakes(&room, &assistant, portable_data_dir.clone());
+        }
+        Ok(())
     }
 
     pub(super) fn start_next_boundary_turn(
@@ -574,31 +655,67 @@ impl PersistentConversationRuntime {
         membership_id: &str,
         portable_data_dir: Option<PathBuf>,
     ) {
-        let Ok(Some(context)) = self
-            .inner
-            .store
-            .claim_next_pending_direct_turn(conversation_id, membership_id)
-        else {
+        let lock = self.member_admission(membership_id);
+        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let store = &self.inner.store;
+        while !self.is_host_stop_requested() && !self.live_turn_for_membership(membership_id) {
+            let Ok(Some(context)) =
+                store.claim_next_pending_direct_turn(conversation_id, membership_id)
+            else {
+                return;
+            };
+            let id = &context.turn.id;
+            let Ok(wake) = store.prism_wake_notice(id) else {
+                let _ = store.release_unopened_boundary_turn(id);
+                return;
+            };
+            let Ok(params) = direct_turn_params(&context, wake.as_ref()) else {
+                let diagnostic = r#"{"code":"runtime_instruction_policy_unavailable","stage":"conversation/dispatch"}"#;
+                if store
+                    .fail_direct_turn_unless_dispatched(id, diagnostic)
+                    .is_err()
+                {
+                    return;
+                }
+                continue;
+            };
+            let registered = self.register_turn(&params, PersistentTurnAdmission::Host);
+            let Ok(turn) = registered else {
+                if wake.is_some() || self.is_host_stop_requested() {
+                    let _ = store.release_unopened_boundary_turn(id);
+                    return;
+                }
+                let diagnostic =
+                    r#"{"code":"conversation_dispatch_failed","stage":"conversation/dispatch"}"#;
+                if store
+                    .fail_direct_turn_unless_dispatched(id, diagnostic)
+                    .is_err()
+                {
+                    return;
+                }
+                continue;
+            };
+            let portable_data_dir = if wake.is_some() {
+                self.inner.prism_root.get().cloned().or(portable_data_dir)
+            } else {
+                portable_data_dir
+            };
+            {
+                let mut state = turn.state.lock().expect("turn state lock");
+                state.continuation_dir = portable_data_dir.clone();
+                state.prism_wake = wake.is_some();
+            }
+            // Acceptance failures can settle synchronously and re-enter this
+            // queue. The registered live turn now owns the reservation.
+            drop(guard);
+            if wake.is_some() && !matches!(store.accept_prism_wake(id), Ok(true)) {
+                self.abandon_turn(id);
+                return;
+            }
+            if Self::record_acceptance(&turn).is_ok() {
+                let _ = self.spawn_registered(turn, &params, portable_data_dir);
+            }
             return;
-        };
-        let Ok(params) = direct_turn_params(&context) else {
-            let diagnostic = r#"{"code":"runtime_instruction_policy_unavailable","stage":"conversation/dispatch"}"#;
-            let _ = self
-                .inner
-                .store
-                .fail_direct_turn_unless_dispatched(&context.turn.id, diagnostic);
-            return;
-        };
-        if self
-            .start_admitted_background(&params, portable_data_dir)
-            .is_err()
-        {
-            let diagnostic =
-                r#"{"code":"conversation_dispatch_failed","stage":"conversation/dispatch"}"#;
-            let _ = self
-                .inner
-                .store
-                .fail_direct_turn_unless_dispatched(&context.turn.id, diagnostic);
         }
     }
 

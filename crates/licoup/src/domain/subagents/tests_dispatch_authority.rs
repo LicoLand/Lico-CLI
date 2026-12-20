@@ -78,6 +78,7 @@ fn impossible_runtime_admission_stops_before_target_effect() {
         conversation_id: Some(target.conversation_id.clone()),
         membership_id: Some("membership:caller".into()),
         parent_dispatch_id: None,
+        prism_run_lineage: None,
         authenticated: false,
     };
     assert_eq!(
@@ -94,6 +95,22 @@ fn impossible_runtime_admission_stops_before_target_effect() {
         .unwrap_err()
         .code,
         "caller_authentication_required"
+    );
+    let delegated = CallerContext {
+        authenticated: true,
+        prism_run_lineage: Some("opaque:1".into()),
+        ..unauthenticated
+    };
+    assert_eq!(
+        invoke(
+            &admitted,
+            &delegated,
+            "lico_subagent_delegate",
+            json!({"prompt":"work"})
+        )
+        .unwrap_err()
+        .code,
+        "prism_scope_denied"
     );
     assert!(calls.lock().unwrap().is_empty());
 }
@@ -182,6 +199,7 @@ fn unverified_direct_dispatch_records_inbound_claim_and_preserves_native_failure
         conversation_id: Some(conversation.id.clone()),
         membership_id: Some(by_provider["codex"].clone()),
         parent_dispatch_id: None,
+        prism_run_lineage: None,
         authenticated: true,
     };
     let receipt = invoke(
@@ -388,6 +406,7 @@ fn assistant_execute_replays_settle_a_callback_wait_with_the_master_decision() {
         conversation_id: Some(conversation.id.clone()),
         membership_id: Some(membership.id.clone()),
         parent_dispatch_id: None,
+        prism_run_lineage: None,
         authenticated: true,
     };
 
@@ -620,6 +639,7 @@ fn self_call_records_rejected_inbound_without_a_claim() {
         conversation_id: Some(conversation.id.clone()),
         membership_id: Some(membership.clone()),
         parent_dispatch_id: None,
+        prism_run_lineage: None,
         authenticated: true,
     };
     assert_eq!(

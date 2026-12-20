@@ -2,12 +2,13 @@ use super::super::drivers::codex_driven;
 use super::super::model::{NormalizedEffectiveSettings, NormalizedExecution};
 use super::super::normalization::{execution_response, normalize_codex};
 use super::super::{RUNTIME_SCHEMA_VERSION, RuntimeAdapter};
-use licoup_agent_codex::app_server::contract::RUNTIME_PROTOCOL as CODEX_RUNTIME_PROTOCOL;
-use licoup_agent_codex::app_server::model::{
-    EffectiveSettings as CodexEffectiveSettings, ProtocolFailure as CodexProtocolFailure,
-    RunResult as CodexRunResult,
+use crate::platform::vendor_runtime::codex::{
+    RUNTIME_PROTOCOL as CODEX_RUNTIME_PROTOCOL, RunResult as CodexRunResult,
 };
-use licoup_agent_opencode::driver as opencode_driver;
+use crate::platform::vendor_runtime::serve_openagent::opencode as opencode_driver;
+use a4aa_codex::app_server::{
+    EffectiveSettings as CodexEffectiveSettings, ProtocolFailure as CodexProtocolFailure,
+};
 use serde_json::json;
 
 /// The transitions one composed Agent's parser reports for one outcome, read
@@ -232,7 +233,7 @@ fn failed_outcome_does_not_echo_requested_identity_or_unverified_settings() {
             stdout_truncated: false,
             stderr_truncated: false,
             started_at: "1".to_string(),
-            runtime_protocol: licoup_agent_pi::driver::RUNTIME_PROTOCOL,
+            runtime_protocol: crate::platform::vendor_runtime::pi::RUNTIME_PROTOCOL,
             driver_id: "pi-rpc",
         },
     );

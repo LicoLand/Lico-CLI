@@ -64,7 +64,9 @@ pub fn serve_inventory_control(socket_path: PathBuf, stop: Arc<AtomicBool>) -> R
             Ok((mut stream, _)) => {
                 // Accepted peers inherit the listener's nonblocking flag on some
                 // platforms; force blocking so framed readiness payloads can complete.
-                let _ = stream.set_nonblocking(false);
+                if stream.set_nonblocking(false).is_err() {
+                    continue;
+                }
                 if !peer_uid_allowed(&stream) {
                     let _ = write_framed(
                         &mut stream,

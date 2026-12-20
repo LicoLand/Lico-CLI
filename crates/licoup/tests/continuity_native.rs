@@ -671,8 +671,8 @@ fn transient_transport_failure_is_not_binding_loss() {
 
 #[test]
 fn pi_resume_resolves_only_a_unique_session_in_the_declared_roots() {
+    use a4aa_pi::rpc_protocol::resolve_session_path_in_roots;
     use licoup::platform::work_context_ports::pi_session_id_missing;
-    use licoup_agent_pi::driver::sessions::resolve_session_path_in_roots;
 
     let root = tempfile::tempdir().unwrap();
     let roots = [root.path().to_owned()];
@@ -699,8 +699,7 @@ fn pi_resume_resolves_only_a_unique_session_in_the_declared_roots() {
 
 #[test]
 fn codex_thread_instructions_and_turn_text_stay_separate() {
-    use licoup_agent_codex::app_server::{config::ProtocolConfig, model::ProtocolEffect};
-    use licoup_agent_codex::parser::CodexParser;
+    use a4aa_codex::app_server::{CodexParser, ProtocolConfig, ProtocolEffect};
     use serde_json::json;
 
     let prompt = "prepare notes now";

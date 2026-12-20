@@ -74,6 +74,27 @@ pub struct TargetCandidate {
     pub scan_source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_catalog: Option<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub available_sources: Vec<RuntimeSourceEntry>,
+}
+
+/// One runtime install source of a target, in declared priority order —
+/// the declarative surface a client's per-binding source selection reads.
+/// `binary_path` stays the first (highest-priority healthy) source's
+/// executable for callers written before this field existed.
+#[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeSourceEntry {
+    pub source_id: String,
+    /// The channel category as declared (`desktop-app`, `cli`, `extension`,
+    /// `web`).
+    pub kind: String,
+    /// The channel's display suffix (`Desktop App`, `Droid CLI`, …).
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub executable: Option<String>,
 }
 
 fn local_location() -> String {
@@ -306,9 +327,9 @@ pub fn target_defs() -> Vec<TargetDef> {
         },
         TargetDef {
             id: "devin",
-            label: "Devin Desktop",
+            label: "Devin",
             kind: "desktop-agent",
-            config_hint: "Devin desktop application data and CLI sessions",
+            config_hint: "Devin CLI configuration and desktop application data",
             binary_names: &["devin"],
             process_names: &["devin", "Devin"],
         },

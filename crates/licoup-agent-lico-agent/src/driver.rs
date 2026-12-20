@@ -14,8 +14,8 @@
 //!
 //! What the client owns is reached through the crates that own it rather than
 //! reimplemented here: the process supervision, the workspace bound and the raw
-//! byte record from `licoup-foundation`, the login-shell environment and the
-//! Agent core's profile and transcript vocabulary from `licoup-agent-targets`,
+//! byte record from `licoup-foundation`, login-shell environment from
+//! `licoup-agent-targets`, profile and transcript vocabulary from `licoup-agent-lico-core`,
 //! and the platform sandbox primitive through [`crate::port::sandbox`].
 
 mod errors;

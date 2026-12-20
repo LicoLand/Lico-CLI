@@ -1,0 +1,15 @@
+[package]
+name = "licoup-agent-lico-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Lico Agent core: deterministic turn loop, events, profiles, workspace tools and loopback Gateway transport."
+
+[dependencies]
+licoup-foundation.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+uuid.workspace = true

@@ -2425,7 +2425,7 @@ fn register_workset_run(
         )
         .unwrap();
     store
-        .update_binding(&revision, "worker", "agent:test", "", "", None)
+        .update_binding(&revision, "worker", "agent:test", "", "", "", None)
         .unwrap();
     let preview = store.authorization_preview(&revision).unwrap();
     store

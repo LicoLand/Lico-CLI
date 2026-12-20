@@ -868,6 +868,7 @@ fn a_caller_scope_that_names_no_conversation_is_not_bound_to_one() {
         conversation_id: None,
         membership_id: None,
         parent_dispatch_id: None,
+        prism_run_lineage: None,
     };
     assert_eq!(claim.conversation_id(), None);
     assert_eq!(claim.membership_id(), None);
@@ -892,6 +893,7 @@ fn a_caller_scope_bound_elsewhere_still_binds_before_verification() {
         conversation_id: Some("conversation:one".into()),
         membership_id: Some("membership:codex".into()),
         parent_dispatch_id: None,
+        prism_run_lineage: None,
     };
     let command = ApplicationCommand::Conversation(ConversationCommand::Get {
         conversation_id: "conversation:two".into(),

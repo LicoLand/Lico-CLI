@@ -25,17 +25,10 @@ use licoup_public_gateway::{
 use serde_json::{Map, Value, json};
 use std::io::{self, BufRead, Write};
 
-const REMOTE_TOOL_NAMES: &[&str] = &[
-    "lico_subagents_list",
-    "lico_subagent_probe",
-    "lico_subagent_delegate",
-    "lico_subagent_continue",
-    "lico_subagent_cancel",
-];
+use licoup_public_gateway::tool_catalog;
 
 const MCP_PROTOCOL_REVISION: &str = "2025-06-18";
 const MCP_SERVER_NAME: &str = "lico-up-subagents";
-const MCP_MAX_FRAME_BYTES: usize = 64 * 1024;
 
 /// Stable identifier of the error envelope this surface publishes.
 const SUBAGENT_ERROR_SCHEMA: &str = "licoup.subagent.error.v1";
@@ -78,6 +71,14 @@ pub(super) fn handle_mcp_stdio(command: AdmittedCommand) -> Result<CliExecution>
         conversation_id: read_nonempty_env("LICOUP_MCP_CONVERSATION_ID"),
         membership_id: read_nonempty_env("LICOUP_MCP_MEMBERSHIP_ID"),
         parent_dispatch_id: read_nonempty_env("LICOUP_MCP_PARENT_DISPATCH_ID"),
+        prism_run_lineage: std::env::var_os("PRISM_RUN_LINEAGE")
+            .map(|value| {
+                value
+                    .into_string()
+                    .map_err(|_| anyhow!("prism_scope_denied"))
+            })
+            .transpose()?
+            .filter(|value| !value.is_empty()),
     };
     let _ = serve_mcp_stdio(
         caller_arg,
@@ -94,6 +95,7 @@ struct CallerScopeEnv {
     conversation_id: Option<String>,
     membership_id: Option<String>,
     parent_dispatch_id: Option<String>,
+    prism_run_lineage: Option<String>,
 }
 
 fn read_nonempty_env(name: &str) -> Option<String> {
@@ -122,25 +124,9 @@ struct LocalMcpApplication {
 
 impl LocalMcpApplication {
     fn from_catalog_value(catalog: &Value) -> Result<Self> {
-        let tools = catalog
-            .get("tools")
-            .and_then(Value::as_array)
-            .ok_or_else(|| anyhow!("mcp_cli_catalog_invalid"))?;
-        let filtered = REMOTE_TOOL_NAMES
-            .iter()
-            .map(|name| {
-                let mut matches = tools.iter().filter(|tool| tool["name"] == *name);
-                let tool = matches
-                    .next()
-                    .filter(|tool| tool["inputSchema"].is_object())
-                    .ok_or_else(|| anyhow!("mcp_cli_catalog_invalid"))?;
-                if matches.next().is_some() {
-                    return Err(anyhow!("mcp_cli_catalog_invalid"));
-                }
-                Ok(tool.clone())
-            })
-            .collect::<Result<Vec<_>>>()?;
-        Ok(Self { catalog: filtered })
+        Ok(Self {
+            catalog: tool_catalog::admitted_catalog(catalog)?,
+        })
     }
 }
 
@@ -152,7 +138,8 @@ impl McpApplication for LocalMcpApplication {
     }
 
     fn validate_tool_arguments(&self, name: &str, arguments: &Map<String, Value>) -> bool {
-        REMOTE_TOOL_NAMES.contains(&name) && validate_tool_arguments(name, arguments)
+        self.catalog.iter().any(|tool| tool["name"] == name)
+            && validate_tool_arguments(name, arguments)
     }
 
     fn call_tool(
@@ -161,7 +148,7 @@ impl McpApplication for LocalMcpApplication {
         name: &str,
         arguments: &Map<String, Value>,
     ) -> std::result::Result<Value, McpApplicationError> {
-        if !REMOTE_TOOL_NAMES.contains(&name) {
+        if !self.catalog.iter().any(|tool| tool["name"] == name) {
             return Err(McpApplicationError::permanent(
                 "remote_operation_not_allowed",
                 "admission",
@@ -211,7 +198,7 @@ fn serve_mcp_stdio<R: BufRead, W: Write>(
         compatible_protocol_revisions: &["2025-11-25"],
         server_name: MCP_SERVER_NAME,
         server_version: env!("CARGO_PKG_VERSION"),
-        max_message_bytes: MCP_MAX_FRAME_BYTES,
+        max_message_bytes: licoup_public_gateway::MAX_MCP_FRAME_BYTES,
     };
     let engine = McpServerEngine::new(definition, application)?;
     let caller = CallerScope {
@@ -219,6 +206,7 @@ fn serve_mcp_stdio<R: BufRead, W: Write>(
         conversation_id: scope.conversation_id,
         membership_id: scope.membership_id,
         parent_dispatch_id: scope.parent_dispatch_id,
+        prism_run_lineage: scope.prism_run_lineage,
     };
     serve_stdio(&engine, &caller, reader, writer)
 }
@@ -245,6 +233,7 @@ struct CallerScope {
     conversation_id: Option<String>,
     membership_id: Option<String>,
     parent_dispatch_id: Option<String>,
+    prism_run_lineage: Option<String>,
 }
 
 fn optional_text(object: &Map<String, Value>, name: &str) -> Option<Option<String>> {
@@ -278,7 +267,11 @@ impl CallerScope {
         if object.keys().any(|key| {
             !matches!(
                 key.as_str(),
-                "providerId" | "conversationId" | "membershipId" | "parentDispatchId"
+                "providerId"
+                    | "conversationId"
+                    | "membershipId"
+                    | "parentDispatchId"
+                    | "prismRunLineage"
             )
         }) {
             return None;
@@ -288,6 +281,7 @@ impl CallerScope {
             conversation_id: optional_text(object, "conversationId")?,
             membership_id: optional_text(object, "membershipId")?,
             parent_dispatch_id: optional_text(object, "parentDispatchId")?,
+            prism_run_lineage: optional_text(object, "prismRunLineage")?,
         })
     }
 
@@ -297,6 +291,7 @@ impl CallerScope {
             conversation_id: self.conversation_id.clone(),
             membership_id: self.membership_id.clone(),
             parent_dispatch_id: self.parent_dispatch_id.clone(),
+            prism_run_lineage: self.prism_run_lineage.clone(),
         }
     }
 }
@@ -325,6 +320,12 @@ impl Invocation {
     fn command(&self) -> Option<ApplicationCommand> {
         if !validate_tool_arguments(&self.name, &self.arguments) {
             return None;
+        }
+        if let Some(descriptor) = licoup_application::room::RoomCapability::by_name(&self.name) {
+            return Some(ApplicationCommand::Subagent(SubagentCommand::Room {
+                operation: descriptor.operation,
+                arguments: self.arguments.clone(),
+            }));
         }
         Some(match self.name.as_str() {
             "lico_subagents_list" => ApplicationCommand::Subagent(SubagentCommand::List),
@@ -542,6 +543,67 @@ mod tests {
         assert!(scoped.command().is_some());
     }
 
+    #[test]
+    fn only_a_bound_caller_can_carry_a_lineage_reference() {
+        let name = "lico_prism_run_status";
+        let args = json!({"conversationId":"room:one","runId":"summon:one"});
+        let mut caller = json!({
+            "providerId":"codex","conversationId":"room:one",
+            "membershipId":"seat:one","prismRunLineage":"opaque:1"
+        });
+        let invocation = decode_with(name, args.clone(), caller.clone());
+        let claim = invocation.caller.claim();
+        assert!(claim.validate().is_ok());
+        assert!(
+            matches!(claim, ActorClaim::Membership{prism_run_lineage:Some(id),..} if id == "opaque:1")
+        );
+        let Some(ApplicationCommand::Subagent(command)) = invocation.command() else {
+            panic!("expected a room command");
+        };
+        assert_eq!(
+            application_port::subagent_invocation(&command).1,
+            *args.as_object().unwrap()
+        );
+        let mut forged = args;
+        forged["prismRunLineage"] = json!("opaque:1");
+        assert!(decode(name, forged).command().is_none());
+        for invalid in [json!(""), json!("a\nb"), json!("x".repeat(257))] {
+            caller["prismRunLineage"] = invalid;
+            let claim = CallerScope::decode(&caller).unwrap().claim();
+            assert_eq!(claim.validate().unwrap_err().code(), "prism_scope_denied");
+        }
+        caller["prismRunLineage"] = Value::Null;
+        assert!(CallerScope::decode(&caller).is_none());
+        caller["prismRunLineage"] = json!("opaque:1");
+        caller.as_object_mut().unwrap().remove("membershipId");
+        assert!(
+            CallerScope::decode(&caller)
+                .unwrap()
+                .claim()
+                .validate()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn mcp_inspect_does_not_admit_the_local_verification_alias() {
+        for args in [
+            json!({"sandboxId":"box:one","verifyArgs":["check"]}),
+            json!({"sandboxId":"box:one","verifyCommand":"check"}),
+        ] {
+            assert!(
+                decode("lico_prism_sandbox_inspect", args.clone())
+                    .command()
+                    .is_none()
+            );
+            assert!(
+                decode("lico_prism_sandbox_verify", args)
+                    .command()
+                    .is_some()
+            );
+        }
+    }
+
     /// A parked callback wait is answered with the state it answers; a terminal
     /// decision answers none. An incomplete answer is not a decision.
     #[test]
@@ -688,6 +750,28 @@ mod tests {
     /// them.
     fn arguments_for(name: &str) -> Value {
         match name {
+            "lico_prism_sandbox_verify" => {
+                return json!({"sandboxId":"fixture","verifyArgs":["check"]});
+            }
+            "lico_prism_blackboard_patch" => {
+                return json!({"conversationId":"fixture","key":"fixture","content":"note"});
+            }
+            "lico_prism_blackboard_write" => {
+                return json!({"conversationId":"fixture","content":"note"});
+            }
+            _ => {}
+        }
+        if let Some(descriptor) = licoup_application::room::RoomCapability::by_name(name) {
+            return Value::Object(
+                descriptor.tool()["inputSchema"]["required"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|key| (key.as_str().unwrap().to_owned(), json!("fixture")))
+                    .collect(),
+            );
+        }
+        match name {
             "lico_subagent_probe" => json!({"agentId": "codex"}),
             "lico_subagent_delegate" | "lico_subagent_continue" => {
                 json!({"prompt": "work", "membershipId": "membership:worker"})
@@ -812,7 +896,7 @@ mod tests {
             .iter()
             .map(|tool| tool["name"].as_str().expect("tool name"))
             .collect::<Vec<_>>();
-        assert_eq!(names, REMOTE_TOOL_NAMES);
+        assert_eq!(names, tool_catalog::REMOTE_TOOL_NAMES);
 
         // Caller lacks a bound conversation, so the domain facade refuses
         // cleanly inside the MCP result envelope without spawning anything.

@@ -1,6 +1,6 @@
-//! C09: the five profiles, their method catalogs, and the lifecycle handshake.
+//! C09 and C14: the six profiles, their method catalogs, and the lifecycle handshake.
 //!
-//! An extension declares which of the five narrow profiles it serves, in which
+//! An extension declares which of the six narrow profiles it serves, in which
 //! wire major, and which methods it implements. Nothing else is asked of it. The
 //! profiles are narrow on purpose: a universal `call` interface would make every
 //! extension responsible for every host feature, and would make "this pack does
@@ -68,6 +68,24 @@ pub const METHOD_USAGE_PUBLISH: &str = "usage.publish";
 pub const METHOD_USAGE_QUERY: &str = "usage.query";
 pub const METHOD_USAGE_DESCRIBE: &str = "usage.describe";
 
+// C14, host bridge (extension-implemented methods).
+pub const METHOD_UI_DESCRIBE: &str = "ui.describe";
+pub const METHOD_UI_ACTION: &str = "ui.action";
+pub const METHOD_COLLABORATION_COMMAND: &str = "collaboration.command";
+
+// C14, host bridge (host-callback methods invoked by extension -> host).
+pub const METHOD_HOST_UI_PUBLISH: &str = "host.ui.publish";
+pub const METHOD_HOST_AGENT_EXECUTE: &str = "host.agent.execute";
+pub const METHOD_HOST_AGENT_CANCEL: &str = "host.agent.cancel";
+pub const METHOD_HOST_COLLABORATION_UPSERT: &str = "host.collaboration.upsert";
+pub const METHOD_HOST_NOTIFY_POST: &str = "host.notify.post";
+
+// C14, host bridge permission capability identifiers.
+pub const CAPABILITY_HOST_UI_PUBLISH: &str = "licoup.host/ui.publish";
+pub const CAPABILITY_HOST_AGENT_EXECUTE: &str = "licoup.host/agent.execute";
+pub const CAPABILITY_HOST_COLLABORATION_WRITE: &str = "licoup.host/collaboration.write";
+pub const CAPABILITY_HOST_NOTIFY_POST: &str = "licoup.host/notify.post";
+
 /// The handshake every called profile requires.
 pub const BASELINE: &[&str] = &[METHOD_INITIALIZE, METHOD_READY, METHOD_SHUTDOWN];
 
@@ -113,10 +131,19 @@ const USAGE_REQUIRED: &[&str] = &[METHOD_INITIALIZE, METHOD_READY, METHOD_SHUTDO
 const USAGE_ANY_OF: &[&[&str]] = &[&[METHOD_USAGE_PUBLISH, METHOD_USAGE_QUERY]];
 const USAGE_OPTIONAL: &[&str] = &[METHOD_USAGE_DESCRIBE];
 
+const HOST_BRIDGE_REQUIRED: &[&str] = &[
+    METHOD_INITIALIZE,
+    METHOD_READY,
+    METHOD_SHUTDOWN,
+    METHOD_UI_DESCRIBE,
+    METHOD_UI_ACTION,
+];
+const HOST_BRIDGE_OPTIONAL: &[&str] = &[METHOD_COLLABORATION_COMMAND];
+
 const NONE: &[&str] = &[];
 const NO_ALTERNATIVES: &[&[&str]] = &[];
 
-/// One of the five profiles the extension platform publishes.
+/// One of the six profiles the extension platform publishes.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum ExtensionProfile {
     /// C09: extension lifecycle and Agent execution.
@@ -129,16 +156,19 @@ pub enum ExtensionProfile {
     PackageDeployment,
     /// C13: bounded declarative interface contributions.
     DeclarativeUi,
+    /// C14: bidirectional host-capability bridge for declarative UI plugins.
+    HostBridge,
 }
 
 impl ExtensionProfile {
     /// Every published profile, in contract order.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::AgentExecution,
         Self::ModelProvider,
         Self::UsageMetric,
         Self::PackageDeployment,
         Self::DeclarativeUi,
+        Self::HostBridge,
     ];
 
     /// The stable id an extension writes in its manifest.
@@ -149,6 +179,7 @@ impl ExtensionProfile {
             Self::UsageMetric => "usage-metric",
             Self::PackageDeployment => "package-deployment",
             Self::DeclarativeUi => "declarative-ui",
+            Self::HostBridge => "host-bridge",
         }
     }
 
@@ -160,6 +191,7 @@ impl ExtensionProfile {
             Self::UsageMetric => "C11",
             Self::PackageDeployment => "C12",
             Self::DeclarativeUi => "C13",
+            Self::HostBridge => "C14",
         }
     }
 
@@ -201,6 +233,12 @@ impl ExtensionProfile {
                 required: NONE,
                 required_any_of: NO_ALTERNATIVES,
                 optional: NONE,
+            },
+            Self::HostBridge => ProfileContract {
+                profile: self,
+                required: HOST_BRIDGE_REQUIRED,
+                required_any_of: NO_ALTERNATIVES,
+                optional: HOST_BRIDGE_OPTIONAL,
             },
         }
     }
@@ -305,6 +343,12 @@ impl DeclaredMethods {
     /// catalog.
     pub fn minimal_agent() -> Self {
         Self::new(AGENT_REQUIRED.iter().copied())
+    }
+
+    /// Declare the baseline C14 host-bridge method set: the handshake plus
+    /// `ui.describe` and `ui.action`.
+    pub fn minimal_host_bridge() -> Self {
+        Self::new(HOST_BRIDGE_REQUIRED.iter().copied())
     }
 }
 
@@ -516,7 +560,7 @@ impl ProfileDeclaration {
 }
 
 /// Every published profile contract, in contract order.
-pub fn all_contracts() -> [ProfileContract; 5] {
+pub fn all_contracts() -> [ProfileContract; 6] {
     ExtensionProfile::ALL.map(ExtensionProfile::contract_profile)
 }
 
@@ -564,6 +608,15 @@ mod tests {
         ));
         assert_eq!(
             ProfileDeclaration::new("declarative-ui", 1).status(host, &methods),
+            ProfileStatus::Available
+        );
+        assert!(matches!(
+            ProfileDeclaration::new("host-bridge", 1).status(host, &methods),
+            ProfileStatus::MissingMethods { .. }
+        ));
+        let bridge_methods = DeclaredMethods::minimal_host_bridge();
+        assert_eq!(
+            ProfileDeclaration::new("host-bridge", 1).status(host, &bridge_methods),
             ProfileStatus::Available
         );
     }

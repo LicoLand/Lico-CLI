@@ -248,6 +248,235 @@ pub(super) fn normalize_reserved_group_after_legacy_import(
     Ok(())
 }
 
+fn prism_source(connection: &Connection) -> StoreResult<Option<String>> {
+    // Never replace a populated or intentionally reset room. The indexed
+    // existence check also avoids scanning candidate rooms on ordinary opens.
+    let occupied:bool=connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM events e WHERE e.conversation_id=?1 AND (
+           e.kind IN ('message','conversation-reset') OR (e.kind='availability' AND EXISTS (
+             SELECT 1 FROM event_parts p WHERE p.event_id=e.id AND p.kind='metadata'
+               AND CASE WHEN json_valid(p.content) THEN json_extract(p.content,'$.kind') END GLOB 'dynamic-room.*'
+           )))) OR EXISTS(SELECT 1 FROM migration_provenance WHERE source_kind='prism-consolidation' AND conversation_id=?1)
+           OR EXISTS(SELECT 1 FROM room_blackboards WHERE conversation_id=?1 AND content<>'')
+           OR EXISTS(SELECT 1 FROM room_blackboard_sections WHERE conversation_id=?1 AND content IS NOT NULL)",
+        [DEFAULT_LOCAL_AGENT_GROUP_ID],|row|row.get(0))?;
+    if occupied {
+        return Ok(None);
+    }
+    Ok(connection.query_row(
+        "SELECT c.id FROM conversations c WHERE c.id<>?1 AND c.is_group=1 AND c.archived=0 AND (
+            (lower(trim(c.title))='prism' AND EXISTS(SELECT 1 FROM events e WHERE e.conversation_id=c.id AND e.kind='message'))
+            OR EXISTS(SELECT 1 FROM events e JOIN event_parts p ON p.event_id=e.id
+              WHERE e.conversation_id=c.id AND p.kind='metadata'
+                AND CASE WHEN json_valid(p.content) THEN json_extract(p.content,'$.kind') END GLOB 'dynamic-room.*')
+        ) ORDER BY c.updated_at DESC,c.created_at DESC,c.id DESC LIMIT 1",
+        [DEFAULT_LOCAL_AGENT_GROUP_ID],|row|row.get(0)).optional()?)
+}
+
+fn move_group_rows(connection: &Connection, source: &str) -> StoreResult<()> {
+    let target = DEFAULT_LOCAL_AGENT_GROUP_ID;
+    prism::refuse_active(connection, source)?;
+    for table in [
+        "memberships",
+        "events",
+        "direct_turns",
+        "source_links",
+        "runtime_bindings",
+        "conversation_dispatches",
+        "subagent_dispatch_claims",
+        "subagent_mcp_inbound",
+        "subagent_dispatch_deliveries",
+        "migration_provenance",
+        "event_admission_keys",
+        "event_search",
+        "room_blackboards",
+        "prism_runs",
+        "prism_wakes",
+        "conversation_native_sessions",
+        "archived_native_sessions",
+    ] {
+        connection.execute(
+            &format!("UPDATE {table} SET conversation_id=?2 WHERE conversation_id=?1"),
+            params![source, target],
+        )?;
+    }
+    if table_exists(connection, "continuity_scope")? {
+        connection.execute("INSERT INTO continuity_scope SELECT ?2,revocation_generation,acl_generation
+            FROM continuity_scope WHERE conversation_id=?1 ON CONFLICT(conversation_id) DO UPDATE SET
+            revocation_generation=max(revocation_generation,excluded.revocation_generation),
+            acl_generation=max(acl_generation,excluded.acl_generation)",params![source,target])?;
+        connection.execute(
+            "DELETE FROM continuity_scope WHERE conversation_id=?1",
+            [source],
+        )?;
+        for table in [
+            "continuity_matters",
+            "continuity_matter_associations",
+            "continuity_agreements",
+            "continuity_goals",
+            "continuity_source_cursors",
+            "continuity_outbox",
+            "continuity_idempotency",
+            "continuity_effects",
+            "continuity_derived",
+            "continuity_source_revocations",
+            "continuity_work_contexts",
+        ] {
+            if table_exists(connection, table)? {
+                connection.execute(
+                    &format!("UPDATE {table} SET conversation_id=?2 WHERE conversation_id=?1"),
+                    params![source, target],
+                )?;
+            }
+        }
+        for (table, columns) in [
+            (
+                "continuity_task_relations",
+                ["parent_conversation_id", "child_conversation_id"],
+            ),
+            (
+                "continuity_parent_grants",
+                ["source_conversation_id", "recipient_conversation_id"],
+            ),
+        ] {
+            if table_exists(connection, table)? {
+                for column in columns {
+                    connection.execute(
+                        &format!("UPDATE {table} SET {column}=?2 WHERE {column}=?1"),
+                        params![source, target],
+                    )?;
+                }
+            }
+        }
+    }
+    connection.execute("DELETE FROM conversations WHERE id=?1", [source])?;
+    Ok(())
+}
+
+fn newer_reserved_assistant(connection: &Connection, source: &str) -> StoreResult<Option<String>> {
+    let assistant = |room: &str| {
+        connection
+            .query_row(
+                "SELECT m.id, COALESCE(NULLIF(p.updated_at,0),m.joined_at)
+                 FROM conversations c JOIN memberships m ON m.id=c.assistant_membership_id
+                 LEFT JOIN membership_profiles p ON p.membership_id=m.id
+                 WHERE c.id=?1 AND m.conversation_id=c.id AND m.status='active'",
+                [room],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .optional()
+    };
+    let Some((target_id, updated)) = assistant(DEFAULT_LOCAL_AGENT_GROUP_ID)? else {
+        return Ok(None);
+    };
+    let Some((source_id, previous)) = assistant(source)? else {
+        return Ok(Some(target_id));
+    };
+    let keep_target = updated > previous;
+    let demoted = if keep_target { &source_id } else { &target_id };
+    let now = now_ms();
+    ensure_membership_profile_default(connection, demoted, now)?;
+    set_profile_responsibility(connection, demoted, ProfileResponsibility::Member, now)?;
+    Ok(keep_target.then_some(target_id))
+}
+
+fn consolidate_prism(connection: &Connection, source: &str) -> StoreResult<()> {
+    let target = DEFAULT_LOCAL_AGENT_GROUP_ID;
+    prism::refuse_active(connection, target)?;
+    prism::refuse_active(connection, source)?;
+    let reserved_assistant = newer_reserved_assistant(connection, source)?;
+    // Source IDs carry history. Only a newer reserved designation takes
+    // precedence when the same principal already has seats in both rooms.
+    let duplicates=connection.prepare(
+        "SELECT old.id,kept.id FROM memberships old JOIN memberships kept ON kept.principal_id=old.principal_id
+         WHERE old.conversation_id=?1 AND kept.conversation_id=?2")?
+        .query_map(params![target,source],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (mut old, mut kept) in duplicates {
+        if reserved_assistant.as_ref() == Some(&old) {
+            std::mem::swap(&mut old, &mut kept);
+            connection.execute(
+                "UPDATE event_parts AS part SET content=json_set(original.content,mention.fullkey||'.membershipId',?2)
+                 FROM event_parts AS original, json_each(
+                    CASE WHEN json_valid(original.content) THEN original.content END,'$.mentions') AS mention
+                 WHERE part.id=original.id AND original.kind='metadata'
+                   AND original.event_id IN (SELECT id FROM events WHERE conversation_id=?3)
+                   AND CASE WHEN json_valid(original.content) THEN json_extract(original.content,'$.kind') END='dynamic-room.user-mentions'
+                   AND CASE WHEN mention.type='object' THEN json_extract(mention.value,'$.membershipId') END=?1",
+                params![old,kept,source])?;
+        }
+        connection.execute(
+            "DELETE FROM runtime_bindings WHERE membership_id=?1 AND lane IN
+            (SELECT lane FROM runtime_bindings WHERE membership_id=?2)",
+            params![old, kept],
+        )?;
+        connection.execute("DELETE FROM conversation_native_sessions WHERE membership_id=?1 AND native_session_id IN
+            (SELECT native_session_id FROM conversation_native_sessions WHERE membership_id=?2)",params![old,kept])?;
+        connection.execute("UPDATE room_blackboards SET updated_by_membership_id=?2 WHERE updated_by_membership_id=?1",params![old,kept])?;
+        connection.execute(
+            "UPDATE prism_runs SET seat_id=?2 WHERE seat_id=?1",
+            params![old, kept],
+        )?;
+        connection.execute("UPDATE subagent_dispatch_deliveries SET recipient_membership_id=?2 WHERE recipient_membership_id=?1",params![old,kept])?;
+        retarget_membership_id(connection, &old, &kept)?;
+        connection.execute("DELETE FROM memberships WHERE id=?1", [old])?;
+    }
+    // Keep any bootstrap notices after the source sequence, without changing
+    // the identities or sequence numbers of the populated conversation.
+    let max: i64 = connection.query_row(
+        "SELECT COALESCE(MAX(sequence),0) FROM events WHERE conversation_id=?1",
+        [source],
+        |row| row.get(0),
+    )?;
+    connection.execute(
+        "UPDATE events SET sequence=-sequence WHERE conversation_id=?1",
+        [target],
+    )?;
+    connection.execute(
+        "UPDATE events SET sequence=?2-sequence WHERE conversation_id=?1",
+        params![target, max],
+    )?;
+    connection.execute(
+        "UPDATE event_admission_keys SET sequence=sequence+?2 WHERE conversation_id=?1",
+        params![target, max],
+    )?;
+    connection.execute(
+        "DELETE FROM room_blackboards WHERE conversation_id=?1 AND EXISTS(
+        SELECT 1 FROM room_blackboards WHERE conversation_id=?2)",
+        params![target, source],
+    )?;
+    connection.execute("UPDATE conversations SET title=?3,archived=0,is_group=1,pinned=1,
+        (strategy_revision,assistant_membership_id,revision,created_at,updated_at)=
+        (SELECT strategy_revision,COALESCE(?4,assistant_membership_id),revision,created_at,updated_at FROM conversations WHERE id=?1)
+        WHERE id=?2",params![source,target,DEFAULT_LOCAL_AGENT_GROUP_TITLE,reserved_assistant])?;
+    if reserved_assistant.is_none()
+        && connection
+            .prepare("PRAGMA table_info(conversations)")?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .iter()
+            .any(|column| column == "designation_epoch")
+    {
+        connection.execute("UPDATE conversations SET designation_epoch=(SELECT designation_epoch FROM conversations WHERE id=?1) WHERE id=?2",params![source,target])?;
+    }
+    move_group_rows(connection, source)?;
+    connection.execute(
+        "INSERT INTO migration_provenance(source_kind,source_identity,conversation_id)
+        VALUES('prism-consolidation',?1,?2)",
+        params![source, target],
+    )?;
+    Ok(())
+}
+
+impl ConversationStore {
+    pub fn consolidated_room_sources(&self) -> StoreResult<Vec<String>> {
+        self.with_connection(|connection| {
+            let mut statement=connection.prepare("SELECT source_identity FROM migration_provenance WHERE source_kind='prism-consolidation' AND conversation_id=?1")?;
+            Ok(statement.query_map([DEFAULT_LOCAL_AGENT_GROUP_ID],|row|row.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+}
+
 pub(super) fn ensure_default_local_group_inner(
     connection: &mut CountedConnection<'_>,
 ) -> StoreResult<Conversation> {
@@ -258,55 +487,33 @@ pub(super) fn ensure_default_local_group_inner(
         |row| row.get(0),
     )?;
 
-    if !canonical_exists {
-        if let Some(existing_id) = reserved_group_conversation_id(&transaction)? {
-            transaction.execute(
+    if canonical_exists {
+        if let Some(source) = prism_source(&transaction)? {
+            consolidate_prism(&transaction, &source)?;
+        }
+    } else if let Some(existing_id) = reserved_group_conversation_id(&transaction)? {
+        transaction.execute(
                 "INSERT INTO conversations(
-                   id, title, archived, pinned, is_group, strategy_revision,
+                   id, title, archived, pinned, is_group, strategy_revision, assistant_membership_id,
                    revision, created_at, updated_at
-                 ) SELECT ?2, title, archived, pinned, 1, strategy_revision,
+                 ) SELECT ?2, title, archived, pinned, 1, strategy_revision, assistant_membership_id,
                           revision, created_at, updated_at
                    FROM conversations WHERE id=?1",
                 params![existing_id, DEFAULT_LOCAL_AGENT_GROUP_ID],
             )?;
-            for table in [
-                "memberships",
-                "events",
-                "direct_turns",
-                "source_links",
-                "runtime_bindings",
-                "conversation_dispatches",
-                "subagent_dispatch_claims",
-                "subagent_mcp_inbound",
-                "migration_provenance",
-                "event_admission_keys",
-            ] {
-                transaction.execute(
-                    &format!("UPDATE {table} SET conversation_id=?2 WHERE conversation_id=?1"),
-                    params![existing_id, DEFAULT_LOCAL_AGENT_GROUP_ID],
-                )?;
-            }
-            transaction.execute(
-                "UPDATE event_search SET conversation_id=?2 WHERE conversation_id=?1",
-                params![existing_id, DEFAULT_LOCAL_AGENT_GROUP_ID],
-            )?;
-            transaction.execute(
-                "DELETE FROM conversations WHERE id=?1",
-                params![existing_id],
-            )?;
-        } else {
-            let now = now_ms();
-            transaction.execute(
-                "INSERT INTO conversations(
+        move_group_rows(&transaction, &existing_id)?;
+    } else {
+        let now = now_ms();
+        transaction.execute(
+            "INSERT INTO conversations(
                    id, title, archived, pinned, is_group, revision, created_at, updated_at
                  ) VALUES (?1, ?2, 0, 1, 1, 0, ?3, ?3)",
-                params![
-                    DEFAULT_LOCAL_AGENT_GROUP_ID,
-                    DEFAULT_LOCAL_AGENT_GROUP_TITLE,
-                    now
-                ],
-            )?;
-        }
+            params![
+                DEFAULT_LOCAL_AGENT_GROUP_ID,
+                DEFAULT_LOCAL_AGENT_GROUP_TITLE,
+                now
+            ],
+        )?;
     }
 
     let now = now_ms();
@@ -373,12 +580,12 @@ pub(super) fn ensure_default_local_group_inner(
     let conversation_changed = transaction.execute(
         "UPDATE conversations
          SET title=CASE
-               WHEN trim(title)='' OR lower(trim(title)) IN ('lico', 'lico-group-default')
+               WHEN lower(trim(title)) IN ('', 'lico', 'lico-group-default', 'local')
                THEN ?2 ELSE title END,
              archived=0, pinned=1, is_group=1,
              revision=revision+1, updated_at=?3
          WHERE id=?1 AND (
-           trim(title)='' OR lower(trim(title)) IN ('lico', 'lico-group-default') OR
+           lower(trim(title)) IN ('', 'lico', 'lico-group-default', 'local') OR
            archived<>0 OR pinned<>1 OR is_group<>1
          )",
         params![
@@ -422,7 +629,7 @@ pub(super) fn rename_reserved_group(connection: &Connection) -> StoreResult<()> 
     };
     connection.execute(
         "UPDATE conversations SET title=?2, revision=revision+1
-         WHERE id=?1 AND lower(trim(title)) IN ('lico', 'lico-group-default')",
+         WHERE id=?1 AND lower(trim(title)) IN ('', 'lico', 'lico-group-default', 'local')",
         params![conversation_id, DEFAULT_LOCAL_AGENT_GROUP_TITLE],
     )?;
     Ok(())

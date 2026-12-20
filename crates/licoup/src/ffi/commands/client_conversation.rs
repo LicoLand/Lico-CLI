@@ -19,13 +19,18 @@ pub(super) fn handle_conversation_execute(mut command: AdmittedCommand) -> Resul
         Some(_) => return Err(anyhow!("conversation_request_invalid")),
         None => return Err(anyhow!("conversation_request_required")),
     };
-    if require_running_host {
-        return Ok(CliExecution::Json(
-            crate::platform::conversation_host_client::execute_existing(
-                "client.conversation.execute",
-                &input,
-            )?,
-        ));
+    let room = input["action"]
+        .as_str()
+        .is_some_and(|action| action.starts_with("conversation.room."));
+    if require_running_host || requires_existing_host(&input) {
+        let result = crate::platform::conversation_host_client::execute_existing(
+            "client.conversation.execute",
+            &input,
+        );
+        if room && !require_running_host {
+            return Ok(CliExecution::Json(result.unwrap_or_else(room_error)));
+        }
+        return Ok(CliExecution::Json(result?));
     }
     // Dispatch-type work needs the persistent host runtime. A one-shot
     // process would open a turn no observer can attach, so it fails closed
@@ -37,10 +42,39 @@ pub(super) fn handle_conversation_execute(mut command: AdmittedCommand) -> Resul
     }
     let root = portable_data_dir()?;
     let service = conversation_service(&root)?;
+    if room {
+        return Ok(CliExecution::Json(
+            service
+                .execute(input)
+                .map(|result| serde_json::json!({"ok":true,"result":result}))
+                .unwrap_or_else(room_error),
+        ));
+    }
     Ok(CliExecution::Json(serde_json::json!({
         "ok": true,
         "result": service.execute(input)?,
     })))
+}
+
+/// Governed room operations run only through an already-running persistent
+/// host. They never auto-start a host or fall back to a one-shot service.
+pub(super) fn requires_existing_host(input: &Value) -> bool {
+    let action = input.get("action").and_then(Value::as_str);
+    action == Some("conversation.room.mcp")
+        || (action == Some("conversation.room.summon")
+            && (input.get("mode").and_then(Value::as_str) == Some("async")
+                || input.get("verifyProfile").is_some()))
+}
+
+fn room_error(err: anyhow::Error) -> Value {
+    let reason = match err.to_string().split(':').next().unwrap_or_default() {
+        "invalid_request" => "invalid_request",
+        "git_command_failed" | "git_apply_failed" | "git_execution_failed" => "sandbox_git_failed",
+        code => {
+            licoup_application::room::error_code(code).unwrap_or("conversation_state_unavailable")
+        }
+    };
+    serde_json::json!({"ok":false,"error":{"code":reason,"message":reason,"data":{"reason":reason}}})
 }
 
 fn conversation_service(root: &Path) -> Result<ConversationService> {
@@ -67,6 +101,7 @@ fn conversation_service(root: &Path) -> Result<ConversationService> {
 #[cfg(test)]
 mod tests {
     use super::super::execute_cli;
+    use super::requires_existing_host;
     use licoup_foundation::platform::paths::set_portable_data_dir_override;
 
     #[test]
@@ -91,5 +126,24 @@ mod tests {
             "persistent_conversation_transport_required"
         );
         assert!(!root.exists());
+    }
+
+    #[test]
+    fn governed_room_requests_require_an_existing_host() {
+        use serde_json::json;
+        for governed in [
+            json!({"action":"conversation.room.mcp"}),
+            json!({"action":"conversation.room.summon","mode":"async"}),
+            json!({"action":"conversation.room.summon","verifyProfile":"check"}),
+        ] {
+            assert!(requires_existing_host(&governed), "{governed}");
+        }
+        for ordinary in [
+            json!({"action":"conversation.room.summon"}),
+            json!({"action":"conversation.room.summon","mode":"await"}),
+            json!({"action":"conversation.room.roster"}),
+        ] {
+            assert!(!requires_existing_host(&ordinary), "{ordinary}");
+        }
     }
 }

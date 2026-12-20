@@ -10,79 +10,90 @@ impl ConversationStore {
         validate_identifier(conversation_id, "conversation_id")?;
         validate_identifier(&principal.id, "principal_id")?;
         validate_required_text(&principal.display_name, "principal_display_name")?;
-        let now = now_ms();
-        self.with_connection(|connection| {
+        let membership_id = self.with_connection(|connection| {
             let transaction =
                 connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            ensure_conversation(&transaction, conversation_id)?;
-            upsert_principal(&transaction, &principal)?;
-            let existing_active: Option<String> = transaction
-                .query_row(
-                    "SELECT id FROM memberships WHERE conversation_id=?1 AND principal_id=?2 AND status='active'",
-                    params![conversation_id, principal.id],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            if existing_active.is_some() {
-                return Err(anyhow!("membership_already_active"));
-            }
-            let existing_left: Option<String> = transaction
-                .query_row(
-                    "SELECT id FROM memberships
-                     WHERE conversation_id=?1 AND principal_id=?2 AND status='left'
-                     ORDER BY joined_at DESC, id DESC LIMIT 1",
-                    params![conversation_id, principal.id],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            let membership_id = if let Some(membership_id) = existing_left {
-                let active = lifecycle::reactivate_membership();
-                transaction.execute(
-                    "UPDATE memberships
-                     SET status=?2, left_at=NULL, access=?3
-                     WHERE id=?1 AND status=?4",
-                    params![
-                        membership_id,
-                        active.as_str(),
-                        enum_wire(access)?,
-                        super::super::MembershipStatus::Left.as_str()
-                    ],
-                )?;
-                membership_id
-            } else {
-                let membership_id = new_id("membership");
-                transaction.execute(
-                    "INSERT INTO memberships(id, conversation_id, principal_id, access, status, joined_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![
-                        membership_id,
-                        conversation_id,
-                        principal.id,
-                        enum_wire(access)?,
-                        lifecycle::initial_membership().as_str(),
-                        now
-                    ],
-                )?;
-                membership_id
-            };
-            if principal.kind == PrincipalKind::Agent {
-                ensure_membership_profile_default(&transaction, &membership_id, now)?;
-            }
-            append_domain_event(
-                &transaction,
-                conversation_id,
-                EventKind::MembershipChanged,
-                serde_json::json!({
-                    "membershipId": membership_id,
-                    "principalId": principal.id,
-                    "change": "joined",
-                }),
-                now,
-            )?;
-            bump_revision(&transaction, conversation_id, now)?;
+            let id = Self::insert_member(&transaction, conversation_id, &principal, access)?;
             transaction.commit()?;
-            self.membership(conversation_id, &membership_id)
-        })
+            Ok(id)
+        })?;
+        self.membership(conversation_id, &membership_id)
+    }
+
+    pub(super) fn insert_member(
+        transaction: &Connection,
+        conversation_id: &str,
+        principal: &Principal,
+        access: MembershipAccess,
+    ) -> StoreResult<String> {
+        let now = now_ms();
+        ensure_conversation(transaction, conversation_id)?;
+        upsert_principal(transaction, principal)?;
+        let existing_active: Option<String> = transaction
+            .query_row(
+                "SELECT id FROM memberships WHERE conversation_id=?1 AND principal_id=?2 AND status='active'",
+                params![conversation_id, principal.id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if existing_active.is_some() {
+            return Err(anyhow!("membership_already_active"));
+        }
+        let existing_left: Option<String> = transaction
+            .query_row(
+                "SELECT id FROM memberships
+                 WHERE conversation_id=?1 AND principal_id=?2 AND status='left'
+                 ORDER BY joined_at DESC, id DESC LIMIT 1",
+                params![conversation_id, principal.id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let membership_id = if let Some(membership_id) = existing_left {
+            let active = lifecycle::reactivate_membership();
+            transaction.execute(
+                "UPDATE memberships
+                 SET status=?2, left_at=NULL, access=?3
+                 WHERE id=?1 AND status=?4",
+                params![
+                    membership_id,
+                    active.as_str(),
+                    enum_wire(access)?,
+                    super::super::MembershipStatus::Left.as_str()
+                ],
+            )?;
+            membership_id
+        } else {
+            let membership_id = new_id("membership");
+            transaction.execute(
+                "INSERT INTO memberships(id, conversation_id, principal_id, access, status, joined_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    membership_id,
+                    conversation_id,
+                    principal.id,
+                    enum_wire(access)?,
+                    lifecycle::initial_membership().as_str(),
+                    now
+                ],
+            )?;
+            membership_id
+        };
+        if principal.kind == PrincipalKind::Agent {
+            ensure_membership_profile_default(transaction, &membership_id, now)?;
+        }
+        append_domain_event(
+            transaction,
+            conversation_id,
+            EventKind::MembershipChanged,
+            serde_json::json!({
+                "membershipId": membership_id,
+                "principalId": principal.id,
+                "change": "joined",
+            }),
+            now,
+        )?;
+        bump_revision(transaction, conversation_id, now)?;
+        Ok(membership_id)
     }
 
     pub fn leave_member(&self, conversation_id: &str, membership_id: &str) -> StoreResult<()> {
@@ -334,6 +345,28 @@ impl ConversationStore {
         membership_ids: &[String],
         attachments: &[ImageAttachment],
     ) -> StoreResult<(ConversationEvent, Vec<DirectTurn>)> {
+        self.post_room_message(
+            conversation_id,
+            author_membership_id,
+            content,
+            correlation_id,
+            MessageTargets {
+                membership_ids,
+                specialists: &[],
+            },
+            attachments,
+        )
+    }
+
+    pub fn post_room_message(
+        &self,
+        conversation_id: &str,
+        author_membership_id: Option<&str>,
+        content: &str,
+        correlation_id: Option<&str>,
+        targets: MessageTargets<'_>,
+        attachments: &[ImageAttachment],
+    ) -> StoreResult<(ConversationEvent, Vec<DirectTurn>)> {
         let _arrival = self.admit_arrival()?;
         validate_identifier(conversation_id, "conversation_id")?;
         if attachments.is_empty() {
@@ -344,7 +377,7 @@ impl ConversationStore {
         if let Some(author) = author_membership_id {
             validate_identifier(author, "membership_id")?;
         }
-        if membership_ids.len() > 100 {
+        if targets.membership_ids.len() + targets.specialists.len() > 100 {
             return Err(anyhow!("mention_limit_exceeded"));
         }
         let event_id = new_id("event");
@@ -361,6 +394,31 @@ impl ConversationStore {
         self.with_connection(|connection| {
             let transaction =
                 connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if !targets.specialists.is_empty() {
+                let mut mentions = Vec::new();
+                let mut seen = BTreeSet::new();
+                for (principal,preferences) in targets.specialists {
+                    if !seen.insert(&principal.agent_id) {continue;}
+                    preferences.validate().map_err(anyhow::Error::msg)?;
+                    // Inline selections belong to the message, not the seat.
+                    let id=Self::admit_specialist_in(&transaction,conversation_id,None,principal,&ProfileIntentUpdate::default(),None)?;
+                    // The source key appears only when bound: a mention without
+                    // a runtime-source choice keeps its exact record shape.
+                    let mut mention=serde_json::json!({
+                        "membershipId":id,"agentId":principal.agent_id,"displayName":principal.display_name,
+                        "model":preferences.preferred_model,"reasoningEffort":preferences.preferred_reasoning_effort,
+                        "posture":"speech"
+                    });
+                    if let Some(source_id)=&preferences.preferred_source_id {
+                        mention["sourceId"]=serde_json::json!(source_id);
+                    }
+                    mentions.push(mention);
+                }
+                parts.push(NewEventPart {
+                    id:String::new(),kind:EventPartKind::Metadata,
+                    content:serde_json::json!({"kind":"dynamic-room.user-mentions","mentions":mentions}).to_string()
+                });
+            }
             let event = insert_event(
                 &transaction,
                 &event_id,
@@ -378,7 +436,7 @@ impl ConversationStore {
                 &transaction,
                 conversation_id,
                 &event.id,
-                membership_ids,
+                targets.membership_ids,
             )?;
             transaction.commit()?;
             Ok((event, turns))
@@ -673,6 +731,13 @@ impl ConversationStore {
         self.with_connection(|connection| {
             let transaction =
                 connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM prism_wakes WHERE source_event_id=?1)",
+                [source_event_id],
+                |row| row.get::<_, bool>(0),
+            )? {
+                return Err(anyhow!("prism_scope_denied"));
+            }
             let turns = enqueue_mention_turns_in_transaction(
                 &transaction,
                 conversation_id,
@@ -718,6 +783,21 @@ impl ConversationStore {
         self.with_connection(|connection| {
             let transaction =
                 connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let target = transaction
+                .query_row(
+                    "SELECT conversation_id,membership_id FROM direct_turns
+                 WHERE id=?1 AND state='pending'
+                   AND NOT EXISTS (SELECT 1 FROM prism_wakes WHERE turn_id=?1)",
+                    [turn_id],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .optional()?;
+            let Some((room, member)) = target else {
+                return Ok(None);
+            };
+            if !prism_wakes::member_idle(&transaction, &room, &member, None)? {
+                return Ok(None);
+            }
             let changed = transaction.execute(
                 "UPDATE direct_turns SET state='claimed' WHERE id=?1 AND state='pending'",
                 params![turn_id],
@@ -744,12 +824,21 @@ impl ConversationStore {
         self.with_connection(|connection| {
             let transaction =
                 connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            prism_wakes::prepare_in(&transaction, conversation_id, membership_id)?;
+            if !prism_wakes::member_idle(&transaction, conversation_id, membership_id, None)? {
+                transaction.commit()?;
+                return Ok(None);
+            }
             let turn_id = transaction
                 .query_row(
                     "SELECT t.id FROM direct_turns t
                      JOIN events e ON e.id=t.source_event_id
+                     JOIN memberships m ON m.id=t.membership_id AND m.status='active'
+                     LEFT JOIN prism_wakes w ON w.source_event_id=t.source_event_id
                      WHERE t.conversation_id=?1 AND t.membership_id=?2
                        AND t.state='pending'
+                       AND (w.run_id IS NULL OR (w.turn_id=t.id AND w.status='assigned'
+                            AND w.assistant_id=t.membership_id AND w.conversation_id=t.conversation_id))
                      ORDER BY e.sequence ASC, t.ordinal ASC, t.id ASC LIMIT 1",
                     params![conversation_id, membership_id],
                     |row| row.get::<_, String>(0),

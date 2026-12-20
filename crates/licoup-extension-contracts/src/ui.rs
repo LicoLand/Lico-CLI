@@ -40,12 +40,20 @@ pub const MAX_CONTRIBUTION_ID_BYTES: usize = 160;
 /// reasons and opaque actions/results/evidence — and nothing executable.
 pub const GRAPH_RESOURCE_V1: &str = "licoup.ui.graph-resource.v1";
 
+/// The versioned declarative plugin page resource view.
+///
+/// A pure-data format for top-level plugin pages rendered with native host
+/// primitives: status banner, summary cards, structured tables, progress steps,
+/// isolated plugin settings, and opaque action triggers. Carries no script, no
+/// widget tree, and no secret values.
+pub const PAGE_RESOURCE_V1: &str = "licoup.ui.page-resource.v1";
+
 /// Resource-view formats this client generation compiles a renderer for.
 ///
 /// A contribution naming a format outside this set keeps its place in the
 /// catalog and is refused locally: it is preserved for a newer host and no
 /// other contribution is affected.
-pub const RESOURCE_VIEW_FORMATS: [&str; 1] = [GRAPH_RESOURCE_V1];
+pub const RESOURCE_VIEW_FORMATS: [&str; 2] = [GRAPH_RESOURCE_V1, PAGE_RESOURCE_V1];
 
 /// What a contribution adds to the interface.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -429,9 +437,19 @@ mod tests {
 
     #[test]
     fn a_resource_view_mounts_only_with_a_compiled_renderer() {
-        let served = [graph_view("example.view/graph", Some(GRAPH_RESOURCE_V1))];
+        let served = [
+            graph_view("example.view/graph", Some(GRAPH_RESOURCE_V1)),
+            graph_view("example.view/page", Some(PAGE_RESOURCE_V1)),
+        ];
         let mounts = plan_mount(&served, &[]);
-        assert!(mounts[0].is_mounted(), "the compiled v1 renderer mounts it");
+        assert!(
+            mounts[0].is_mounted(),
+            "the compiled v1 graph renderer mounts it"
+        );
+        assert!(
+            mounts[1].is_mounted(),
+            "the compiled v1 page renderer mounts it"
+        );
 
         let without_renderer = plan_mount_with_resource_formats(&served, &[], &[]);
         assert_eq!(

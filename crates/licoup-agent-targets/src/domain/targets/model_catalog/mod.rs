@@ -50,7 +50,10 @@ use config::{
 use devin::{
     collect_devin_cli_model_catalog, devin_configured_default_model, devin_sessions_default_model,
 };
-use factory::collect_factory_model_catalog;
+use factory::{
+    collect_factory_cli_model_catalog, collect_factory_help_model_catalog,
+    collect_factory_model_catalog,
+};
 use history::collect_model_catalog_from_history;
 use kilo::{collect_kilo_code_model_catalog, remove_kilo_session_identities};
 use merge::{
@@ -273,8 +276,21 @@ pub(super) fn model_catalog_for_target(
             sources.insert(devin::DEVIN_CLI_SOURCE.to_string());
         }
         if default_model.is_none() {
-            default_model = devin_configured_default_model(params)
-                .or_else(|| devin_sessions_default_model(params));
+            default_model = devin_configured_default_model(params).or_else(|| {
+                if param_bool(params, "includeHistoryModelCatalog") == Some(false) {
+                    None
+                } else {
+                    devin_sessions_default_model(params)
+                }
+            });
+            if param_bool(params, "nativeModelIds") == Some(true)
+                && entries.is_empty()
+                && let Some(name) = default_model
+                    .as_ref()
+                    .filter(|name| !name.eq_ignore_ascii_case("default"))
+            {
+                add_model_catalog_entry(&mut entries, name, "local-settings", BTreeSet::new());
+            }
         }
     }
 
@@ -283,6 +299,19 @@ pub(super) fn model_catalog_for_target(
             collect_factory_model_catalog(params, &mut entries, &mut sources, &mut diagnostics);
         if default_model.is_none() {
             default_model = configured_default;
+        }
+        // The native `droid.list_models` catalog is authoritative: it replaces
+        // every local row (settings, cache, config, history) because `droid`
+        // itself refuses models the installed account cannot use. Offline or
+        // disabled lookups keep those rows and fall back to `droid exec
+        // --help` for per-model reasoning efforts.
+        if collect_factory_cli_model_catalog(params, &mut entries, &mut sources, &mut diagnostics) {
+            authoritative_native_catalog = true;
+        } else if let Some(help_default) =
+            collect_factory_help_model_catalog(params, &mut entries, &mut sources, &mut diagnostics)
+            && default_model.is_none()
+        {
+            default_model = Some(help_default);
         }
     }
 
@@ -319,6 +348,8 @@ pub(super) fn model_catalog_for_target(
         default_model = None;
     }
 
+    entries.retain(|_, entry| !entry.name.eq_ignore_ascii_case("default"));
+    default_model = default_model.filter(|name| !name.eq_ignore_ascii_case("default"));
     apply_builtin_model_catalog_overlay(target, &mut entries, &mut sources);
     if target == "kimi-code" {
         collapse_kimi_code_qualified_duplicates(&mut entries);
@@ -363,8 +394,6 @@ pub(super) fn model_catalog_for_target(
     }
     catalog
 }
-
-pub(super) use builtin::{BUILTIN_FALLBACK_SOURCE, builtin_cold_start_catalog};
 
 pub(super) fn empty_model_catalog(status: &str, source: &str) -> Value {
     json!({

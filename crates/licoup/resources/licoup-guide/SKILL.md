@@ -12,6 +12,12 @@ operation; do not infer an unavailable capability from this guide.
 | Operation | Route |
 | --- | --- |
 | Find an available Agent | `lico_subagents_list`, then `lico_subagent_probe` for the selected target |
+| Choose a specialist | `lico_prism_roster` lists local models, advisory cost tiers, retained quota and the room's worktrees |
+| Read shared notes | Any active room member can call `lico_prism_blackboard_read` with the current `conversationId`. Notes are included in participating turns, not stored as chat messages. |
+| Replace or clear shared notes | As the designated Assistant call `lico_prism_blackboard_write` with `conversationId`, the last `expectedRevision` and either `content` (up to 32768 UTF-8 bytes) or `clear: true`. On conflict, read again before editing. |
+| Request a single turn | `lico_prism_summon` with `conversationId`, `agentId`, `prompt` and optional `sourceEventIds`, `permissionMode` or `sandboxId` |
+| Isolate work when useful | `lico_prism_sandbox_prepare` with `sourceDirectory` and optional `allowedPaths`, then use the returned `sandboxId` |
+| Review and finish isolated work | `lico_prism_sandbox_inspect` with optional trusted `verifyArgs`, then `lico_prism_sandbox_promote` or `lico_prism_sandbox_discard` |
 | Inspect the designated Assistant's current Membership Profiles | local `licoup subagents execute` with `name: lico_assistant_profiles` |
 | Delegate bounded work or continue an existing delegation | `lico_subagent_delegate` or `lico_subagent_continue`, using the exact active `conversationId + membershipId` |
 | Run coordinated work as the designated Assistant | Prepare the needed Graph and bindings, then use local `licoup subagents execute` with `name: lico_assistant_workflow_execute` within existing authorization |
@@ -30,4 +36,11 @@ private-data transfer, and irreversible-action boundaries. Native sessions,
 paths, endpoints, credentials, prompts, Agent output, and backend runtime data
 remain private to LicoUp. Share only the minimum authorized result.
 
-Use `licoup commands` and `licoup subagents catalog` to discover local syntax and schemas. Local Subagents calls use `--stdin-json true` with `{name, arguments, caller}`; bind `caller.providerId`, `caller.conversationId`, and `caller.membershipId` to the current native context. MCP exposes only list, probe, delegate, continue, and cancel; Assistant workflows and full Conversation commands use the local CLI.
+The designated Assistant chooses direct execution or an optional worktree for
+any model. Use `backstage` for private research, `speech` for one visible reply,
+or `workcard` for a task summary. A speaker does not receive the next ordinary
+message. Resolve `escalation` requests within your existing authority: check
+`kind`, `specialist`, `reason` and `requestedScope` before revising the task,
+permissions or fence. Do not request system root or expand the user's grant.
+
+Use `licoup commands` and `licoup subagents catalog` to discover local syntax and schemas. Local Subagents calls use `--stdin-json true` with `{name, arguments, caller}`; bind `caller.providerId`, `caller.conversationId`, and `caller.membershipId` to the current native context. Assistant workflows and full Conversation commands use the local CLI.

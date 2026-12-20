@@ -5,10 +5,11 @@
 use super::errors::{ProtocolFailure, failure_from_response};
 use super::model::{CapabilityProbe, EffectiveSettings};
 use super::params::ProtocolConfig;
-use super::parser_port::{AcpParserRegistration, ProtocolClientRequest};
+use super::parser_port::{AcpParserRegistration, ProtocolClientRequest, ProtocolPermissionRequest};
 use super::session_plan::{AcpSessionPlan, reconcile_acp_session_id, select_acp_session_plan};
 use super::settings::{
-    ConfigChange, config_request, effective_settings, requested_config_changes, setting_applied,
+    ConfigChange, RequestedSetting, config_request, effective_settings, plan_setting,
+    requested_setting_stages, setting_applied,
 };
 use licoup_foundation::core::acp::{
     self, AcpClientCapabilities, AcpImplementation, AcpSessionOptions,
@@ -41,6 +42,7 @@ pub struct ProtocolOutcome {
 #[derive(Debug)]
 pub enum ProtocolEffect {
     Send(Value),
+    AwaitExternalApproval { request: ProtocolPermissionRequest },
     Complete(Box<ProtocolOutcome>),
     Fail(ProtocolFailure),
 }
@@ -60,7 +62,7 @@ pub struct AcpProtocol {
     pub session_id: Option<String>,
     pub config_options: Vec<Value>,
     pub modes: Option<Value>,
-    pub pending_changes: VecDeque<ConfigChange>,
+    pub pending_stages: VecDeque<RequestedSetting>,
     pub current_change: Option<ConfigChange>,
     pub next_config_request_id: i64,
     pub output: String,
@@ -109,7 +111,7 @@ impl AcpProtocol {
             session_id: None,
             config_options: Vec::new(),
             modes: None,
-            pending_changes: VecDeque::new(),
+            pending_stages: VecDeque::new(),
             current_change: None,
             next_config_request_id: FIRST_CONFIG_REQUEST_ID,
             output: String::new(),
@@ -130,7 +132,7 @@ impl AcpProtocol {
 
     pub fn handle_message(&mut self, message: Value) -> Vec<ProtocolEffect> {
         if let Some(request) = self.client_request(&message) {
-            return self.handle_server_request(request);
+            return self.handle_server_request(request, &message);
         }
         if self.is_notification(&message) {
             return self.handle_notification(&message);
@@ -283,28 +285,33 @@ impl AcpProtocol {
         };
         self.config_options = response.config_options;
         self.modes = response.modes;
-        match requested_config_changes(
-            &self.config.settings,
-            &self.config_options,
-            self.session_id.as_deref(),
-        ) {
-            Ok(changes) => self.pending_changes = changes,
-            Err(failure) => {
-                self.advance(ProtocolEvent::Fail);
-                return vec![ProtocolEffect::Fail(failure)];
-            }
-        }
+        self.pending_stages = requested_setting_stages(&self.config.settings);
         self.next_config_or_prompt()
     }
 
     pub fn next_config_or_prompt(&mut self) -> Vec<ProtocolEffect> {
-        if let Some(change) = self.pending_changes.pop_front() {
-            let request_id = self.next_config_request_id;
-            self.next_config_request_id += 1;
-            let request = config_request(request_id, self.session_id.as_deref(), &change);
-            self.current_change = Some(change);
-            self.advance(ProtocolEvent::RequestConfig);
-            return vec![ProtocolEffect::Send(request)];
+        // Every stage is planned against the option set the agent reports
+        // *now*: a model switch's `session/set_config_option` response may
+        // replace the advertised options (changing the valid reasoning
+        // efforts), so a stage planned once up front would validate against
+        // a stale catalog. A stage the agent already satisfies emits no
+        // request; a stage the current options do not offer fails the turn.
+        while let Some(stage) = self.pending_stages.pop_front() {
+            match plan_setting(&stage, &self.config_options, self.session_id.as_deref()) {
+                Ok(Some(change)) => {
+                    let request_id = self.next_config_request_id;
+                    self.next_config_request_id += 1;
+                    let request = config_request(request_id, self.session_id.as_deref(), &change);
+                    self.current_change = Some(change);
+                    self.advance(ProtocolEvent::RequestConfig);
+                    return vec![ProtocolEffect::Send(request)];
+                }
+                Ok(None) => {}
+                Err(failure) => {
+                    self.advance(ProtocolEvent::Fail);
+                    return vec![ProtocolEffect::Fail(failure)];
+                }
+            }
         }
         self.current_change = None;
         self.advance(ProtocolEvent::RequestPrompt);
@@ -441,11 +448,18 @@ impl AcpProtocol {
         Vec::new()
     }
 
-    fn handle_server_request(&mut self, request: ProtocolClientRequest) -> Vec<ProtocolEffect> {
+    fn handle_server_request(
+        &mut self,
+        request: ProtocolClientRequest,
+        frame: &Value,
+    ) -> Vec<ProtocolEffect> {
         let method = request.method.as_str();
-        let id = request.id;
+        let id = &request.id;
         if method == "session/request_permission" {
-            if request.session_id.as_deref() != self.session_id.as_deref() {
+            if request.session_id.as_deref() != self.session_id.as_deref()
+                || (self.config.governed_run.is_some()
+                    && (self.session_id.is_none() || self.phase != ProtocolPhase::AwaitPrompt))
+            {
                 self.advance(ProtocolEvent::Fail);
                 return vec![
                     ProtocolEffect::Send(json!({
@@ -462,6 +476,16 @@ impl AcpProtocol {
                         .with_session(self.session_id.as_deref()),
                     ),
                 ];
+            }
+            if let Some(run) = self.config.governed_run.as_deref() {
+                let facts = crate::acp_session_transport::governance::permission_facts(
+                    run,
+                    self.parser.driver_id,
+                    frame,
+                );
+                return vec![ProtocolEffect::AwaitExternalApproval {
+                    request: request.governed_permission(facts),
+                }];
             }
             if self.config.allow_all_authorized
                 && let Some(option_id) = request.allow_once_option

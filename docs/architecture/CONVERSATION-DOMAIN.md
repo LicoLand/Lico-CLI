@@ -8,7 +8,6 @@
 | **Rust Infrastructure** | [RUST-INFRASTRUCTURE-LAYER.md](RUST-INFRASTRUCTURE-LAYER.md) | Database, config, secrets, network, and PTY |
 | **Agent Adapters** | [AGENT-ADAPTERS-ARCHITECTURE.md](AGENT-ADAPTERS-ARCHITECTURE.md) | 13-agent taxonomy & protocol normalization |
 | **Bridge Interaction** | [CLIENT-NATIVE-INTERACTION.md](CLIENT-NATIVE-INTERACTION.md) | Frontend-backend RPC frame contract |
-| **Product Charter** | [PRODUCT.md](../../PRODUCT.md) | Durable one-conversation product destination |
 
 In LicoUp, **Conversation is formally established as an End-to-End Vertical Architecture Slice**, rather than an isolated module tucked inside Rust. It cuts vertically across all four horizontal architectural tiers, connecting user presentation, bridging contracts, domain state machines, infrastructure subsystems, and the native operating system.
 
@@ -474,7 +473,7 @@ applies the Conversation recovery rules.
 `suppressAssistant` (default `false`). It excludes the designated Assistant
 from direct targeting and steering for that message. Rust still derives mentions
 from the committed Event, persists shared history and returns existing attachable
-turns. The [Assistant control](../functionality/ADAPTIVE-FLYWHEEL.md#group-conversation-start)
+turns. The Assistant control
 owns the UI choice; independently bound Flywheel execution is unchanged.
 
 ```mermaid
@@ -758,7 +757,7 @@ waiting bubble is a presentation of existing send/dispatch facts, not a new
 persisted assistant message or a second lifecycle authority. Thinking and tool
 records do not satisfy the first-reply condition. Actual reply text or a real
 terminal outcome ends the wait. The visual and search behavior is owned by the
-[design system](../functionality/DESIGN-SYSTEM.md#conversation-loading-and-hierarchy).
+design system.
 
 ## Peer message identity boundary
 
@@ -771,7 +770,7 @@ forwarder the original author's authority.
 
 Mergeable communication history does not make execution permission, budget admission
 or revocation eventually consistent. These remain decisions of their existing owners.
-[Workflow control](ASSISTANT-WORKFLOW-CONTROL.md) owns effect admission and
+Workflow control owns effect admission and
 [the security boundary](SECURITY-AND-DATA-BOUNDARY.md) owns result settlement after
 revocation. Peer integration must verify these distinctions; local messaging alone is
 not proof of them.

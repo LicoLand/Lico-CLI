@@ -39,6 +39,7 @@ pub(super) const CONVERSATION_SCHEMA_TABLES: &str = "
            preferred_model TEXT, preferred_reasoning_effort TEXT,
            preferred_environment TEXT, preferred_permission_mode TEXT,
            preferred_instructions TEXT, preferred_context_window INTEGER,
+           preferred_source_id TEXT,
            updated_at INTEGER NOT NULL
          );
          CREATE INDEX IF NOT EXISTS membership_profiles_membership_idx
@@ -195,6 +196,8 @@ pub(super) fn validate_current_schema(connection: &mut Connection) -> StoreResul
     // Row-free additive structures are ensured in place: a store already at the
     // current version gains them without a migration and without touching a row.
     connection.execute_batch(admission_keys::TABLE)?;
+    connection.execute_batch(blackboards::TABLE)?;
+    connection.execute_batch(prism::TABLES)?;
     Ok(())
 }
 
@@ -408,7 +411,17 @@ fn validate_owner_contract(connection: &Connection) -> StoreResult<()> {
         None
     };
     for table in &base_tables {
-        if table == "schema_meta" && !actual_tables.contains(table) {
+        // Version 19 predates the optional room table. Validate it if present;
+        // an older file acquires the empty table when the writer opens it.
+        if matches!(
+            table.as_str(),
+            "schema_meta"
+                | "room_blackboards"
+                | "room_blackboard_sections"
+                | "prism_runs"
+                | "prism_wakes"
+        ) && !actual_tables.contains(table)
+        {
             continue;
         }
         licoup_foundation::core::sqlite_contract::validate_table(
@@ -648,6 +661,8 @@ fn upgrade_published_schema(connection: &mut Connection) -> StoreResult<()> {
 
 fn ensure_current_layout(connection: &Connection) -> StoreResult<()> {
     connection.execute_batch(CONVERSATION_SCHEMA_TABLES)?;
+    connection.execute_batch(blackboards::TABLE)?;
+    connection.execute_batch(prism::TABLES)?;
     connection.execute_batch(native_sessions::TABLE)?;
     connection.execute_batch(admission_keys::TABLE)?;
     ensure_column(connection, "event_parts", "execution_kind", "TEXT")?;
@@ -686,6 +701,12 @@ fn ensure_current_layout(connection: &Connection) -> StoreResult<()> {
         "membership_profiles",
         "preferred_context_window",
         "INTEGER",
+    )?;
+    ensure_column(
+        connection,
+        "membership_profiles",
+        "preferred_source_id",
+        "TEXT",
     )?;
     connection.execute_batch("CREATE INDEX IF NOT EXISTS conversation_dispatches_native_provenance_idx
         ON conversation_dispatches(json_extract(native_provenance,'$.agentId'),json_extract(native_provenance,'$.nativeSessionId'))

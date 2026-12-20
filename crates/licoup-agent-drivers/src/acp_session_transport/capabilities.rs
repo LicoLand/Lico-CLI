@@ -3,7 +3,7 @@ use serde_json::Value;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(50);
-pub const CONTROL_ACK_TIMEOUT: Duration = Duration::from_secs(1);
+pub const CONTROL_ACK_TIMEOUT: Duration = Duration::from_secs(5);
 pub const CONTROL_QUEUE_CAPACITY: usize = 4;
 pub const MAX_POOLED_TRANSPORTS: usize = 8;
 pub const MAX_TRACKED_SESSIONS: usize = 1024;

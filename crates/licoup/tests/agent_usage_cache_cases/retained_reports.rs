@@ -1,6 +1,102 @@
 use super::support::*;
 
 #[test]
+fn workspace_report_prefers_full_scan_before_limit_without_hiding_scoped_diagnostics() {
+    let root = temp_dir("workspace-before-diagnostic");
+    let store = ClientStateStore::new(root.clone()).unwrap();
+    let report = |day: u8, agents: &[&str]| {
+        json!({
+            "schemaVersion": 7, "mode": "local-token-usage",
+            "tokenSourceMode": "native-metadata-first-incremental",
+            "generatedAt": format!("2026-07-{day:02}T12:00:00Z"),
+            "summary": {"agentCount":agents.len()},
+            "agents":agents.iter().map(|id| json!({"agentId":id,"history":{}})).collect::<Vec<_>>()
+        })
+    };
+    let mut items = vec![report(1, &["codex", "opencode"])];
+    items.extend((2..=20).map(|day| report(day, &["codex"])));
+    store
+        .write_collection("agent-usage-reports", json!({"items":items}))
+        .unwrap();
+    let mut params = json!({"stateRoot":root,"limit":"1"});
+    let workspace = agent_usage::report(&params).unwrap();
+    assert_eq!(workspace["reports"].as_array().unwrap().len(), 1);
+    assert_eq!(workspace["reports"][0]["summary"]["agentCount"], 2);
+    for key in ["agent", "target"] {
+        params[key] = json!("codex");
+        let scoped = agent_usage::report(&params).unwrap();
+        assert_eq!(scoped["reports"][0]["generatedAt"], "2026-07-20T12:00:00Z");
+        params.as_object_mut().unwrap().remove(key);
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn retained_model_projection_folds_variants_without_rewriting_observations() {
+    let root = temp_dir("retained-model-projection");
+    let store = ClientStateStore::new(root.clone()).unwrap();
+    fs::create_dir_all(root.join("model-registry")).unwrap();
+    fs::write(
+        root.join("model-registry/catalog.json"),
+        json!({
+            "source":"fixture","fetchedAt":"0","skippedEntries":0,
+            "catalog":{"models":{
+                "openai/gpt-6-astra":{"name":"GPT-6 Astra"},
+                "openai/gpt-6-astra-fast":{"name":"GPT-6 Astra Fast"}
+            },"providers":{}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let raw = json!([
+        {"model":"gpt-6-astra-fast","effort":"extra_high","promptTokens":9,"completionTokens":2,"cachedInputTokens":4,"totalTokens":11,"requestCount":1},
+        {"model":"gpt-6-astra","totalTokens":3,"requestCount":1,"extra":"preserve"}
+    ]);
+    let factory = json!([{"model":json!({"id":"custom:chatgpt/gpt-6-astra","providerID":"relay"}).to_string(),"effort":"off","totalTokens":5,"requestCount":1}]);
+    let item = json!({
+        "schemaVersion":7,"mode":"local-token-usage","tokenSourceMode":"native-metadata-first-incremental",
+        "generatedAt":"2026-07-06T12:00:00Z","modelRegistryRevision":"old","summary":{"agentCount":2},
+        "agents":[
+            {"agentId":"codex","history":{"modelTokenUsage":{},"dailyUsage":[{"date":"2026-07-05","rawModelUsage":raw}]}},
+            {"agentId":"factory","history":{"dailyUsage":[{"date":"2026-07-05","rawModelUsage":factory}]}}
+        ]
+    });
+    store
+        .write_collection("agent-usage-reports", json!({"items":[item]}))
+        .unwrap();
+    let params = json!({"stateRoot":root});
+    let first = agent_usage::report(&params).unwrap();
+    let report = &first["reports"][0];
+    assert!(!first["modelRegistryRevision"].as_str().unwrap().is_empty());
+    assert_eq!(
+        report["modelRegistryRevision"],
+        first["modelRegistryRevision"]
+    );
+    let history = &report["agents"][0]["history"];
+    let day = &history["dailyUsage"][0];
+    assert_eq!(day["rawModelUsage"], raw);
+    let primary = &day["modelTokenUsage"]["openai/gpt-6-astra"];
+    assert_eq!(primary["totalTokens"], 14);
+    assert_eq!(primary["variants"]["xhigh+fast"]["cachedInputTokens"], 4);
+    assert_eq!(history["modelTokenUsage"], day["modelTokenUsage"]);
+    assert_eq!(
+        report["agents"][1]["history"]["dailyUsage"][0]["modelTokenUsage"]["openai/gpt-6-astra"]["variants"]
+            ["off"]["totalTokens"],
+        5
+    );
+    let scoped = agent_usage::report(&json!({"stateRoot":root,"agent":"codex"})).unwrap();
+    assert_eq!(scoped["reports"][0], *report);
+    let saved = store.read_collection("agent-usage-reports").unwrap();
+    for (index, expected) in [raw, factory].iter().enumerate() {
+        assert_eq!(
+            &saved["items"][0]["agents"][index]["history"]["dailyUsage"][0]["rawModelUsage"],
+            expected
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn explicit_state_roots_isolate_model_registry_for_fresh_and_retained_usage() {
     let fixture = temp_dir("usage-registry-state-scope");
     let history = fixture.join("history");
@@ -31,6 +127,36 @@ fn explicit_state_roots_isolate_model_registry_for_fresh_and_retained_usage() {
         .unwrap();
     };
     write_catalog(&first, "example/model-1");
+    let portable = first.join("client-state");
+    let portable_scan = agent_usage::scan(&scan_params(&history, &portable)).unwrap();
+    assert!(
+        !portable_scan["modelRegistryRevision"]
+            .as_str()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        portable_scan["agents"][0]["history"]["dailyUsage"][0]["modelTokenUsage"]["example/model-1"]
+            ["totalTokens"],
+        10
+    );
+    let retained = agent_usage::report(&json!({"stateRoot":portable})).unwrap();
+    assert_eq!(
+        retained["modelRegistryRevision"],
+        portable_scan["modelRegistryRevision"]
+    );
+    assert_eq!(
+        retained["reports"][0]["agents"][0]["history"]["dailyUsage"][0]["modelTokenUsage"]["example/model-1"]
+            ["totalTokens"],
+        10
+    );
+    write_catalog(&portable, "example/override");
+    let override_scan = agent_usage::scan(&scan_params(&history, &portable)).unwrap();
+    assert_eq!(
+        override_scan["agents"][0]["history"]["dailyUsage"][0]["modelTokenUsage"]["example/override"]
+            ["totalTokens"],
+        10
+    );
     let first_report = agent_usage::scan(&scan_params(&history, &first)).unwrap();
     assert_eq!(
         first_report["agents"][0]["history"]["dailyUsage"][0]["modelTokenUsage"]["example/model-1"]

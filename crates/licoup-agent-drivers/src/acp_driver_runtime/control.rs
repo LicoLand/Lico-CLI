@@ -12,7 +12,7 @@ use std::time::Duration;
 
 const MAX_ACTIVE_TURNS: usize = 128;
 const CONTROL_QUEUE_CAPACITY: usize = 8;
-const CONTROL_ACK_TIMEOUT: Duration = Duration::from_secs(1);
+const CONTROL_ACK_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ControlDisposition {
@@ -48,6 +48,7 @@ pub struct ActiveAcpControl {
     sender: SyncSender<ControlRequest>,
     receiver: Receiver<ControlRequest>,
     binding: Option<Binding>,
+    pub(super) cancelled: bool,
 }
 
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
@@ -66,6 +67,7 @@ impl ActiveAcpControl {
             sender,
             receiver,
             binding: None,
+            cancelled: false,
         }
     }
 
@@ -127,6 +129,7 @@ impl ActiveAcpControl {
                     let written = protocol_session_id
                         .and_then(|session_id| acp::cancel_notification(session_id).ok())
                         .is_some_and(|notification| write_message(stdin, &notification).is_ok());
+                    self.cancelled |= written;
                     let _ = acknowledged.send(written);
                     if !written && protocol_session_id.is_some() {
                         return Err(std::io::Error::other(

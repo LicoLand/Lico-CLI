@@ -85,6 +85,7 @@
 pub mod carrier;
 pub mod catalog;
 pub mod host;
+pub mod host_bridge;
 pub mod identity;
 pub mod invocation;
 pub mod isolation;
@@ -101,6 +102,11 @@ pub use catalog::{
     CatalogEpoch, CatalogProfile, CatalogProfileStatus, CatalogSnapshot, SessionOwner,
 };
 pub use host::ExtensionHost;
+pub use host_bridge::{
+    CollaborationRunsOutcome, HostAgentExecutor, HostBridgeActionOutcome,
+    HostBridgeCatalogPermissions, HostBridgeCatalogPlugin, HostBridgeOpenOutcome,
+    HostBridgeSupervisor, PermissionDecisionKind, PermissionDecisionRecord, UnifiedAgentExecutor,
+};
 pub use identity::HostIncarnation;
 pub use invocation::{AdmittedInvocation, HookTicket, InvocationBinding, InvocationOutcome};
 pub use journal::{

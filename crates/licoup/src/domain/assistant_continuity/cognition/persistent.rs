@@ -254,7 +254,9 @@ pub(crate) fn compose_admitted_turn_params(
     if let (Some(field), Some(guidance)) = (delivery.field, delivery.guidance) {
         params[field] = json!(guidance);
     }
-    if let Some(role) = native_role.as_ref() {
+    if let Some(role) = native_role.as_ref()
+        && !crate::domain::native_roles::is_virtual_agent_reference(&role.id)
+    {
         params["runtimeAgent"] = json!(role.slug);
     }
     apply_admitted_runtime_fields(
@@ -296,6 +298,22 @@ pub(crate) fn apply_admitted_runtime_fields(
     }
     if let Some(context_window) = profile.and_then(|intent| intent.preferred_context_window) {
         params["contextWindow"] = json!(context_window);
+    }
+    if let Some(source_id) = profile
+        .and_then(|intent| intent.preferred_source_id.as_deref())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        params["sourceId"] = json!(source_id);
+    }
+    if let Some(va_selector) = profile.and_then(|intent| {
+        intent
+            .skill_references
+            .iter()
+            .find(|item| crate::domain::native_roles::is_virtual_agent_reference(item))
+            .map(String::as_str)
+    }) {
+        params["virtualAgentSelector"] = json!(va_selector);
     }
     if let Ok(Some(binding)) = store.private_runtime_binding(conversation_id, membership_id) {
         if !binding.runtime_session_id.trim().is_empty() {

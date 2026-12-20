@@ -66,6 +66,10 @@ pub(super) fn provider_label_from_provider_id(provider_id: &str) -> Option<Strin
         "anthropic" | "claude" => "Anthropic".to_string(),
         "chatgpt" | "openai" => "OpenAI".to_string(),
         "deepseek" => "DeepSeek".to_string(),
+        "factory" => "Factory".to_string(),
+        // Factory's user-configured OpenAI-compatible custom models carry
+        // this provider id; the raw string is not a readable group label.
+        "generic-chat-completion-api" => "Custom".to_string(),
         "gemini" | "google" => "Google".to_string(),
         "kilo" => "Kilo".to_string(),
         "kimi" | "moonshot" => "Moonshot".to_string(),

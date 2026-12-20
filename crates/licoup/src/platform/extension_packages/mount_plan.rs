@@ -70,7 +70,10 @@ const fn component_resource_format(_component: &CompositionComponent) -> Option<
 /// A contribution that needs a profile outside this set is preserved and not
 /// mounted, and the decision names why. The list is explicit rather than
 /// derived: a client that serves a profile states it.
-pub const SERVED_PROFILES: [&str; 0] = [];
+pub const SERVED_PROFILES: [&str; 2] = [
+    ExtensionProfile::DeclarativeUi.id(),
+    ExtensionProfile::HostBridge.id(),
+];
 
 /// The action names this client registered a handler for.
 ///
@@ -84,7 +87,8 @@ pub const HOST_ACTIONS: [&str; 0] = [];
 ///
 /// A resource view naming a format outside this set is refused locally and
 /// preserved, never drawn as another format.
-pub const HOST_RESOURCE_VIEW_FORMATS: [&str; 0] = [];
+pub const HOST_RESOURCE_VIEW_FORMATS: [&str; 2] =
+    licoup_extension_contracts::ui::RESOURCE_VIEW_FORMATS;
 
 /// One contribution the plan publishes.
 ///
@@ -338,7 +342,7 @@ pub fn plan_generation_mount_with_actions(
                 component,
                 served,
                 &profiles,
-                HOST_RESOURCE_VIEW_FORMATS,
+                &HOST_RESOURCE_VIEW_FORMATS,
                 host_actions,
             ));
         }
@@ -365,7 +369,7 @@ fn decide(
     component: &CompositionComponent,
     generation_served: bool,
     profiles: &[ExtensionProfile],
-    available_formats: [&'static str; 0],
+    available_formats: &[&'static str],
     host_actions: &[&str],
 ) -> MountDecision {
     let contribution = contribution(component);
@@ -542,6 +546,18 @@ pub fn publish_mount_plan(
     replace_file_atomically(&mount_plan_path(data_home), &text)
 }
 
+/// Plan mount decisions for declared UI contributions against the profiles and
+/// resource-view formats this host serves.
+pub fn plan_contributions_mount<'a>(
+    contributions: &'a [Contribution],
+) -> Vec<licoup_extension_contracts::ui::Mount<'a>> {
+    let profiles: Vec<ExtensionProfile> = SERVED_PROFILES
+        .iter()
+        .filter_map(|id| ExtensionProfile::from_id(id))
+        .collect();
+    plan_mount_with_resource_formats(contributions, &profiles, &HOST_RESOURCE_VIEW_FORMATS)
+}
+
 /// The document this host published, or `None` while it published none.
 ///
 /// A document that is not this format, not this version, or not readable as one
@@ -559,4 +575,30 @@ pub fn read_published_mount_plan(data_home: &Path) -> Result<Option<Value>, Appl
         return Err(refusal("mount_plan_invalid", MOUNT_PLAN_STAGE).with_field("document"));
     }
     Ok(Some(document))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use licoup_extension_contracts::ui::PAGE_RESOURCE_V1;
+    use licoup_extension_contracts::wire;
+
+    #[test]
+    fn page_resource_and_host_bridge_contributions_mount_cleanly() {
+        let contributions = [Contribution {
+            schema: wire::UI.to_owned(),
+            id: "example.plugin.workflow/page".to_owned(),
+            kind: ContributionKind::ResourceView,
+            title: "Workflow".to_owned(),
+            required_profile: Some(ExtensionProfile::HostBridge.id().to_owned()),
+            resource_ref: Some("example.resource/page".to_owned()),
+            action_ref: None,
+            resource_format: Some(PAGE_RESOURCE_V1.to_owned()),
+            fields: Vec::new(),
+            series: Vec::new(),
+        }];
+        let mounts = plan_contributions_mount(&contributions);
+        assert_eq!(mounts.len(), 1);
+        assert!(mounts[0].is_mounted());
+    }
 }

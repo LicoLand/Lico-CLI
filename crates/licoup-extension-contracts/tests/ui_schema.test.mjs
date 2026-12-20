@@ -17,12 +17,21 @@ const manifestSchema = JSON.parse(fs.readFileSync(
   "utf8",
 ));
 
+const pageResourceSchema = JSON.parse(fs.readFileSync(
+  new URL("../../../schemas/extensions/page-resource.schema.json", import.meta.url),
+  "utf8",
+));
+
 function validator() {
   return new Ajv2020({ strict: true, allErrors: true }).compile(schema);
 }
 
 function manifestValidator() {
   return new Ajv2020({ strict: true, allErrors: true }).compile(manifestSchema);
+}
+
+function pageResourceValidator() {
+  return new Ajv2020({ strict: true, allErrors: true }).compile(pageResourceSchema);
 }
 
 const base = {
@@ -79,6 +88,7 @@ test("existing primitives and versioned resource views remain declarable", () =>
     { ...base, kind: "navigation" },
     { ...base, kind: "metric-panel", series: [{ metric: "example.metric.latency", label: "Latency", unit: "ms" }] },
     { ...base, kind: "resource-view", resourceRef: "example.resource.graph", resourceFormat: "licoup.ui.graph-resource.v1" },
+    { ...base, kind: "resource-view", resourceRef: "example.resource.page", resourceFormat: "licoup.ui.page-resource.v1", requiredProfile: "host-bridge" },
     // Unknown formats remain data; actual host capability decides mounting.
     { ...base, kind: "resource-view", resourceFormat: "example.future-format.v2" },
   ]) assert.equal(validate(contribution), true, JSON.stringify(validate.errors));
@@ -278,4 +288,62 @@ test("the published schema refuses every shape a conversion declaration must not
   // Restoring the document restores admission: what the previous assertions
   // observed is the mutation, not a validator that refuses everything.
   assert.equal(validate(sampleManifest()), true, JSON.stringify(validate.errors));
+});
+
+test("the published page-resource schema compiles in strict mode and validates bounded page documents", () => {
+  const validate = pageResourceValidator();
+  assert.equal(typeof validate, "function");
+
+  const validPage = {
+    schema: "licoup.ui.page-resource.v1",
+    pluginId: "example.plugin.workflow",
+    generation: 1,
+    title: "Workflow Overview",
+    badgeCount: 3,
+    banner: {
+      tone: "info",
+      title: "Ready",
+      detail: "Connected to host bridge",
+      actions: [{ id: "refresh", label: "Refresh", style: "secondary" }],
+    },
+    sections: [
+      {
+        kind: "summary",
+        id: "overview",
+        title: "Overview",
+        items: [{ label: "State", value: "Healthy", tone: "success" }],
+      },
+      {
+        kind: "table",
+        id: "items",
+        title: "Queue",
+        columns: [{ key: "name", label: "Name" }],
+        rows: [{
+          id: "row-1",
+          cells: { name: "Task A" },
+          badge: { label: "Pending", tone: "warning" },
+          actions: [{ id: "run", label: "Run", style: "primary", targetId: "row-1" }],
+        }],
+      },
+      {
+        kind: "progress",
+        id: "steps",
+        title: "Progress",
+        steps: [{ id: "s1", label: "Prepare", status: "succeeded" }],
+      },
+      {
+        kind: "settings",
+        id: "settings",
+        title: "Plugin Settings",
+        fields: [
+          { id: "auto", label: "Auto", type: "boolean", value: true, actionId: "toggle-auto" },
+          { id: "mode", label: "Mode", type: "select", value: "fast", options: [{ value: "fast", label: "Fast" }] },
+        ],
+        submitActionId: "save",
+      },
+    ],
+  };
+  assert.equal(validate(validPage), true, JSON.stringify(validate.errors));
+  assert.equal(validate({ ...validPage, script: "evil()" }), false);
+  assert.equal(validate({ ...validPage, schema: "licoup.ui.page-resource.v2" }), false);
 });

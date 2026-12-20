@@ -1,5 +1,6 @@
 //! The product binding for Registrar's single-binary service lifecycle.
 use crate::{
+    McpApplication,
     application::{SubagentMcpApplication, production_application, server_definition},
     private_state,
 };
@@ -13,6 +14,11 @@ fn service_spec() -> Result<EmbeddedServiceSpec<SubagentMcpApplication>> {
     private_state::configure_writer()?;
     let app = production_application()?;
     let callers = app.caller_providers();
+    let room_effects = licoup_application::room::CAPABILITIES
+        .iter()
+        .filter(|descriptor| descriptor.effect && app.has_tool(descriptor.name))
+        .map(|descriptor| descriptor.name.to_owned())
+        .collect::<Vec<_>>();
     let mut spec = EmbeddedServiceSpec::new(app, server_definition(), callers);
     spec.context_headers = vec![
         ContextField::new(
@@ -30,6 +36,11 @@ fn service_spec() -> Result<EmbeddedServiceSpec<SubagentMcpApplication>> {
             "x-licoup-parent-dispatch-id",
             "LICOUP_MCP_PARENT_DISPATCH_ID",
         )?,
+        ContextField::new(
+            "prismRunLineage",
+            "x-licoup-prism-run-lineage",
+            "PRISM_RUN_LINEAGE",
+        )?,
     ];
     // Cancellation both changes native state (never replay it) and has a
     // reserved control slot independent of ordinary tool admissions.
@@ -40,6 +51,7 @@ fn service_spec() -> Result<EmbeddedServiceSpec<SubagentMcpApplication>> {
     ]
     .map(String::from)
     .into();
+    spec.effect_tools.extend(room_effects);
     spec.control_tools.push("lico_subagent_cancel".into());
     Ok(spec)
 }

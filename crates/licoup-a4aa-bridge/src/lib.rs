@@ -9,7 +9,21 @@ pub use a4aa::{
 pub use a4aa::{
     AgentEvent, CliTurn, CliTurnOutcome, Direction, Observer, SharedObserver, StreamMode,
 };
+pub use a4aa::{PermissionOps, PermissionRequest, ReviewCapability, ReviewOps};
 pub use a4aa::{card, dialect, discovery, hostenv, protocol_selector, runtime, transport};
+
+pub mod prism_artifacts;
+pub mod prism_hooks;
+pub mod profile_custody;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OperatorError {
+    Unavailable,
+    ScopeDenied,
+    RevisionMismatch,
+    Budget,
+    CleanupPending,
+}
 
 use a4aa::EnvPolicy;
 use std::{path::Path, time::Duration};
@@ -36,6 +50,17 @@ pub fn spec_for(agent_id: &str) -> Option<AgentSpec> {
 /// The card's mechanism dialect.
 pub fn dialect_for(agent_id: &str) -> Option<&'static Dialect> {
     upstream(agent_id).map(|(_, _, dialect)| dialect)
+}
+
+/// The shared ACP permission operator over raw JSON-RPC frames.
+pub fn permission_ops() -> &'static dyn PermissionOps {
+    a4aa::permission::operator()
+}
+
+/// The published agent card as the restricted fresh, tool-disabled review
+/// operator, when the target has a card.
+pub fn review_ops_for(agent_id: &str) -> Option<&'static dyn ReviewOps> {
+    card_for(agent_id).map(|card| card as &'static dyn ReviewOps)
 }
 
 fn host_env() -> EnvPolicy {
@@ -96,6 +121,15 @@ pub fn probe_model_catalog(
         return Ok(ModelProbe::Absent);
     };
     let route = declared_model_route(card);
+    if matches!(route, ModelCatalog::RpcMethod("session/new"))
+        && !matches!(spec.lane, LaneSpec::Acp { .. })
+        && let Some(acp_spec) = card
+            .specs()
+            .into_iter()
+            .find(|candidate| matches!(candidate.lane, LaneSpec::Acp { .. }))
+    {
+        spec = acp_spec;
+    }
     let cwd = match route {
         ModelCatalog::None => return Ok(ModelProbe::Absent),
         ModelCatalog::CliArgs(_) => ".".into(),

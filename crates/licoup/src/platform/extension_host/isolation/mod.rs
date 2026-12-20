@@ -79,7 +79,7 @@
 
 mod capability;
 mod carrier;
-mod confinement;
+pub(crate) mod confinement;
 mod declaration;
 mod limits;
 mod package_program;

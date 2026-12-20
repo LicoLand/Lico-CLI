@@ -7,10 +7,12 @@ use super::continuity::{
 };
 use super::errors::{ProtocolFailure, failure_requires_transport_reset};
 use super::events::ConversationTransportEvent as TransportEvent;
+use super::governance::{Approvals, run_id};
 use super::io::write_message;
 use super::protocol::{ProtocolEffect, ProtocolOutcome, SessionProtocol};
 use super::supervision::PersistentTransport;
 use licoup_agent_targets::platform::virtual_machine::SshRuntimeConnection;
+use licoup_foundation::platform::process_supervisor::launch_context::McpLaunchScope;
 use serde_json::Value;
 use std::path::Path;
 use std::sync::Arc;
@@ -43,6 +45,9 @@ pub fn execute(
     {
         return RunResult::failed(failure, started_at, None, false, false);
     }
+    let governed_run = run_id(params);
+    let scope = McpLaunchScope::from_params(params);
+    let isolated = scope.isolated();
     let managed = match acquire_transport(
         driver,
         executable,
@@ -51,6 +56,8 @@ pub fn execute(
         max_stdout,
         max_stderr,
         runtime_connection,
+        scope,
+        &config.turn_id,
     ) {
         Ok(managed) => managed,
         Err(failure) => return RunResult::failed(failure, started_at, None, false, false),
@@ -77,6 +84,7 @@ pub fn execute(
         None => transport.raw_observer.bind_current(),
     };
     let mut protocol = SessionProtocol::new_ready(config, driver.driver_id);
+    protocol.governed_run = governed_run;
     // An empty value is an internal "session/open in progress" marker. It lets
     // cleanup interrupt a new turn before Hermes has returned its native ID.
     set_active_session(&managed, Some(protocol.config.requested_session_id.clone()));
@@ -113,8 +121,13 @@ pub fn execute(
         .is_some_and(failure_requires_transport_reset);
     drop(transport);
 
+    if isolated {
+        remove_transport(&managed, true);
+    }
     if let Some(outcome) = outcome {
-        register_session(&outcome.session_id, &managed);
+        if !isolated {
+            register_session(&outcome.session_id, &managed);
+        }
         return RunResult {
             ok: true,
             output: outcome.output,
@@ -138,7 +151,7 @@ pub fn execute(
             "protocol",
         )
     });
-    if reset_transport {
+    if reset_transport && !isolated {
         remove_transport(&managed, true);
     }
     RunResult::failed(
@@ -158,6 +171,7 @@ fn run_protocol_loop(
     max_stdout: Option<usize>,
 ) -> (Option<ProtocolOutcome>, Option<ProtocolFailure>, bool) {
     let mut observed_bytes = 0usize;
+    let mut approvals = Approvals::default();
     loop {
         if let Some(failure) = handle_control_requests(transport, protocol) {
             return (None, Some(failure), false);
@@ -175,6 +189,7 @@ fn run_protocol_loop(
         }
         let now = Instant::now();
         if deadline.is_some_and(|deadline| now >= deadline) {
+            let _ = approvals.drain(true, |message| write_message(&mut transport.stdin, message));
             let mut failure = protocol.failure_with_ids(
                 "hermes_acp_timeout",
                 "Hermes ACP timed out before the turn completed.",
@@ -182,6 +197,13 @@ fn run_protocol_loop(
             );
             failure.turn_status = Some("timeout".to_string());
             return (None, Some(failure), false);
+        }
+        match approvals.drain(protocol.cancelled, |message| {
+            write_message(&mut transport.stdin, message)
+        }) {
+            Ok(true) => protocol.interaction_failure = Some(interaction_failure(protocol)),
+            Ok(false) => {}
+            Err(_) => return (None, Some(write_failure(protocol)), false),
         }
         let wait = deadline
             .map(|deadline| (deadline - now).min(PROCESS_POLL_INTERVAL))
@@ -218,6 +240,9 @@ fn run_protocol_loop(
                             }
                         }
                         ProtocolEffect::Complete(outcome) => {
+                            if approvals.is_pending() {
+                                return (None, Some(interaction_failure(protocol)), false);
+                            }
                             return (Some(outcome), None, false);
                         }
                         ProtocolEffect::Fail(failure) => {
@@ -229,6 +254,31 @@ fn run_protocol_loop(
                             option_id,
                             requested_tools,
                         } => {
+                            if let Some(run) = &protocol.governed_run {
+                                let request = crate::ProtocolPermissionRequest {
+                                    id: request_id,
+                                    method: "session/request_permission".to_owned(),
+                                    session_id: protocol.session_id.clone(),
+                                    display_summary,
+                                    option_id,
+                                    requested_tools,
+                                };
+                                if let Some(denial) = approvals.submit(
+                                    run,
+                                    &protocol.config.turn_id,
+                                    protocol.session_id.as_deref().unwrap_or_default(),
+                                    request,
+                                    &line,
+                                    protocol.cancelled,
+                                ) {
+                                    protocol.interaction_failure =
+                                        Some(interaction_failure(protocol));
+                                    if write_message(&mut transport.stdin, &denial).is_err() {
+                                        return (None, Some(write_failure(protocol)), false);
+                                    }
+                                }
+                                continue;
+                            }
                             match await_external_approval(
                                 transport,
                                 protocol,
@@ -290,4 +340,20 @@ fn run_protocol_loop(
             Err(RecvTimeoutError::Timeout) => {}
         }
     }
+}
+
+fn interaction_failure(protocol: &SessionProtocol) -> ProtocolFailure {
+    ProtocolFailure::user_interaction(
+        "session/request_permission",
+        protocol.session_id.as_deref(),
+        Some(&protocol.config.turn_id),
+    )
+}
+
+fn write_failure(protocol: &SessionProtocol) -> ProtocolFailure {
+    protocol.failure_with_ids(
+        "hermes_acp_write_failed",
+        "Hermes ACP stopped accepting protocol messages.",
+        "protocol/write",
+    )
 }

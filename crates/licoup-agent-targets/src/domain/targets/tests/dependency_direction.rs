@@ -18,7 +18,7 @@ const DOWNWARD_DEPENDENCIES: &[&str] = &[
     "a4aa",
     "licoup-foundation",
     "licoup-client-state",
-    "licoup-agent-deepseek",
+    "licoup-agent-lico-core",
 ];
 
 fn path_dependency_names(manifest: &str) -> Vec<String> {

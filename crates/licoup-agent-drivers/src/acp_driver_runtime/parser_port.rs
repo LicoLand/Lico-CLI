@@ -46,9 +46,35 @@ pub struct ProtocolClientRequest {
     pub method: String,
     /// The session the request belongs to, when the frame names one.
     pub session_id: Option<String>,
-    /// The option id the frame offers for a one-time approval, when it offers
-    /// exactly one.
+    /// Legacy autonomous selection. Some dialects also return a generic allow.
     pub allow_once_option: Option<String>,
+}
+
+/// A trusted operator's redacted facts for this already decoded frame. Unlike
+/// legacy selectors, `option_id` must identify an unambiguous allow-once grant.
+pub type GovernedPermissionReader = fn(&str, &Value) -> Option<ProtocolPermissionRequest>;
+
+impl ProtocolClientRequest {
+    pub(crate) fn governed_permission(
+        self,
+        facts: Option<ProtocolPermissionRequest>,
+    ) -> ProtocolPermissionRequest {
+        if let Some(request) = facts
+            && request.id == self.id
+            && request.session_id == self.session_id
+            && request.method == self.method
+        {
+            return request;
+        }
+        ProtocolPermissionRequest {
+            id: self.id,
+            method: self.method,
+            session_id: self.session_id,
+            display_summary: String::new(),
+            option_id: None,
+            requested_tools: Vec::new(),
+        }
+    }
 }
 
 /// A permission request one Agent's frame dialect reports.

@@ -8,14 +8,9 @@ use std::sync::{Arc, Mutex};
 pub const PROTOCOL_REVISION: &str = "2025-06-18";
 pub const SERVER_NAME: &str = "lico-up-subagents";
 pub const SERVER_VERSION: &str = "0.14.0";
-pub const MAX_MCP_FRAME_BYTES: usize = 64 * 1024;
-pub const REMOTE_TOOL_NAMES: &[&str] = &[
-    "lico_subagents_list",
-    "lico_subagent_probe",
-    "lico_subagent_delegate",
-    "lico_subagent_continue",
-    "lico_subagent_cancel",
-];
+pub use crate::MAX_MCP_FRAME_BYTES;
+pub use crate::tool_catalog::REMOTE_TOOL_NAMES;
+use crate::tool_catalog::admitted_catalog;
 pub const TOOL_NAMES: &[&str] = REMOTE_TOOL_NAMES;
 
 pub fn server_definition() -> McpServerDefinition {
@@ -34,6 +29,7 @@ pub struct CallerContext {
     pub conversation_id: Option<String>,
     pub membership_id: Option<String>,
     pub parent_dispatch_id: Option<String>,
+    pub prism_run_lineage: Option<String>,
     pub authenticated: bool,
 }
 
@@ -44,6 +40,7 @@ impl From<fairliny_registrar::CallerContext> for CallerContext {
             conversation_id: caller.attributes.remove("conversationId"),
             membership_id: caller.attributes.remove("membershipId"),
             parent_dispatch_id: caller.attributes.remove("parentDispatchId"),
+            prism_run_lineage: caller.attributes.remove("prismRunLineage"),
             authenticated: caller.authenticated,
         }
     }
@@ -63,6 +60,7 @@ impl CliClient {
             .ok_or_else(|| anyhow!("mcp_cli_binary_required"))?;
         let mut child = Command::new(binary)
             .args(["serve", "--stdio"])
+            .env_remove("PRISM_RUN_LINEAGE")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -158,26 +156,6 @@ pub fn production_application() -> Result<SubagentMcpApplication> {
     })
 }
 
-fn admitted_catalog(value: &Value) -> Result<Vec<Value>> {
-    let tools = value
-        .get("tools")
-        .and_then(Value::as_array)
-        .ok_or_else(|| anyhow!("mcp_cli_catalog_invalid"))?;
-    REMOTE_TOOL_NAMES
-        .iter()
-        .map(|name| {
-            let mut matches = tools.iter().filter(|tool| tool["name"] == *name);
-            let tool = matches
-                .next()
-                .filter(|tool| tool["inputSchema"].is_object())
-                .ok_or_else(|| anyhow!("mcp_cli_catalog_invalid"))?;
-            if matches.next().is_some() {
-                return Err(anyhow!("mcp_cli_catalog_invalid"));
-            }
-            Ok(tool.clone())
-        })
-        .collect()
-}
 impl SubagentMcpApplication {
     pub fn caller_providers(&self) -> Vec<String> {
         self.callers.as_ref().clone()
@@ -189,15 +167,16 @@ impl McpApplication for SubagentMcpApplication {
         self.catalog.as_ref().clone()
     }
     fn has_tool(&self, name: &str) -> bool {
-        REMOTE_TOOL_NAMES.contains(&name)
+        self.catalog.iter().any(|tool| tool["name"] == name)
     }
     fn validate_tool_arguments(&self, name: &str, arguments: &Map<String, Value>) -> bool {
-        REMOTE_TOOL_NAMES.contains(&name)
-            && self
-                .catalog
-                .iter()
-                .find(|tool| tool["name"] == name)
-                .is_some_and(|tool| valid_arguments(&tool["inputSchema"], arguments))
+        if let Some(descriptor) = licoup_application::room::RoomCapability::by_name(name) {
+            return self.has_tool(name) && descriptor.accepts(arguments, false);
+        }
+        self.catalog
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .is_some_and(|tool| valid_arguments(&tool["inputSchema"], arguments))
     }
     fn call_tool(
         &self,
@@ -226,10 +205,18 @@ impl SubagentMcpApplication {
         name: &str,
         arguments: &Map<String, Value>,
     ) -> Result<Value, McpApplicationError> {
-        if !caller.authenticated || !REMOTE_TOOL_NAMES.contains(&name) {
+        if !caller.authenticated || !self.has_tool(name) {
             return Err(McpApplicationError::permanent(
                 "remote_operation_not_allowed",
                 "admission",
+            ));
+        }
+        if let Some(descriptor) = licoup_application::room::RoomCapability::by_name(name)
+            && !descriptor.accepts(arguments, false)
+        {
+            return Err(McpApplicationError::permanent(
+                "invalid_request",
+                "schema/validate",
             ));
         }
         let request = cli_invocation(name, arguments, caller);
@@ -286,6 +273,11 @@ fn cli_invocation(name: &str, arguments: &Map<String, Value>, caller: &CallerCon
         &mut scope,
         "parentDispatchId",
         caller.parent_dispatch_id.as_ref(),
+    );
+    insert_optional(
+        &mut scope,
+        "prismRunLineage",
+        caller.prism_run_lineage.as_ref(),
     );
     json!({"name": name, "arguments": arguments, "caller": scope})
 }
@@ -354,6 +346,7 @@ mod tests {
             conversation_id: None,
             membership_id: None,
             parent_dispatch_id: None,
+            prism_run_lineage: None,
             authenticated: true,
         };
         let request = cli_invocation("lico_subagents_list", &Map::new(), &unscoped);
@@ -372,6 +365,7 @@ mod tests {
                 ("conversationId".into(), "conversation:one".into()),
                 ("membershipId".into(), "membership:worker".into()),
                 ("parentDispatchId".into(), "dispatch:parent".into()),
+                ("prismRunLineage".into(), "opaque:1".into()),
             ]
             .into(),
             authenticated: true,
@@ -389,28 +383,105 @@ mod tests {
                 "conversationId": "conversation:one",
                 "membershipId": "membership:worker",
                 "parentDispatchId": "dispatch:parent",
+                "prismRunLineage": "opaque:1",
             })
         );
-        assert_eq!(request["arguments"]["prompt"], "ordinary text");
+        assert_eq!(request["arguments"], json!({"prompt":"ordinary text"}));
         assert!(request["caller"].get("authenticated").is_none());
     }
 
     #[test]
-    fn only_complete_subagents_operations_are_remotely_admitted() {
-        let tools = REMOTE_TOOL_NAMES
-            .iter()
-            .chain(["lico_assistant_profiles", "conversation.execute"].iter())
-            .map(|name| json!({"name":name,"inputSchema":{"type":"object"}}))
-            .collect::<Vec<_>>();
+    fn untrusted_scope_and_legacy_inspection_cannot_reach_the_cli() {
+        let app = SubagentMcpApplication {
+            clients: Default::default(),
+            control: Default::default(),
+            callers: Default::default(),
+            catalog: Arc::new(
+                licoup_application::room::CAPABILITIES
+                    .iter()
+                    .map(|d| d.tool())
+                    .collect(),
+            ),
+        };
+        let mut caller = CallerContext {
+            provider_id: "fixture".into(),
+            conversation_id: Some("room:1".into()),
+            membership_id: Some("seat:1".into()),
+            parent_dispatch_id: None,
+            prism_run_lineage: Some("opaque:1".into()),
+            authenticated: false,
+        };
+        let inspect = "lico_prism_sandbox_inspect";
+        let mut arguments = Map::from_iter([("sandboxId".to_owned(), json!("box:1"))]);
+        assert_eq!(
+            app.invoke_native(&caller, inspect, &arguments)
+                .unwrap_err()
+                .code,
+            "remote_operation_not_allowed"
+        );
+        caller.authenticated = true;
+        arguments.insert("verifyArgs".to_owned(), json!(["check"]));
+        assert!(!app.validate_tool_arguments(inspect, &arguments));
+        assert!(app.validate_tool_arguments("lico_prism_sandbox_verify", &arguments));
+        assert_eq!(
+            app.invoke_native(&caller, inspect, &arguments)
+                .unwrap_err()
+                .code,
+            "invalid_request"
+        );
+    }
+
+    #[test]
+    fn closed_catalogs_require_the_complete_advertised_room_family() {
+        let mut tools:Vec<Value>=crate::tool_catalog::SUBAGENT_NAMES.iter().chain(["lico_assistant_profiles","conversation.execute"].iter())
+            .map(|name|json!({"name":name,"inputSchema":{"type":"object","properties":{},"additionalProperties":false}})).collect();
+        assert_eq!(admitted_catalog(&json!({"tools":tools})).unwrap().len(), 5);
+        let mut partial = tools.clone();
+        partial.push(licoup_application::room::CAPABILITIES[0].tool());
+        assert!(admitted_catalog(&json!({"tools":partial})).is_err());
+        tools.extend(
+            licoup_application::room::CAPABILITIES
+                .iter()
+                .map(|descriptor| descriptor.tool()),
+        );
         let catalog = admitted_catalog(&json!({"tools":tools})).unwrap();
-        assert_eq!(catalog.len(), 5);
+        let rooms = catalog
+            .iter()
+            .filter_map(|entry| {
+                licoup_application::room::RoomCapability::by_name(entry["name"].as_str()?)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(rooms.len(), 13);
+        assert_eq!(rooms.iter().filter(|room| !room.effect).count(), 6);
         assert_eq!(
             catalog
                 .iter()
-                .map(|v| v["name"].as_str().unwrap())
+                .map(|entry| entry["name"].as_str().unwrap())
                 .collect::<Vec<_>>(),
             REMOTE_TOOL_NAMES
         );
+        let mut invalid = json!({"tools":tools});
+        invalid["tools"][0]["inputSchema"]["additionalProperties"] = json!(true);
+        assert!(admitted_catalog(&invalid).is_err());
+        let mut mixed = tools.clone();
+        let verify = mixed
+            .iter_mut()
+            .find(|tool| tool["name"] == "lico_prism_sandbox_verify")
+            .unwrap();
+        verify["effect"] = json!(false);
+        assert!(admitted_catalog(&json!({"tools":mixed})).is_err());
+        let mut mixed = tools.clone();
+        let inspect = mixed
+            .iter_mut()
+            .find(|tool| tool["name"] == "lico_prism_sandbox_inspect")
+            .unwrap();
+        inspect["inputSchema"]["properties"]["verifyArgs"] = json!({"type":"array"});
+        assert!(admitted_catalog(&json!({"tools":mixed})).is_err());
+        let mut unknown = tools.clone();
+        unknown.push(json!({"name":"lico_prism_unknown"}));
+        assert!(admitted_catalog(&json!({"tools":unknown})).is_err());
+        tools.push(tools.last().unwrap().clone());
+        assert!(admitted_catalog(&json!({"tools":tools})).is_err());
         assert!(admitted_catalog(&json!({"tools":[]})).is_err());
     }
 }

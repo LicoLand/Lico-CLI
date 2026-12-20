@@ -42,6 +42,20 @@ impl PersistentConversationRuntime {
                 );
             }
         }
+        if let Some(object) = event.as_object_mut() {
+            object.insert(
+                "turnHandle".to_owned(),
+                Value::String(turn.scope.dispatch_id.clone()),
+            );
+            object.insert(
+                "conversationId".to_owned(),
+                Value::String(turn.scope.conversation_id.clone()),
+            );
+            object.insert(
+                "membershipId".to_owned(),
+                Value::String(turn.scope.membership_id.clone()),
+            );
+        }
         if !ConversationStore::runtime_frame_commits_cursor(&event) {
             let mut state = turn.state.lock().expect("turn state lock");
             turn.store.append_runtime_local_frame(&turn.scope, &event)?;
@@ -66,19 +80,7 @@ impl PersistentConversationRuntime {
         let mut state = turn.state.lock().expect("turn state lock");
         let cursor = state.high_water + 1;
         if let Some(object) = event.as_object_mut() {
-            object.insert(
-                "turnHandle".to_owned(),
-                Value::String(turn.scope.dispatch_id.clone()),
-            );
-            object.insert(
-                "conversationId".to_owned(),
-                Value::String(turn.scope.conversation_id.clone()),
-            );
             object.insert("cursor".to_owned(), Value::from(cursor));
-            object.insert(
-                "membershipId".to_owned(),
-                Value::String(turn.scope.membership_id.clone()),
-            );
         }
         turn.store
             .append_runtime_frame(&turn.scope, cursor, &event)?;
@@ -322,6 +324,8 @@ impl PersistentConversationRuntime {
             persisted_state,
             turn.admitted_assistant_turn,
         ));
+        let continuation_dir = persistent_state.continuation_dir.take();
+        let prism_wake = persistent_state.prism_wake;
         turn.changed.notify_all();
         drop(persistent_state);
         // The delegated PersistentTurn settled: deliver the single completion
@@ -337,14 +341,21 @@ impl PersistentConversationRuntime {
                 persisted_state,
                 &callback_payload,
             );
-            if let Some(hook) = inner
-                .settlement_hook
-                .lock()
-                .ok()
-                .and_then(|guard| guard.clone())
+            // A Prism notice is not user ingress or a continuity goal.
+            if !prism_wake
+                && let Some(hook) = inner
+                    .settlement_hook
+                    .lock()
+                    .ok()
+                    .and_then(|guard| guard.clone())
             {
                 let _ = hook(&turn.scope.conversation_id, &callback_payload);
             }
+            Self { inner }.start_next_boundary_turn(
+                &turn.scope.conversation_id,
+                &turn.scope.membership_id,
+                continuation_dir,
+            );
         }
         Ok(())
     }
@@ -520,9 +531,16 @@ impl PersistentConversationRuntime {
         let mut state = turn.state.lock().expect("turn state lock");
         if state.terminal.is_none() {
             state.terminal = Some(terminal);
+            let continuation_dir = state.continuation_dir.take();
             turn.changed.notify_all();
+            drop(state);
             if let Some(inner) = turn.runtime.upgrade() {
                 inner.turns_changed.notify_all();
+                Self { inner }.start_next_boundary_turn(
+                    &turn.scope.conversation_id,
+                    &turn.scope.membership_id,
+                    continuation_dir,
+                );
             }
         }
     }

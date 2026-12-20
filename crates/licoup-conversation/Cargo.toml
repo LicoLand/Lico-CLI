@@ -12,15 +12,27 @@ test-counters = []
 
 [dependencies]
 anyhow.workspace = true
+aor.workspace = true
+aor-close.workspace = true
+aor-decision.workspace = true
+aor-dispatch.workspace = true
+aor-handoff.workspace = true
+aor-payload.workspace = true
+aor-resource.workspace = true
+aor-verify.workspace = true
+aor-wait.workspace = true
+licoup-application.workspace = true
 licoup-foundation.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+telostate.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
 proptest = "1.7"
+tempfile.workspace = true
 
 [build-dependencies]
 licoup-state-machine-codegen.workspace = true

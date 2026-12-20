@@ -19,6 +19,7 @@ fn direct_turn_params_carry_image_attachment_references() {
         is_assistant: false,
         preferred_model: None,
         preferred_reasoning_effort: None,
+        preferred_source_id: None,
         preferred_permission_mode: None,
         preferred_instructions: None,
         preferred_context_window: None,
@@ -27,7 +28,7 @@ fn direct_turn_params_carry_image_attachment_references() {
         working_directory: None,
     };
     assert!(
-        direct_turn_params(&context)
+        direct_turn_params(&context, None)
             .unwrap()
             .get("attachments")
             .is_none()
@@ -42,7 +43,7 @@ fn direct_turn_params_carry_image_attachment_references() {
             byte_size: 12,
         },
     }];
-    let params = direct_turn_params(&context).unwrap();
+    let params = direct_turn_params(&context, None).unwrap();
     assert_eq!(
         params["attachments"],
         json!([{
@@ -71,6 +72,7 @@ fn assistant_boundary_continuation_keeps_guidance_private_and_user_text_exact() 
         is_assistant: true,
         preferred_model: None,
         preferred_reasoning_effort: None,
+        preferred_source_id: None,
         preferred_permission_mode: None,
         preferred_instructions: None,
         preferred_context_window: None,
@@ -79,7 +81,7 @@ fn assistant_boundary_continuation_keeps_guidance_private_and_user_text_exact() 
         working_directory: None,
     };
 
-    let params = direct_turn_params(&context).unwrap();
+    let params = direct_turn_params(&context, None).unwrap();
     let text = params["text"].as_str().unwrap();
     assert_eq!(text, "exact user-authored text");
     let instructions = context.private_instructions().unwrap();
@@ -88,7 +90,7 @@ fn assistant_boundary_continuation_keeps_guidance_private_and_user_text_exact() 
 
     let mut ordinary = context;
     ordinary.is_assistant = false;
-    let ordinary_params = direct_turn_params(&ordinary).unwrap();
+    let ordinary_params = direct_turn_params(&ordinary, None).unwrap();
     assert_eq!(
         ordinary_params["text"].as_str().unwrap(),
         "exact user-authored text"
@@ -113,6 +115,7 @@ fn direct_turn_params_pass_profile_reasoning_effort() {
         is_assistant: false,
         preferred_model: Some("opus-5".to_owned()),
         preferred_reasoning_effort: Some("xhigh".to_owned()),
+        preferred_source_id: None,
         preferred_permission_mode: None,
         preferred_instructions: None,
         preferred_context_window: None,
@@ -120,19 +123,96 @@ fn direct_turn_params_pass_profile_reasoning_effort() {
         runtime_conversation_path: None,
         working_directory: None,
     };
-    let params = direct_turn_params(&context).unwrap();
+    let params = direct_turn_params(&context, None).unwrap();
     assert_eq!(params["model"], "opus-5");
     assert_eq!(params["reasoningEffort"], "xhigh");
     assert_eq!(params["timeoutMs"], 0);
     assert!(params.get("timeoutUnbounded").is_none());
+    assert!(params.get("sourceId").is_none());
 
     let empty = DirectTurnExecutionContext {
         preferred_model: None,
         preferred_reasoning_effort: None,
+        preferred_source_id: None,
         ..context
     };
-    let empty_params = direct_turn_params(&empty).unwrap();
+    let empty_params = direct_turn_params(&empty, None).unwrap();
     assert!(empty_params.get("reasoningEffort").is_none());
+}
+
+#[test]
+fn boundary_dispatch_keeps_one_off_settings_separate_from_saved_profile() {
+    let runtime = runtime(1);
+    let store = &runtime.inner.store;
+    let fixture = subagent_fixture(store);
+    let id = fixture.conversation_id;
+    let seat = fixture.target_membership;
+    let room = store.get(&id).unwrap();
+    let agent = room
+        .memberships
+        .iter()
+        .find(|m| m.id == seat)
+        .unwrap()
+        .principal
+        .clone();
+    let owner = &room
+        .memberships
+        .iter()
+        .find(|m| m.principal.kind == PrincipalKind::Human)
+        .unwrap()
+        .id;
+    let prefs = licoup_conversation::ProfileIntentUpdate {
+        preferred_model: Some("saved".into()),
+        preferred_reasoning_effort: Some("low".into()),
+        ..Default::default()
+    };
+    store
+        .admit_specialist(&id, None, agent, &prefs, None)
+        .unwrap();
+    store
+        .set_subagent_binding(&id, &seat, Some("native-session"), None)
+        .unwrap();
+    let saved = store.membership_profile(&seat).unwrap();
+    let service = ConversationService::from_store(store.clone());
+    for (mention, expected_model, expected_effort) in [
+        (
+            json!([{"agentId":"target-agent","model":"once","reasoningEffort":"high"}]),
+            "once",
+            Some("high"),
+        ),
+        (
+            json!([{"agentId":"target-agent","model":"other","reasoningEffort":""}]),
+            "other",
+            None,
+        ),
+        (json!([]), "saved", Some("low")),
+    ] {
+        let post=service.execute(json!({"action":"conversation.message.post","conversationId":id,"authorMembershipId":owner,
+            "content":"follow-up","mentions":mention})).unwrap();
+        let event = post["event"]["id"].as_str().unwrap();
+        store
+            .enqueue_mention_turns(&id, event, std::slice::from_ref(&seat))
+            .unwrap();
+        let context = store
+            .claim_next_pending_direct_turn(&id, &seat)
+            .unwrap()
+            .unwrap();
+        let params = runtime.resolve_dispatch_params(&direct_turn_params(&context, None).unwrap());
+        assert_eq!(params["model"], expected_model);
+        assert_eq!(
+            params.get("reasoningEffort").and_then(Value::as_str),
+            expected_effort
+        );
+        if expected_effort.is_none() {
+            assert!(params.get("reasoningEffort").is_none());
+        }
+        assert!(params.get("variant").is_none() && params.get("reasoning_effort").is_none());
+        assert_eq!(params["sessionId"], "native-session");
+        assert_eq!(store.membership_profile(&seat).unwrap(), saved);
+        store
+            .fail_direct_turn_unless_dispatched(&context.turn.id, "fixture settled")
+            .unwrap();
+    }
 }
 
 #[test]
@@ -227,7 +307,7 @@ fn record_event_does_not_advance_cursor_for_user_speech_frames() {
             "text": "synthetic prompt"
         }))
         .unwrap();
-    PersistentConversationRuntime::record_event(
+    let live_event = PersistentConversationRuntime::record_event(
         &turn,
         json!({
             "event": licoup_conversation::projection::USER_MESSAGE_EVENT_KIND,
@@ -237,6 +317,23 @@ fn record_event_does_not_advance_cursor_for_user_speech_frames() {
         }),
     )
     .unwrap();
+    assert_eq!(
+        live_event["turnHandle"].as_str(),
+        Some(turn.scope.dispatch_id.as_str()),
+        "user-speech live frame must carry dispatch turnHandle so clients do not re-scope the turn"
+    );
+    assert_eq!(
+        live_event["conversationId"].as_str(),
+        Some(turn.scope.conversation_id.as_str())
+    );
+    assert_eq!(
+        live_event["membershipId"].as_str(),
+        Some(turn.scope.membership_id.as_str())
+    );
+    assert!(
+        live_event.get("cursor").is_none(),
+        "user-speech must not carry a replay cursor"
+    );
     assert_eq!(
         turn.state.lock().unwrap().high_water,
         0,

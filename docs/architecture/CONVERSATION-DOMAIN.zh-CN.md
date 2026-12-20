@@ -7,7 +7,6 @@
 | **Rust 基础设施层** | [RUST-INFRASTRUCTURE-LAYER.zh-CN.md](RUST-INFRASTRUCTURE-LAYER.zh-CN.md) | 数据库、动态配置、密钥管理、网络与 PTY 规范 |
 | **智能体适配器** | [AGENT-ADAPTERS-ARCHITECTURE.zh-CN.md](AGENT-ADAPTERS-ARCHITECTURE.zh-CN.md) | 13 驱动分类、标准与私有协议归一化 |
 | **桥接协议规范** | [CLIENT-NATIVE-INTERACTION.md](CLIENT-NATIVE-INTERACTION.md) | 前后端 RPC 协议格式与帧规范 |
-| **产品定义** | [PRODUCT.zh-CN.md](../../PRODUCT.zh-CN.md) | 长期「一个 Conversation」产品目标与理念 |
 
 在 LicoUp 中，**Conversation（智能体对话）被正式确立为一个端到端的垂直业务架构（End-to-End Vertical Architecture Slice）**，而非仅仅局限于 Rust 内部的一个孤立模块。它自上而下纵向贯穿四个水平架构层级，连接用户交互、通信协议、领域状态机、基础设施与底层操作系统。
 
@@ -456,7 +455,7 @@ Rust 对话 store 是持久化记录和已提交事件的权威来源。界面�
 `conversation.dispatch.after-post` 还接收可选布尔值 `suppressAssistant`（默认
 `false`），为该消息排除指定 Assistant 的直接派发和 steer。Rust 仍从已提交 Event
 解析 mention、保留共享历史并返回已有可附着 turn。
-[Assistant 控件](../functionality/ADAPTIVE-FLYWHEEL.md#group-conversation-start)
+Assistant 控件
 负责此界面选择；独立绑定的 Flywheel 执行保持原有语义。
 
 ```mermaid
@@ -693,7 +692,7 @@ host 重启或 registry 淘汰后仍可读取。若保留的非终态 dispatch �
 前端依据既有发送或 dispatch 事实，在正文到达前展示等待气泡；它不是新持久化的
 assistant 消息，也不是第二套生命周期权威。思考或工具记录不算首段回复正文。
 真实回复文字或终态结束等待。视觉与搜索交互由
-[设计系统](../functionality/DESIGN-SYSTEM.md#conversation-loading-and-hierarchy) 定义。
+设计系统 定义。
 
 ## Peer 消息身份边界
 
@@ -702,6 +701,6 @@ assistant 消息，也不是第二套生命周期权威。思考或工具记录�
 同步和恢复不得复活删除内容，也不能使转发者取得原作者权限。
 
 通信历史可合并，不代表执行权限、预算准入和撤权可最终一致；它们仍由既有属主裁决。
-[工作流控制](ASSISTANT-WORKFLOW-CONTROL.zh-CN.md) 拥有效果接纳，
+工作流控制 拥有效果接纳，
 [安全边界](SECURITY-AND-DATA-BOUNDARY.zh-CN.md) 拥有撤权后的结果结算。
 端点集成须验证这些区分，本地消息可用不能代替其证明。

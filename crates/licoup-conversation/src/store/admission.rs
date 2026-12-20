@@ -43,6 +43,8 @@ pub enum LocalWorkKind {
     ConversationDispatch,
     /// A Subagent dispatch claim this host granted and has not settled.
     SubagentClaim,
+    PrismRun,
+    PrismWake,
 }
 
 impl LocalWorkKind {
@@ -53,6 +55,8 @@ impl LocalWorkKind {
             Self::DirectTurn => "direct-turn",
             Self::ConversationDispatch => "conversation-dispatch",
             Self::SubagentClaim => "subagent-claim",
+            Self::PrismRun => "prism-run",
+            Self::PrismWake => "prism-wake",
         }
     }
 }
@@ -186,6 +190,13 @@ pub(super) fn unfinished_local_work(
     } else {
         String::new()
     };
+    let mut prism = String::new();
+    if table_exists(connection, "prism_runs")? {
+        prism.push_str(" UNION ALL SELECT 'prism-run',conversation_id,id,state FROM prism_runs WHERE settled_at IS NULL OR cleanup_pending=1");
+    }
+    if table_exists(connection, "prism_wakes")? {
+        prism.push_str(" UNION ALL SELECT 'prism-wake',conversation_id,run_id,status FROM prism_wakes WHERE status IN ('pending','assigned')");
+    }
     let sql = format!(
         "SELECT kind, conversation_id, identity, state FROM (
            SELECT '{event_kind}' AS kind, conversation_id AS conversation_id,
@@ -201,6 +212,7 @@ pub(super) fn unfinished_local_work(
              FROM conversation_dispatches
             WHERE state IN ({dispatch_states})
            {claims}
+           {prism}
          )
          ORDER BY kind, conversation_id, identity
          LIMIT {limit}",
@@ -234,6 +246,8 @@ pub(super) fn unfinished_local_work(
                 "direct-turn" => LocalWorkKind::DirectTurn,
                 "conversation-dispatch" => LocalWorkKind::ConversationDispatch,
                 "subagent-claim" => LocalWorkKind::SubagentClaim,
+                "prism-run" => LocalWorkKind::PrismRun,
+                "prism-wake" => LocalWorkKind::PrismWake,
                 // The reader wrote the discriminator, so an unknown one is a
                 // programming error rather than data.
                 other => return Err(anyhow!("local_work_kind_unknown: {other}")),

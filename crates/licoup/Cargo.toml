@@ -26,6 +26,23 @@ balance-detector.workspace = true
 # this host records into.
 acativa = "0.2.0"
 licoup-agent-targets.workspace = true
+licoup-a4aa-bridge.workspace = true
+a4aa.workspace = true
+a4aa-antigravity.workspace = true
+a4aa-claude.workspace = true
+a4aa-codex.workspace = true
+a4aa-copilot.workspace = true
+a4aa-devin.workspace = true
+a4aa-dsh.workspace = true
+a4aa-factory.workspace = true
+a4aa-hermes.workspace = true
+a4aa-kilo-code.workspace = true
+a4aa-kimi-code.workspace = true
+a4aa-open-claw.workspace = true
+a4aa-opencode.workspace = true
+a4aa-pi.workspace = true
+ahe.workspace = true
+licoup-agent-lico-core.workspace = true
 licoup-model-catalog.workspace = true
 licoup-platform-bridges.workspace = true
 licoup-agent-adapters.workspace = true
@@ -34,34 +51,6 @@ licoup-agent-adapter-sdk.workspace = true
 # the work-context seam and the protocol engines. This host composes it and
 # answers its ports; the crate never reaches back into the host.
 licoup-agent-drivers.workspace = true
-# The Codex adapter package. Composition names it for its parser
-# registration and its turn-event port while the extension host's binary
-# route is completed by the agent-execution port.
-licoup-agent-codex.workspace = true
-# The Claude Code adapter package. Composition names it for its parser
-# registration and its replay arm while the extension host's binary route is
-# completed by the agent-execution port, and the client's Claude Code process
-# half reads the protocol from it rather than keeping a second copy.
-licoup-agent-claude-code.workspace = true
-# The Copilot adapter package. Composition names it for its parser
-# registration, its ACP frame dialect and its driver declaration while the
-# extension host's binary route is completed by the agent-execution port.
-licoup-agent-copilot.workspace = true
-# The Pi adapter package. Composition names it for its parser registration and
-# its turn-event port while the extension host's binary route is completed by
-# the agent-execution port.
-licoup-agent-pi.workspace = true
-# The Antigravity adapter package. Composition names it for its parser
-# registration and its ports while the extension host's binary route is
-# completed by the agent-execution port.
-licoup-agent-antigravity.workspace = true
-# The DeepSeek Harness adapter package. Composition names it for its parser
-# registration, its replay arm and the session-log reader that replaced the
-# Node worker, while the extension host's binary route is completed by the
-# agent-execution port.
-licoup-agent-deepseek.workspace = true
-licoup-agent-devin.workspace = true
-licoup-agent-factory.workspace = true
 # Agent Context Operators: the ACOP codecs own persisted-session decoding
 # for every adapter backed by an a4aa store card. Local path deps during
 # development; the published versions replace them at release time.
@@ -79,30 +68,11 @@ acop-kimi-code = { workspace = true }
 acop-openclaw = { workspace = true }
 acop-opencode = { workspace = true }
 acop-pi = { workspace = true }
-# The Kimi Code adapter package. Composition names it for its ACP frame
-# dialect, its parser registration and its replay arm while the extension
-# host's binary route is completed by the agent-execution port.
-licoup-agent-kimi = { workspace = true, features = ["test-support"] }
-# The Hermes adapter package. Composition names it for its persistent ACP frame
-# dialect, its parser registration and its replay arm while the client still
-# composes Hermes' process half.
-licoup-agent-hermes = { workspace = true, features = ["test-support"] }
-# The Kilo Code adapter package. Composition names it for its parser
-# registration, its endpoint policy and its host ports while the extension
-# host's binary route is completed by the agent-execution port.
-licoup-agent-kilo.workspace = true
 # The Lico Agent adapter package. Composition names it for its parser
 # registration, its replay arm and its RPC driver — the launch, the supervised
-# stdio exchange and the sealed Plan profile — while this host answers the two
-# ports that driver asks: whether a new execution is admitted, and the platform
-# sandbox primitive its Plan turns run under.
+# stdio exchange and the sealed Plan profile — while this host answers the
+# platform sandbox primitive its Plan turns run under.
 licoup-agent-lico-agent.workspace = true
-licoup-agent-openclaw.workspace = true
-# The OpenCode adapter package. Composition names it for its serve driver — the
-# declaration, the session protocol, the turn and its endpoint policy — and this
-# host answers the ports that driver asks: the serve engine, the consumer its
-# events reach and the admission decision its turn may not make for itself.
-licoup-agent-opencode.workspace = true
 licoup-agent-runtime.workspace = true
 licoup-application.workspace = true
 licoup-project.workspace = true
@@ -203,15 +173,6 @@ licoup-conversation = { workspace = true, features = ["test-counters"] }
 # dependency.
 licoup-agent-targets = { workspace = true, features = ["test-support"] }
 licoup-agent-drivers = { workspace = true, features = ["test-support"] }
-# The Copilot package's replay arm drives the shared ACP reducer, so this host's
-# test build asks the package for the surface that arm is compiled behind —
-# exactly as it asks `licoup-agent-drivers` above for the reducer itself.
-licoup-agent-copilot = { workspace = true, features = ["test-support"] }
-# The Devin and Factory packages compile their replay arms behind the same
-# test-support surface, so the host's test build asks for it exactly as it
-# does for Copilot above.
-licoup-agent-devin = { workspace = true, features = ["test-support"] }
-licoup-agent-factory = { workspace = true, features = ["test-support"] }
 licoup-private-gateway.workspace = true
 licoup-foundation = { workspace = true, features = ["test-support"] }
 # Compressed DeepSeek Harness session fixtures: the decoder lives in the

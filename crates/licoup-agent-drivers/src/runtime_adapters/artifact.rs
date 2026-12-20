@@ -47,6 +47,20 @@ pub fn runtime_executable(
     adapter: RuntimeAdapter,
     requested: &str,
 ) -> Result<String, RuntimeAdapterError> {
+    runtime_executable_for_source(port, adapter, requested, None)
+}
+
+/// The launcher's executable resolution, honoring a per-binding runtime
+/// source. A binding naming a declared source (`desktop-app`, `cli`, …)
+/// launches that source's executable; a missing, stale or unresolvable
+/// binding falls back to the default — the highest-priority healthy source
+/// the plain chain already prefers.
+pub fn runtime_executable_for_source(
+    port: &licoup_agent_targets::port::AgentTargetPort,
+    adapter: RuntimeAdapter,
+    requested: &str,
+    source_id: Option<&str>,
+) -> Result<String, RuntimeAdapterError> {
     // `agent run` belongs to this host. It has no external discovery profile
     // and must not resolve through a caller's binary hint or a cached install.
     if adapter == RuntimeAdapter::LicoAgent {
@@ -55,7 +69,18 @@ pub fn runtime_executable(
             .and_then(|path| path.into_os_string().into_string().ok())
             .ok_or(RuntimeAdapterError::ExecutableUnavailable);
     }
-    runtime_executable_with_discovery(
+    if let Some(source_id) = source_id.map(str::trim).filter(|id| !id.is_empty())
+        && let Some(executable) =
+            licoup_agent_targets::domain::targets::available_runtime_executable_for_source(
+                port,
+                adapter.id(),
+                source_id,
+            )
+        && let Some(resolved) = executable.into_os_string().into_string().ok()
+    {
+        return Ok(resolved);
+    }
+    let resolved = runtime_executable_with_discovery(
         adapter,
         requested,
         |target| {
@@ -64,7 +89,18 @@ pub fn runtime_executable(
         },
         licoup_agent_targets::domain::targets::agent_cli_executable,
         |target| licoup_agent_targets::domain::targets::available_runtime_executable(port, target),
-    )
+    )?;
+    #[cfg(target_os = "macos")]
+    if adapter == RuntimeAdapter::Codex
+        && let Some(native) =
+            licoup_agent_targets::domain::targets::native_codex_executable(Path::new(&resolved))
+    {
+        return native
+            .into_os_string()
+            .into_string()
+            .map_err(|_| RuntimeAdapterError::ExecutableUnavailable);
+    }
+    Ok(resolved)
 }
 
 pub(super) fn runtime_executable_with_discovery(

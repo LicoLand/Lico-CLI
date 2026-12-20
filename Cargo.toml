@@ -9,20 +9,8 @@ members = [
     "crates/licoup-a4aa-bridge",
     "crates/licoup-agent-adapter-sdk",
     "crates/licoup-agent-drivers",
-    "crates/licoup-agent-codex",
-    "crates/licoup-agent-claude-code",
-    "crates/licoup-agent-copilot",
-    "crates/licoup-agent-pi",
-    "crates/licoup-agent-antigravity",
-    "crates/licoup-agent-deepseek",
-    "crates/licoup-agent-devin",
-    "crates/licoup-agent-factory",
-    "crates/licoup-agent-kimi",
-    "crates/licoup-agent-hermes",
-    "crates/licoup-agent-kilo",
+    "crates/licoup-agent-lico-core",
     "crates/licoup-agent-lico-agent",
-    "crates/licoup-agent-openclaw",
-    "crates/licoup-agent-opencode",
     "crates/licoup-platform-bridges",
     "crates/licoup-agent-adapters",
     "crates/licoup-agent-runtime",
@@ -42,7 +30,7 @@ members = [
 resolver = "3"
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.95.0"
 repository = "https://github.com/LicoLand/LicoUp-CLI.git"
@@ -50,67 +38,67 @@ license = "AGPL-3.0-or-later"
 
 [workspace.dependencies]
 # Internal publishable crates, pinned to the workspace version.
-lico-catalog-convergence = { path = "crates/lico-catalog-convergence", version = "=0.4.0" }
-licoup-a4aa-bridge = { path = "crates/licoup-a4aa-bridge", version = "=0.4.0" }
-licoup = { path = "crates/licoup", version = "=0.4.0" }
-licoup-agent-adapter-sdk = { path = "crates/licoup-agent-adapter-sdk", version = "=0.4.0" }
-licoup-agent-adapters = { path = "crates/licoup-agent-adapters", version = "=0.4.0" }
-licoup-agent-antigravity = { path = "crates/licoup-agent-antigravity", version = "=0.4.0" }
-licoup-agent-claude-code = { path = "crates/licoup-agent-claude-code", version = "=0.4.0" }
-licoup-agent-codex = { path = "crates/licoup-agent-codex", version = "=0.4.0" }
-licoup-agent-copilot = { path = "crates/licoup-agent-copilot", version = "=0.4.0" }
-licoup-agent-deepseek = { path = "crates/licoup-agent-deepseek", version = "=0.4.0" }
-licoup-agent-devin = { path = "crates/licoup-agent-devin", version = "=0.4.0" }
-licoup-agent-drivers = { path = "crates/licoup-agent-drivers", version = "=0.4.0" }
-licoup-agent-factory = { path = "crates/licoup-agent-factory", version = "=0.4.0" }
-licoup-agent-hermes = { path = "crates/licoup-agent-hermes", version = "=0.4.0" }
-licoup-agent-kilo = { path = "crates/licoup-agent-kilo", version = "=0.4.0" }
-licoup-agent-kimi = { path = "crates/licoup-agent-kimi", version = "=0.4.0" }
-licoup-agent-lico-agent = { path = "crates/licoup-agent-lico-agent", version = "=0.4.0" }
-licoup-agent-openclaw = { path = "crates/licoup-agent-openclaw", version = "=0.4.0" }
-licoup-agent-opencode = { path = "crates/licoup-agent-opencode", version = "=0.4.0" }
-licoup-agent-pi = { path = "crates/licoup-agent-pi", version = "=0.4.0" }
-licoup-agent-runtime = { path = "crates/licoup-agent-runtime", version = "=0.4.0" }
-licoup-agent-targets = { path = "crates/licoup-agent-targets", version = "=0.4.0" }
-licoup-application = { path = "crates/licoup-application", version = "=0.4.0" }
-licoup-client-state = { path = "crates/licoup-client-state", version = "=0.4.0" }
-licoup-conversation = { path = "crates/licoup-conversation", version = "=0.4.0" }
-licoup-extension-contracts = { path = "crates/licoup-extension-contracts", version = "=0.4.0" }
-licoup-foundation = { path = "crates/licoup-foundation", version = "=0.4.0" }
-licoup-model-catalog = { path = "crates/licoup-model-catalog", version = "=0.4.0" }
-licoup-platform-bridges = { path = "crates/licoup-platform-bridges", version = "=0.4.0" }
-licoup-private-gateway = { path = "crates/licoup-private-gateway", version = "=0.4.0" }
-licoup-project = { path = "crates/licoup-project", version = "=0.4.0" }
-licoup-public-gateway = { path = "crates/licoup-public-gateway", version = "=0.4.0", default-features = false }
-licoup-state-machine-codegen = { path = "crates/licoup-state-machine-codegen", version = "=0.4.0" }
-licoup-workflow = { path = "crates/licoup-workflow", version = "=0.4.0" }
-licoup-workflow-runtime = { path = "crates/licoup-workflow-runtime", version = "=0.4.0" }
-licoup-workflow-store = { path = "crates/licoup-workflow-store", version = "=0.4.0" }
+lico-catalog-convergence = { path = "crates/lico-catalog-convergence", version = "=0.5.0" }
+licoup-a4aa-bridge = { path = "crates/licoup-a4aa-bridge", version = "=0.5.0" }
+licoup = { path = "crates/licoup", version = "=0.5.0" }
+licoup-agent-adapter-sdk = { path = "crates/licoup-agent-adapter-sdk", version = "=0.5.0" }
+licoup-agent-adapters = { path = "crates/licoup-agent-adapters", version = "=0.5.0" }
+licoup-agent-drivers = { path = "crates/licoup-agent-drivers", version = "=0.5.0" }
+licoup-agent-lico-core = { path = "crates/licoup-agent-lico-core", version = "=0.5.0" }
+licoup-agent-lico-agent = { path = "crates/licoup-agent-lico-agent", version = "=0.5.0" }
+licoup-agent-runtime = { path = "crates/licoup-agent-runtime", version = "=0.5.0" }
+licoup-agent-targets = { path = "crates/licoup-agent-targets", version = "=0.5.0" }
+licoup-application = { path = "crates/licoup-application", version = "=0.5.0" }
+licoup-client-state = { path = "crates/licoup-client-state", version = "=0.5.0" }
+licoup-conversation = { path = "crates/licoup-conversation", version = "=0.5.0" }
+licoup-extension-contracts = { path = "crates/licoup-extension-contracts", version = "=0.5.0" }
+licoup-foundation = { path = "crates/licoup-foundation", version = "=0.5.0" }
+licoup-model-catalog = { path = "crates/licoup-model-catalog", version = "=0.5.0" }
+licoup-platform-bridges = { path = "crates/licoup-platform-bridges", version = "=0.5.0" }
+licoup-private-gateway = { path = "crates/licoup-private-gateway", version = "=0.5.0" }
+licoup-project = { path = "crates/licoup-project", version = "=0.5.0" }
+licoup-public-gateway = { path = "crates/licoup-public-gateway", version = "=0.5.0", default-features = false }
+licoup-state-machine-codegen = { path = "crates/licoup-state-machine-codegen", version = "=0.5.0" }
+licoup-workflow = { path = "crates/licoup-workflow", version = "=0.5.0" }
+licoup-workflow-runtime = { path = "crates/licoup-workflow-runtime", version = "=0.5.0" }
+licoup-workflow-store = { path = "crates/licoup-workflow-store", version = "=0.5.0" }
 # One canonical version per shared dependency. Members reference these via
 # `workspace = true`; keep direct-dependency generations in one place.
 #
 # Published a4aa crates are pinned to exact registry versions with checksums
 # recorded in Cargo.lock.
-a4aa = "=0.5.2"
-a4aa-dialects = "=0.5.1"
+a4aa = "=0.6.0"
+a4aa-dialects = "=0.6.0"
 # The per-Agent A4AA dialect descriptors. An adapter crate reads its published
 # card, launch spec and mechanism surfaces as a build dependency, so the facts
 # it compiles against have one owner and cannot be retyped here.
-a4aa-claude = "=0.5.0"
-a4aa-codex = "=0.5.0"
-a4aa-copilot = "=0.5.0"
-a4aa-dsh = "=0.5.0"
-a4aa-antigravity = "=0.5.0"
-a4aa-command-code = "=0.5.1"
-a4aa-devin = "=0.5.1"
-a4aa-factory = "=0.5.1"
-a4aa-grok = "=0.5.0"
-a4aa-hermes = "=0.5.0"
-a4aa-kilo-code = "=0.5.0"
-a4aa-kimi-code = "=0.5.0"
-a4aa-open-claw = "=0.5.0"
-a4aa-opencode = "=0.5.0"
-a4aa-pi = "=0.5.0"
+a4aa-claude = "=0.6.0"
+a4aa-codex = "=0.6.0"
+a4aa-copilot = "=0.6.0"
+a4aa-dsh = "=0.6.0"
+a4aa-antigravity = "=0.6.0"
+a4aa-devin = "=0.6.0"
+a4aa-factory = "=0.6.0"
+a4aa-hermes = "=0.6.0"
+a4aa-kilo-code = "=0.6.0"
+a4aa-kimi-code = "=0.6.0"
+a4aa-open-claw = "=0.6.0"
+a4aa-opencode = "=0.6.0"
+a4aa-pi = "=0.6.0"
+agents-with-profiles = { version = "=0.3.0", default-features = false, features = ["dialects", "presets"] }
+virtual-agent = "=0.2.0"
+telostate = "=0.1.0"
+aor = "=0.3.0"
+aor-close = "=0.3.0"
+aor-decision = "=0.3.0"
+aor-dispatch = "=0.3.0"
+aor-handoff = "=0.3.0"
+aor-payload = "=0.3.0"
+aor-resource = "=0.3.0"
+aor-verify = "=0.3.0"
+aor-wait = "=0.3.0"
+# The hook domain engine consumes the A4AA hook operators.
+ahe = "=0.2.0"
 # Pin a4mp to the exact release fairliny-gateway binds so adapter, wire, and
 # canonical types resolve to one crate version across the workspace.
 a4mp = { version = "=0.4.0", default-features = false }
@@ -118,21 +106,22 @@ a4mp = { version = "=0.4.0", default-features = false }
 # contract, dialect, and product binding share one crate version.
 a4mc = "=0.1.0"
 a4mc-telegram = "=0.1.0"
-acop = "=0.2.1"
-acop-antigravity = "=0.2.1"
-acop-claude = "=0.2.1"
-acop-codex = "=0.2.1"
-acop-copilot = "=0.2.1"
-acop-devin = "=0.2.1"
-acop-dsh = "=0.2.1"
-acop-factory = "=0.2.1"
-acop-hermes = "=0.2.1"
-acop-kilo-code = "=0.2.1"
-acop-kimi-code = "=0.2.1"
-acop-openclaw = "=0.2.1"
-acop-opencode = "=0.2.1"
-acop-pi = "=0.2.1"
+acop = "=0.3.0"
+acop-antigravity = "=0.3.0"
+acop-claude = "=0.3.0"
+acop-codex = "=0.3.0"
+acop-copilot = "=0.3.0"
+acop-devin = "=0.3.0"
+acop-dsh = "=0.3.0"
+acop-factory = "=0.3.0"
+acop-hermes = "=0.3.0"
+acop-kilo-code = "=0.3.0"
+acop-kimi-code = "=0.3.0"
+acop-openclaw = "=0.3.0"
+acop-opencode = "=0.3.0"
+acop-pi = "=0.3.0"
 acop-usage-source = "=0.3.0"
+acop-usage-core = "=0.1.0"
 credential-lease = "=0.3.0"
 credential-lease-keychain = "=0.1.0"
 fairliny-gateway = "=0.1.0"

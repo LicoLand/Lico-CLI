@@ -90,10 +90,11 @@ fn execute_with_connector(
     // observer and never cancels the separately owned PersistentTurn.
     let mut response = Vec::with_capacity(1024);
     BufReader::new(stream)
-        .take(FRAME_LIMIT as u64 + 1)
+        .take(CONVERSATION_PROTOCOL_MAX_RESPONSE_BYTES as u64 + 1)
         .read_until(b'\n', &mut response)
         .map_err(|_| anyhow!("subagent_transport_failed"))?;
-    if response.last() != Some(&b'\n') || response.len() > FRAME_LIMIT {
+    if response.last() != Some(&b'\n') || response.len() > CONVERSATION_PROTOCOL_MAX_RESPONSE_BYTES
+    {
         return Err(anyhow!("subagent_transport_invalid_response"));
     }
     let frame: Value = serde_json::from_slice(&response)
@@ -147,7 +148,9 @@ fn stable_error_code(code: Option<&str>) -> &'static str {
         Some("persistent_conversation_transport_required") => {
             "persistent_conversation_transport_required"
         }
-        _ => "subagent_transport_failed",
+        other => other
+            .and_then(licoup_application::room::error_code)
+            .unwrap_or("subagent_transport_failed"),
     }
 }
 

@@ -1,7 +1,7 @@
 # LicoUp CLI
 
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue?style=flat-square)](LICENSE)
-[![Version: 0.4.0](https://img.shields.io/badge/version-0.4.0-e9bc4c?style=flat-square)](https://github.com/LicoLand/LicoUp-CLI/releases/latest)
+[![Version: 0.5.0](https://img.shields.io/badge/version-0.5.0-e9bc4c?style=flat-square)](https://github.com/LicoLand/LicoUp-CLI/releases/latest)
 [![Rust: 1.95.0](https://img.shields.io/badge/rust-1.95.0-3a2d84?style=flat-square)](rust-toolchain.toml)
 
 LicoUp CLI is the standalone command-line client and native Rust engine behind the `licoup` program and its process entry points. It owns the Rust workspace for LicoUp: the client kernel, local state and conversation stores, agent adapters, model catalog and quota inspection, gateways, workflow and collaboration runtimes, and publishable crates.
@@ -13,8 +13,8 @@ The Flutter desktop client lives in [LicoUp](https://github.com/LicoLand/LicoUp)
 Download the latest release archive and its `.sha256` digest from [GitHub Releases](https://github.com/LicoLand/LicoUp-CLI/releases/latest), verify the checksum, and place `licoup` on your `PATH`:
 
 ```sh
-shasum -a 256 -c licoup-0.4.0-aarch64-apple-darwin.tar.gz.sha256
-tar -xzf licoup-0.4.0-aarch64-apple-darwin.tar.gz licoup
+shasum -a 256 -c licoup-0.5.0-aarch64-apple-darwin.tar.gz.sha256
+tar -xzf licoup-0.5.0-aarch64-apple-darwin.tar.gz licoup
 ```
 
 If you already installed LicoUp Desktop on macOS, you can also expose the bundled `licoup` CLI directly from **Settings** inside the desktop app.
@@ -29,7 +29,7 @@ licoup resource scan --json
 licoup serve --stdio
 ```
 
-For local development or isolated testing, set `LICOUP_HOME` to a dedicated private directory (`0700` on Unix) so commands do not read or modify `~/.lico-up`.
+Local and installed runs use `~/.lico-up` by default. Set `LICOUP_HOME` to an absolute directory for a separate data store. Automated tests use a fresh temporary directory with mode `0700` on Unix.
 
 ## Layout
 
@@ -50,7 +50,7 @@ For local development or isolated testing, set `LICOUP_HOME` to a dedicated priv
 | `licoup` | `crates/licoup` | Complete native client program: CLI commands (`licoup <subcommand> --json`), JSON-RPC 2.0 stdio host (`licoup serve --stdio`), Lico Agent runtime (`licoup agent run`), Private Gateway service (`licoup gateway run`), Subagent MCP stdio server (`licoup mcp stdio`), resource and usage scanners (`licoup resource scan`), Cross-device LicoArc pairing (`licoup devices …`), and client update runner (`licoup update …`). |
 | `lico-subagent-mcp` | `crates/licoup-public-gateway` | Standalone Subagent MCP service program. |
 | `lico-telegram-channel` | `crates/licoup-public-gateway/entry` | Telegram communication channel entry point. |
-| `lico-agent-<name>` | `crates/licoup-agent-*` | Per-adapter helper binaries (`antigravity`, `claude-code`, `codex`, `copilot`, `deepseek`, `devin`, `factory`, `hermes`, `kilo`, `kimi`, `lico-agent`, `openclaw`, `opencode`, `pi`). |
+| `lico-agent-lico-agent` | `crates/licoup-agent-lico-agent` | First-party Lico Agent extension-package helper binary (`org.licoland.adapter.lico-agent`). |
 
 ## Build and Verify
 

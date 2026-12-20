@@ -92,6 +92,25 @@ fn migrates_v2_reserved_group_and_preserves_everything_else() {
 }
 
 #[test]
+fn current_schema_adds_blackboards_without_replacing_existing_rooms() {
+    let root = std::env::temp_dir().join(format!("prism-additive-{}", Uuid::new_v4()));
+    let store = ConversationStore::open(&root).unwrap();
+    let before = store.ensure_default_local_group().unwrap();
+    store
+        .with_connection(|conn| {
+            conn.execute("DROP TABLE room_blackboards", [])?;
+            Ok(())
+        })
+        .unwrap();
+    drop(store);
+    let reopened = ConversationStore::open(&root).unwrap();
+    assert_eq!(reopened.get(&before.id).unwrap(), before);
+    assert_eq!(reopened.room_blackboard(&before.id).unwrap().revision, 0);
+    drop(reopened);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn reopening_a_newer_continuity_schema_version_is_tolerated() {
     let root = std::env::temp_dir().join(format!("lico-conv-newer-cont-{}", Uuid::new_v4()));
     let store = ConversationStore::open(&root).unwrap();
@@ -333,6 +352,354 @@ fn default_local_group_adopts_legacy_identity_without_losing_content() {
             .content,
         "kept"
     );
+}
+
+#[test]
+fn prism_consolidation_preserves_profiles_board_bindings_and_history() {
+    let store = ConversationStore::open_in_memory().unwrap();
+    let empty = store.ensure_default_local_group().unwrap();
+    assert_eq!(empty.title, "Prism");
+    let source = store
+        .create_conversation_with_members(
+            " pRiSm ",
+            owner(),
+            &[
+                (agent_principal("codex"), MembershipAccess::Member),
+                (agent_principal("devin"), MembershipAccess::Member),
+            ],
+        )
+        .unwrap();
+    let owner_id = membership_of(&source, PrincipalKind::Human).id;
+    let agent = membership_of(&source, PrincipalKind::Agent).id;
+    let inactive = source
+        .memberships
+        .iter()
+        .find(|m| m.principal.kind == PrincipalKind::Agent && m.id != agent)
+        .unwrap()
+        .id
+        .clone();
+    store
+        .set_conversation_assistant(&source.id, &owner_id, source.revision, Some(&agent))
+        .unwrap();
+    store.leave_member(&source.id, &inactive).unwrap();
+    store
+        .set_subagent_binding(&source.id, &agent, Some("session-test"), None)
+        .unwrap();
+    store
+        .source_link(&source.id, "group", "source-room")
+        .unwrap();
+    store
+        .write_room_blackboard(&source.id, "shared", None, Some(&agent))
+        .unwrap();
+    let (event, turns) = store
+        .post_message_with_mentions(
+            &source.id,
+            Some(&owner_id),
+            "original message",
+            None,
+            std::slice::from_ref(&agent),
+        )
+        .unwrap();
+    store
+        .with_connection(|db| {
+            db.execute(
+                "UPDATE conversations SET strategy_revision='strategy' WHERE id=?1",
+                [&source.id],
+            )?;
+            db.execute(
+                "INSERT INTO event_admission_keys VALUES(?1,'k',?2,?3,42)",
+                params![source.id, event.id, event.sequence],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let before = store.get(&source.id).unwrap();
+    let profile = store.membership_profile(&agent).unwrap();
+    let adopted = store.ensure_default_local_group().unwrap();
+    assert_eq!(adopted.id, DEFAULT_LOCAL_AGENT_GROUP_ID);
+    assert_eq!(adopted.title, "Prism");
+    assert_eq!(adopted.created_at_unix_ms, before.created_at_unix_ms);
+    assert_eq!(adopted.updated_at_unix_ms, before.updated_at_unix_ms);
+    assert_eq!(adopted.assistant_membership_id, Some(agent.clone()));
+    assert_eq!(adopted.strategy_revision.as_deref(), Some("strategy"));
+    assert_eq!(adopted.memberships.len(), 3);
+    assert!(
+        adopted
+            .memberships
+            .iter()
+            .any(|m| m.id == inactive && m.status == MembershipStatus::Left)
+    );
+    assert_eq!(store.membership_profile(&agent).unwrap(), profile);
+    assert_eq!(
+        store.room_blackboard(&adopted.id).unwrap().content,
+        "shared"
+    );
+    assert_eq!(
+        store
+            .private_runtime_binding(&adopted.id, &agent)
+            .unwrap()
+            .unwrap()
+            .runtime_session_id,
+        "session-test"
+    );
+    assert_eq!(
+        store.direct_turn(&turns[0].id).unwrap().conversation_id,
+        adopted.id
+    );
+    assert_eq!(
+        store.posted_event_text(&adopted.id, &event.id).unwrap(),
+        "original message"
+    );
+    assert!(store.get(&source.id).is_err());
+    assert_eq!(store.list(false).unwrap().len(), 1);
+    assert_eq!(store.consolidated_room_sources().unwrap(), vec![source.id]);
+    store
+        .with_connection(|db| {
+            for table in [
+                "event_search",
+                "event_admission_keys",
+                "source_links",
+                "conversation_native_sessions",
+            ] {
+                assert_eq!(
+                    db.query_row(
+                        &format!("SELECT COUNT(*) FROM {table} WHERE conversation_id=?1"),
+                        [&adopted.id],
+                        |r| r.get::<_, i64>(0)
+                    )?,
+                    1
+                );
+            }
+            assert_eq!(
+                db.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r
+                    .get::<_, i64>(
+                    0
+                ))?,
+                0
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(store.ensure_default_local_group().unwrap(), adopted);
+}
+
+#[test]
+fn prism_consolidation_keeps_newer_reserved_assistant_and_profile() {
+    for (older, keep_target) in [
+        (Some("carbon"), true),
+        (Some("factory"), true),
+        (None, true),
+        (Some("carbon"), false),
+    ] {
+        let store = ConversationStore::open_in_memory().unwrap();
+        let target = store.ensure_default_local_group().unwrap();
+        let factory = store
+            .add_member(
+                &target.id,
+                agent_principal("factory"),
+                MembershipAccess::Member,
+            )
+            .unwrap();
+        store
+            .set_conversation_assistant(
+                &target.id,
+                &membership_of(&target, PrincipalKind::Human).id,
+                store.get(&target.id).unwrap().revision,
+                Some(&factory.id),
+            )
+            .unwrap();
+        let source = store
+            .create_conversation_with_members(
+                "Prism",
+                owner(),
+                &[(
+                    agent_principal(older.unwrap_or("carbon")),
+                    MembershipAccess::Member,
+                )],
+            )
+            .unwrap();
+        let author = membership_of(&source, PrincipalKind::Human).id;
+        let seat = membership_of(&source, PrincipalKind::Agent).id;
+        if older.is_some() {
+            store
+                .set_conversation_assistant(&source.id, &author, source.revision, Some(&seat))
+                .unwrap();
+        }
+        let (event, turns) = store
+            .post_message_with_mentions(
+                &source.id,
+                Some(&author),
+                "history",
+                None,
+                std::slice::from_ref(&seat),
+            )
+            .unwrap();
+        let (addressed, _) = store
+            .post_room_message(
+                &source.id,
+                Some(&author),
+                "addressed",
+                None,
+                MessageTargets {
+                    membership_ids: &[],
+                    specialists: &[(
+                        agent_principal(older.unwrap_or("carbon")),
+                        ProfileIntentUpdate::default(),
+                    )],
+                },
+                &[],
+            )
+            .unwrap();
+        store
+            .write_room_blackboard(&source.id, "adopted notes", None, Some(&author))
+            .unwrap();
+        store.with_connection(|db|{
+            db.execute("UPDATE membership_profiles SET preferred_model='gemini-4-carbon',preferred_permission_mode='high',updated_at=?2 WHERE membership_id=?1",
+                params![factory.id,if keep_target {30} else {10}])?;
+            db.execute("UPDATE membership_profiles SET updated_at=20 WHERE membership_id=?1",[&seat])?;
+            Ok(())
+        }).unwrap();
+        let profile = store.membership_profile(&factory.id).unwrap();
+        let adopted = store.ensure_default_local_group().unwrap();
+        let winner = if keep_target { &factory.id } else { &seat };
+        assert_eq!(adopted.assistant_membership_id.as_ref(), Some(winner));
+        if keep_target {
+            assert_eq!(store.membership_profile(&factory.id).unwrap(), profile);
+        }
+        if older != Some("factory") {
+            let loser = if keep_target { &seat } else { &factory.id };
+            assert_eq!(
+                store
+                    .membership_profile(loser)
+                    .unwrap()
+                    .unwrap()
+                    .responsibility,
+                ProfileResponsibility::Member
+            );
+        }
+        assert_eq!(
+            store.posted_event_text(&target.id, &event.id).unwrap(),
+            "history"
+        );
+        let turn = store.direct_turn(&turns[0].id).unwrap();
+        assert_eq!(turn.conversation_id, target.id);
+        assert_eq!(
+            turn.membership_id,
+            if older == Some("factory") {
+                factory.id
+            } else {
+                seat
+            }
+        );
+        assert_eq!(
+            store.posted_specialists(&target.id, &addressed.id).unwrap()[0]["membershipId"],
+            turn.membership_id
+        );
+        assert_eq!(
+            store.room_blackboard(&target.id).unwrap().content,
+            "adopted notes"
+        );
+        assert_eq!(store.consolidated_room_sources().unwrap(), vec![source.id]);
+    }
+}
+
+#[test]
+fn prism_prefix_alone_does_not_adopt_an_unrelated_user_group() {
+    let store = ConversationStore::open_in_memory().unwrap();
+    let reserved = store.ensure_default_local_group().unwrap();
+    let unrelated = store
+        .create_group_with_id("unrelated", "Prism project", owner())
+        .unwrap();
+    store
+        .post_message_with_mentions(&unrelated.id, None, "private", None, &[])
+        .unwrap();
+    assert_eq!(store.ensure_default_local_group().unwrap(), reserved);
+    assert_eq!(store.get(&unrelated.id).unwrap().event_count, 1);
+}
+
+#[test]
+fn prism_consolidation_never_replaces_messages_or_dynamic_room_availability() {
+    for kind in [EventKind::Message, EventKind::Availability] {
+        let store = ConversationStore::open_in_memory().unwrap();
+        let local = store.ensure_default_local_group().unwrap();
+        store
+            .with_connection(|db| {
+                db.execute(
+                    "UPDATE conversations SET title=' lOcAl ' WHERE id=?1",
+                    [&local.id],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let event = store
+            .append_event(
+                &local.id,
+                None,
+                kind,
+                &[NewEventPart {
+                    id: String::new(),
+                    kind: EventPartKind::Metadata,
+                    content: r#"{"kind":"dynamic-room.summon"}"#.into(),
+                }],
+                None,
+                None,
+                true,
+            )
+            .unwrap();
+        let source = store
+            .create_group_with_id("test-source", "Prism", owner())
+            .unwrap();
+        store
+            .post_message_with_mentions(&source.id, None, "unrelated", None, &[])
+            .unwrap();
+        assert_eq!(store.ensure_default_local_group().unwrap().title, "Prism");
+        assert_eq!(store.list(false).unwrap().len(), 2);
+        assert!(store.event(&local.id, &event.id).unwrap().is_some());
+        assert!(store.get(&source.id).is_ok());
+    }
+}
+
+#[test]
+fn prism_adopts_only_the_newest_populated_eligible_group_and_never_repeats_after_reset() {
+    let store = ConversationStore::open_in_memory().unwrap();
+    let local = store.ensure_default_local_group().unwrap();
+    for (id, title) in [
+        ("first", "Prism"),
+        ("second", "Other"),
+        ("excluded", "Not a match"),
+    ] {
+        store.create_group_with_id(id, title, owner()).unwrap();
+        store
+            .post_message_with_mentions(id, None, id, None, &[])
+            .unwrap();
+    }
+    store
+        .append_event(
+            "second",
+            None,
+            EventKind::Availability,
+            &[NewEventPart {
+                id: String::new(),
+                kind: EventPartKind::Metadata,
+                content: r#"{"kind":"dynamic-room.specialist-turn"}"#.into(),
+            }],
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+    store
+        .with_connection(|db| {
+            db.execute("UPDATE conversations SET updated_at=1 WHERE id='first'", [])?;
+            Ok(())
+        })
+        .unwrap();
+    store.ensure_default_local_group().unwrap();
+    assert!(store.get("second").is_err());
+    store.archive_conversation(&local.id, true).unwrap();
+    assert_eq!(store.ensure_default_local_group().unwrap().title, "Prism");
+    assert!(store.get("first").is_ok());
+    assert!(store.get("excluded").is_ok());
 }
 
 #[test]

@@ -74,6 +74,7 @@ mod state;
 #[path = "server/work_control_routing_tests.rs"]
 mod work_control_routing_tests;
 
+#[cfg(test)]
 pub(crate) fn serve_stdio_rpc<R, W, F>(reader: R, writer: W, execute: F) -> Result<W>
 where
     R: BufRead,
@@ -127,13 +128,14 @@ where
         reader,
         writer,
         execute,
-        Some(conversation_runtime),
+        Some((conversation_runtime, None)),
         None,
         false,
         blocking_commands::Workers::default(),
     )
 }
 
+#[cfg(test)]
 pub(crate) fn serve_stdio_rpc_with_persistent_conversation<R, W, F>(
     reader: R,
     writer: W,
@@ -150,8 +152,30 @@ where
         reader,
         writer,
         execute,
-        Some(conversation_runtime),
-        Some(conversation_service),
+        Some((conversation_runtime, Some(conversation_service))),
+        None,
+        false,
+        blocking_commands::Workers::default(),
+    )
+}
+
+pub(crate) fn serve_host_session<R, W, F>(
+    reader: R,
+    writer: W,
+    execute: F,
+    host: Arc<conversation_host::HostConversations>,
+) -> Result<W>
+where
+    R: BufRead,
+    W: Write + Send + 'static,
+    F: FnMut(Vec<String>, Option<PathBuf>) -> Result<licoup::ffi::commands::CliExecution>,
+{
+    serve_stdio_rpc_inner(
+        reader,
+        writer,
+        execute,
+        None,
+        Some(host),
         false,
         blocking_commands::Workers::default(),
     )
@@ -161,8 +185,8 @@ fn serve_stdio_rpc_inner<R, W, F>(
     mut reader: R,
     writer: W,
     mut execute: F,
-    conversation_runtime: Option<PersistentConversationRuntime>,
-    initial_conversation_service: Option<ConversationService>,
+    initial: Option<(PersistentConversationRuntime, Option<ConversationService>)>,
+    host: Option<Arc<conversation_host::HostConversations>>,
     data_home_rpc_enabled: bool,
     mut blocking_commands: blocking_commands::Workers,
 ) -> Result<W>
@@ -175,7 +199,9 @@ where
     let cancellations: CancelRegistry = Arc::new(Mutex::new(HashMap::new()));
     let mut conversation_workers = Vec::new();
     let mut conversation_services = ConversationServices::default();
-    if let Some(service) = initial_conversation_service {
+    let (mut conversation_runtime, initial_conversation_service) = initial.unzip();
+    let mut _client = None;
+    if let Some(service) = initial_conversation_service.flatten() {
         // The host (or test) already bound this instance. Re-binding here
         // would replace a typed admitted/held cognition port with the
         // generic public binder and hide the actual listener owner.
@@ -237,6 +263,41 @@ where
         // shutdown acknowledgment may end the loop.
         let json_id = request.json_id.clone();
         let dispatch = catch_unwind(AssertUnwindSafe(|| -> Result<bool> {
+            if conversation_runtime.is_none()
+                && let Some(host) = &host
+                && matches!(
+                    &request.method,
+                    StdioRpcMethod::ClientConversation { .. }
+                        | StdioRpcMethod::Conversation { .. }
+                        | StdioRpcMethod::StrategyExecute { .. }
+                )
+            {
+                match host.connect() {
+                    Ok((service, client)) => {
+                        conversation_services.entries.push_back((None, service));
+                        conversation_runtime = Some(client.0.clone());
+                        _client = Some(client);
+                    }
+                    Err(error)
+                        if matches!(&request.method,
+                            StdioRpcMethod::ClientConversation { params, .. }
+                                if !client_conversation::requires_worker(params)
+                        ) =>
+                    {
+                        // Never cache an unbound fallback service in a host session.
+                        write_json_client_error(
+                            &writer,
+                            request.lane,
+                            &json_id,
+                            &stdio_rpc_command_error(&error),
+                        )?;
+                        return Ok(false);
+                    }
+                    // Other methods already handle an absent runtime, including
+                    // independent controls and stream-specific terminal frames.
+                    Err(_) => {}
+                }
+            }
             match request.method {
                 StdioRpcMethod::StateGet {
                     request: state_request,
@@ -272,10 +333,10 @@ where
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false);
                     if stop_host {
-                        if let Some(runtime) = conversation_runtime.as_ref() {
+                        if let Some(host) = &host {
+                            host.request_stop();
+                        } else if let Some(runtime) = conversation_runtime.as_ref() {
                             runtime.request_host_stop();
-                        } else {
-                            conversation_host::stop_degraded_host();
                         }
                     }
                     write_json_success(
@@ -671,7 +732,22 @@ where
                             )?,
                         }
                     } else {
-                        let params = if operation == "steer" {
+                        let params = if operation == "steer"
+                            && conversation::is_native_interaction_steer(&params)
+                            && params
+                                .get("turnHandle")
+                                .and_then(Value::as_str)
+                                .is_none_or(|value| value.trim().is_empty())
+                        {
+                            // Structured native interaction replies (Desktop
+                            // resolveInteraction and async Prism
+                            // pendingApprovals) carry no turn handle: async
+                            // Prism runs never live in
+                            // PersistentConversationRuntime, so the parked
+                            // route is validated and resolved directly by
+                            // conversation::execute.
+                            params
+                        } else if operation == "steer" {
                             let runtime = conversation_runtime
                                 .as_ref()
                                 .expect("persistent operation validated");
@@ -1168,7 +1244,7 @@ fn targets_scan_args(params: &Value) -> Vec<String> {
         args.push(root.to_string());
     }
     let mut private = serde_json::Map::new();
-    for key in ["targetIds", "modelCatalogTargetIds"] {
+    for key in ["targetIds", "modelCatalogTargetIds", "modelCatalogSourceId"] {
         if let Some(value) = params.get(key) {
             private.insert(key.to_string(), value.clone());
         }
@@ -1442,6 +1518,45 @@ fn data_home_rpc_error_code(error: &anyhow::Error) -> &'static str {
         .unwrap_or("data_home_operation_failed")
 }
 
+struct PrismHost {
+    runtime: PersistentConversationRuntime,
+    root: PathBuf,
+}
+
+struct PrismWorker(PersistentConversationRuntime);
+impl Drop for PrismWorker {
+    fn drop(&mut self) {
+        self.0.client_disconnected();
+    }
+}
+
+impl licoup::domain::client_conversation::PrismRuntime for PrismHost {
+    fn submit(&self, job: licoup::domain::client_conversation::PrismJob) -> Result<()> {
+        if self.runtime.is_host_stop_requested() {
+            return Err(anyhow::anyhow!(
+                "persistent_conversation_transport_required"
+            ));
+        }
+        // Count independently of the submitting client so shutdown drains
+        // the accepted job even if the client closes its pipe immediately.
+        self.runtime.client_connected();
+        let worker = PrismWorker(self.runtime.clone());
+        let root = self.root.clone();
+        std::thread::Builder::new()
+            .name("prism-specialist".into())
+            .spawn(move || {
+                let _worker = worker;
+                let _guard = PortableDataDirOverrideGuard::set(Some(root));
+                job();
+            })?;
+        Ok(())
+    }
+    fn kick(&self, room: &str, assistant: &str) {
+        self.runtime
+            .kick_prism_wakes(room, assistant, Some(self.root.clone()));
+    }
+}
+
 /// Attach every host-only execution port to one service instance. The
 /// pre-opened host service and lazily opened portable-root services must be
 /// indistinguishable; otherwise requests without an explicit portable root
@@ -1460,6 +1575,15 @@ pub(crate) fn bind_conversation_runtime(
     let complete_runtime = runtime.clone();
     let complete_dir = portable_data_dir.clone();
     let actor_runtime = runtime.clone();
+    let prism_root = portable_data_dir.clone().unwrap_or_else(|| {
+        service
+            .store()
+            .db_path()
+            .ancestors()
+            .nth(3)
+            .expect("conversation store has a portable root")
+            .to_path_buf()
+    });
     let actor_dir = portable_data_dir;
     let strategy_root = service
         .store()
@@ -1512,5 +1636,8 @@ pub(crate) fn bind_conversation_runtime(
             inspect_runtime.inspect_turn(handle)
         }));
     }
-    bound
+    bound.with_prism_runtime(Arc::new(PrismHost {
+        runtime: runtime.clone(),
+        root: prism_root,
+    }))
 }

@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 /// and never a second reduction.
 fn normalized_failure(failure: &DriverFailureFacts) -> NormalizedFailure {
     NormalizedFailure {
+        retry_after_ms: None,
         code: failure.code.clone(),
         message: failure.message.clone(),
         stage: failure.stage.clone(),
@@ -123,6 +124,9 @@ pub fn execution_response_named(
         }
         if let Some(retryable) = failure.retryable {
             error["retryable"] = json!(retryable);
+        }
+        if let Some(delay) = failure.retry_after_ms {
+            error["retryAfterMs"] = json!(delay);
         }
         if let Some(recovery) = failure.recovery.as_deref() {
             error["recovery"] = json!(recovery);

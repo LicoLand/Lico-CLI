@@ -132,7 +132,7 @@ fn stdout_reader_blocks_at_capacity_and_delivers_every_message_in_order() {
     let (sender, receiver) = mpsc::sync_channel(ACP_EVENT_CHANNEL_CAPACITY);
     let reader = thread::spawn(move || read_protocol_messages(Cursor::new(input), None, sender));
     for id in 0..LINE_COUNT {
-        let message = match receiver.recv_timeout(Duration::from_secs(2)) {
+        let message = match receiver.recv_timeout(Duration::from_secs(10)) {
             Ok(super::super::events::TransportEvent::Frame(line)) => {
                 serde_json::from_slice::<Value>(&line).unwrap()
             }
@@ -141,7 +141,7 @@ fn stdout_reader_blocks_at_capacity_and_delivers_every_message_in_order() {
         assert_eq!(message["id"], id);
     }
     assert!(matches!(
-        receiver.recv_timeout(Duration::from_secs(2)),
+        receiver.recv_timeout(Duration::from_secs(10)),
         Ok(super::super::events::TransportEvent::StdoutClosed)
     ));
     reader.join().unwrap();

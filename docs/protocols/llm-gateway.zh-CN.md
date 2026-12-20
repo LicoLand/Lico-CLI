@@ -80,7 +80,7 @@ OpenCode/Pi 一键脚本拒绝应用空快照。
 
 ## 密钥托管
 
-macOS 密钥托管执行体采用[app-like helper 与永久公开 CLI 入口](../platforms/MACOS-DIRECT-DISTRIBUTION.zh-CN.md#本机密钥托管验证)。Profile 和 access-group 授权属于 helper 执行体，Gateway 不获得钥匙串托管权。
+macOS 密钥托管执行体采用app-like helper 与永久公开 CLI 入口。Profile 和 access-group 授权属于 helper 执行体，Gateway 不获得钥匙串托管权。
 
 
 日常显式授权只准入一个精确操作或有界批次，最多进行一次原生认证。所有选中

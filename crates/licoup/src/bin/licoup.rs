@@ -18,6 +18,8 @@ mod lico_agent;
 mod llm_gateway_service;
 #[path = "licoup/presentation.rs"]
 mod presentation;
+#[path = "licoup/prism_hook.rs"]
+mod prism_hook;
 #[path = "licoup/private_stdin_json.rs"]
 mod private_stdin_json;
 #[path = "licoup/stdio_rpc.rs"]
@@ -47,8 +49,11 @@ fn main() -> Result<()> {
         .target(env_logger::Target::Stderr)
         .init();
     let args = env::args().skip(1).collect::<Vec<_>>();
-    if args.as_slice() == [licoup_agent_antigravity::hook::CLI_SUBCOMMAND] {
-        return Ok(licoup_agent_antigravity::hook::main()?);
+    if args.as_slice() == [licoup::platform::vendor_runtime::antigravity::CLI_SUBCOMMAND] {
+        return Ok(licoup::platform::vendor_runtime::antigravity::internal_receipt_main()?);
+    }
+    if args.len() >= 2 && args[..2] == ["prism", "hook"] {
+        return prism_hook::entry(&args[2..]);
     }
     #[cfg(target_os = "macos")]
     if let [op, root, attempt] = args.as_slice()

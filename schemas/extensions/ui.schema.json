@@ -48,7 +48,7 @@
   },
   "resourceFormat": {
    "$ref": "#/$defs/namespacedName",
-   "description": "The bounded pure-data format a `resource-view` contribution wants rendered, such as `licoup.ui.graph-resource.v1`. Only a resource view may name one; a host mounts it only when it compiles a renderer for that format, and an unknown format keeps the contribution preserved while every other contribution mounts."
+   "description": "The bounded pure-data format a `resource-view` contribution wants rendered, such as `licoup.ui.graph-resource.v1` or `licoup.ui.page-resource.v1`. Only a resource view may name one; a host mounts it only when it compiles a renderer for that format, and an unknown format keeps the contribution preserved while every other contribution mounts."
   },
     "fields": {
       "type": "array",
@@ -172,7 +172,7 @@
     },
     "publishedProfile": {
       "type": "string",
-      "enum": ["agent-execution", "model-provider", "usage-metric", "package-deployment", "declarative-ui"]
+      "enum": ["agent-execution", "model-provider", "usage-metric", "package-deployment", "declarative-ui", "host-bridge"]
     }
   }
 }

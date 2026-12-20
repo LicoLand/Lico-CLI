@@ -1,7 +1,0 @@
-{
-  "schema": "licoup.ui-contribution.v1",
-  "id": "org.licoland.adapter.pi/adapter-status",
-  "kind": "command",
-  "title": "Pi adapter status",
-  "actionRef": "org.licoland.adapter.pi/adapter/status"
-}

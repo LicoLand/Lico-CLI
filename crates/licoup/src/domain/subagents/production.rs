@@ -5,6 +5,7 @@ use super::{
 use crate::domain::client_conversation::{Conversation, MembershipStatus, PrincipalKind};
 use licoup_agent_adapters::AdapterRegistry;
 use licoup_agent_runtime::{DurableNativeBinding, ProviderId};
+use licoup_application::room::RoomOperation;
 use licoup_conversation::{SubagentDispatchClaim, SubagentDispatchClaimState};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
@@ -43,11 +44,11 @@ impl NativeConversationHost {
         .map_err(|_| retryable("conversation_state_unavailable", "conversation/read"))
     }
 
-    fn verified_caller<'a>(
+    fn verified_caller(
         &self,
         caller: &CallerContext,
-        conversation_id: &'a str,
-    ) -> Result<&'a str, SubagentError> {
+        conversation_id: &str,
+    ) -> Result<Conversation, SubagentError> {
         let membership_id = caller.effect_scope(conversation_id)?;
         let conversation = self.conversation(conversation_id)?;
         let valid = conversation.memberships.iter().any(|membership| {
@@ -62,7 +63,7 @@ impl NativeConversationHost {
                 "conversation/authorize",
             ));
         }
-        Ok(conversation_id)
+        Ok(conversation)
     }
 
     fn verified_assistant(
@@ -71,8 +72,7 @@ impl NativeConversationHost {
         conversation_id: &str,
         expected_membership: Option<&str>,
     ) -> Result<(), SubagentError> {
-        self.verified_caller(caller, conversation_id)?;
-        let conversation = self.conversation(conversation_id)?;
+        let conversation = self.verified_caller(caller, conversation_id)?;
         let assistant = conversation
             .assistant_membership_id
             .as_deref()
@@ -94,7 +94,132 @@ impl NativeConversationHost {
     }
 }
 
+fn scoped_room_request(
+    caller: &CallerContext,
+    id: &str,
+    operation: RoomOperation,
+    arguments: &Map<String, Value>,
+) -> Result<Value, SubagentError> {
+    use RoomOperation::*;
+    let membership_id = caller.effect_scope(id)?;
+    let mut scope = json!({
+        "providerId": caller.provider_id.as_str(),
+        "conversationId": id,
+        "membershipId": membership_id,
+    });
+    if let Some(lineage) = &caller.prism_run_lineage {
+        if !matches!(
+            operation,
+            Summon | RunStatus | BlackboardPatch | ContextSearch | ContextSlice
+        ) {
+            return Err(permanent("prism_scope_denied", "conversation/authorize"));
+        }
+        scope["prismRunLineage"] = json!(lineage);
+    }
+    let mut request = arguments.clone();
+    request.remove("authorMembershipId");
+    request.insert("action".into(), json!(operation.capability().action));
+    request.insert("conversationId".into(), json!(id));
+    // The host resolves the live grant again at admission; never fall back to an owner call.
+    Ok(json!({"action":"conversation.room.mcp","caller":scope,"request":request}))
+}
+
+fn logical_session(
+    operation: RoomOperation,
+    arguments: &Map<String, Value>,
+    result: &Value,
+) -> bool {
+    let matches_run = match operation {
+        RoomOperation::Summon => arguments.get("mode").and_then(Value::as_str) == Some("async"),
+        RoomOperation::RunStatus => arguments.get("runId") == result.get("runId"),
+        _ => false,
+    };
+    matches_run
+        && result["runId"].is_string()
+        && result["seatId"].is_string()
+        && result["sessionId"]
+            .as_str()
+            .and_then(|handle| handle.strip_prefix("prism:"))
+            .is_some_and(|suffix| {
+                suffix.len() == 32 && suffix.bytes().all(|b| b.is_ascii_hexdigit())
+            })
+}
+
 impl ConversationHostPort for NativeConversationHost {
+    fn room(
+        &self,
+        caller: &CallerContext,
+        operation: RoomOperation,
+        arguments: &Map<String, Value>,
+    ) -> Result<Value, SubagentError> {
+        let scope = arguments
+            .get("conversationId")
+            .and_then(Value::as_str)
+            .or(caller.conversation_id.as_deref());
+        let request = if let Some(id) = scope {
+            let request = scoped_room_request(caller, id, operation, arguments)?;
+            if caller.prism_run_lineage.is_some() || operation == RoomOperation::BlackboardRead {
+                self.verified_caller(caller, id)?;
+            } else {
+                self.verified_assistant(caller, id, None)?;
+            }
+            request
+        } else if operation == RoomOperation::Roster && caller.prism_run_lineage.is_none() {
+            let mut request = Value::Object(arguments.clone());
+            request["action"] = json!(operation.capability().action);
+            request
+        } else {
+            return Err(permanent(
+                "caller_membership_binding_required",
+                "conversation/authorize",
+            ));
+        };
+        if operation == RoomOperation::Summon
+            && arguments.get("agentId").and_then(Value::as_str) == Some(caller.provider_id.as_str())
+        {
+            if caller.prism_run_lineage.is_some() {
+                return Err(permanent("prism_lineage_cycle", "lineage/admit"));
+            }
+            return Err(permanent("subagent_self_call_rejected", "lineage/admit"));
+        }
+        let mut result = self.execute(request)?;
+        let keep_session = logical_session(operation, arguments, &result);
+        if let Some(object) = result.as_object_mut() {
+            if !keep_session {
+                object.remove("sessionId");
+            }
+            object.remove("workingDirectory");
+            if let Some(sandbox) = object.get_mut("sandbox").and_then(Value::as_object_mut) {
+                sandbox.remove("workingDirectory");
+            }
+            if operation == RoomOperation::Roster {
+                if scope.is_none() {
+                    object.insert("sandboxes".into(), json!([]));
+                }
+                if let Some(items) = object.get_mut("sandboxes").and_then(Value::as_array_mut) {
+                    for item in items.iter_mut().filter_map(Value::as_object_mut) {
+                        item.remove("workingDirectory");
+                    }
+                }
+                if let Some(items) = object
+                    .get_mut("quotaSnapshots")
+                    .and_then(Value::as_array_mut)
+                {
+                    for item in items.iter_mut().filter_map(Value::as_object_mut) {
+                        item.remove("identity");
+                    }
+                }
+                if let Some(items) = object.get_mut("specialists").and_then(Value::as_array_mut) {
+                    for item in items {
+                        if let Some(quota) = item["quotaSnapshot"].as_object_mut() {
+                            quota.remove("identity");
+                        }
+                    }
+                }
+            }
+        }
+        Ok(result)
+    }
     fn verify_caller(
         &self,
         caller: &CallerContext,
@@ -419,14 +544,14 @@ struct NativeReadOnlyTargets {
 impl NativeReadOnlyTargets {
     fn members(&self) -> Vec<String> {
         self.adapters
-            .caller_providers()
+            .providers()
             .map(|provider| provider.as_str().to_owned())
             .collect()
     }
 
     fn is_member(&self, agent_id: &str) -> bool {
         self.adapters
-            .caller_providers()
+            .providers()
             .any(|provider| provider.as_str() == agent_id)
     }
 }
@@ -473,7 +598,7 @@ impl ReadOnlyTargetPort for NativeReadOnlyTargets {
 fn project_target(target: &Value, adapters: &AdapterRegistry) -> Option<Value> {
     let agent_id = target.get("target").and_then(Value::as_str)?;
     if !adapters
-        .caller_providers()
+        .providers()
         .any(|provider| provider.as_str() == agent_id)
     {
         return None;
@@ -546,7 +671,9 @@ fn project_host_failure(error: anyhow::Error) -> SubagentError {
             "workspace/verify",
         ),
         "invalid_request" => permanent("invalid_request", "schema/validate"),
-        _ => retryable("conversation_state_unavailable", "conversation/store"),
+        code => licoup_application::room::error_code(code)
+            .map(|code| permanent(code, "room/execute"))
+            .unwrap_or_else(|| retryable("conversation_state_unavailable", "conversation/store")),
     }
 }
 
@@ -626,11 +753,86 @@ mod tests {
     }
 
     #[test]
+    fn delegated_room_scope_is_private_and_restrictive_even_for_an_authenticated_caller() {
+        use RoomOperation::*;
+        let mut caller = CallerContext {
+            provider_id: ProviderId::parse("codex").unwrap(),
+            conversation_id: Some("room:1".into()),
+            membership_id: Some("seat:1".into()),
+            parent_dispatch_id: None,
+            prism_run_lineage: Some("opaque:1".into()),
+            authenticated: true,
+        };
+        let args = Map::from_iter([("runId".into(), json!("summon:1"))]);
+        let request = scoped_room_request(&caller, "room:1", RunStatus, &args).unwrap();
+        assert_eq!(
+            request,
+            json!({
+                "action":"conversation.room.mcp",
+                "caller":{"providerId":"codex","conversationId":"room:1","membershipId":"seat:1","prismRunLineage":"opaque:1"},
+                "request":{"action":"conversation.room.run.status","conversationId":"room:1","runId":"summon:1"}
+            })
+        );
+        for operation in [
+            Roster,
+            Prepare,
+            Inspect,
+            Verify,
+            Promote,
+            Discard,
+            BlackboardRead,
+            BlackboardWrite,
+        ] {
+            let error = scoped_room_request(&caller, "room:1", operation, &args).unwrap_err();
+            assert_eq!(error.code, "prism_scope_denied");
+        }
+        assert!(scoped_room_request(&caller, "room:2", RunStatus, &args).is_err());
+        caller.authenticated = false;
+        assert_eq!(
+            scoped_room_request(&caller, "room:1", RunStatus, &args)
+                .unwrap_err()
+                .code,
+            "caller_authentication_required"
+        );
+        caller.authenticated = true;
+        caller.prism_run_lineage = None;
+        let args = Map::from_iter([
+            ("authorMembershipId".into(), json!("forged")),
+            ("content".into(), json!("note")),
+        ]);
+        let request = scoped_room_request(&caller, "room:1", BlackboardWrite, &args).unwrap();
+        assert_eq!(request["caller"]["membershipId"], "seat:1");
+        assert!(request["caller"].get("prismRunLineage").is_none());
+        assert!(request["request"].get("authorMembershipId").is_none());
+    }
+
+    #[test]
+    fn only_matching_status_and_async_receipts_expose_logical_handles() {
+        use RoomOperation::*;
+        let mut receipt = json!({"runId":"summon:1","seatId":"seat:1","sessionId":"prism:0123456789abcdef0123456789abcdef"});
+        let mut args = Map::from_iter([("runId".into(), json!("summon:1"))]);
+        assert!(logical_session(RunStatus, &args, &receipt));
+        assert!(!logical_session(Summon, &args, &receipt));
+        args.insert("mode".into(), json!("async"));
+        assert!(logical_session(Summon, &args, &receipt));
+        args.insert("runId".into(), json!("summon:2"));
+        assert!(!logical_session(RunStatus, &args, &receipt));
+        for private in ["prism:not-a-handle", "native-session"] {
+            receipt["sessionId"] = json!(private);
+            assert!(!logical_session(Summon, &args, &receipt));
+        }
+    }
+
+    #[test]
     fn persistent_host_failures_keep_typed_safe_projection() {
         let duplicate = project_host_failure(anyhow::anyhow!("subagent_duplicate_active_edge"));
         assert_eq!(duplicate.code, "subagent_duplicate_active_edge");
         assert_eq!(duplicate.stage, "lineage/admit");
         assert!(!duplicate.retryable);
+
+        let denied = project_host_failure(anyhow::anyhow!("prism_scope_denied: private detail"));
+        assert_eq!(denied.code, "prism_scope_denied");
+        assert!(!denied.retryable);
 
         let private = project_host_failure(anyhow::anyhow!("private database detail"));
         assert_eq!(private.code, "conversation_state_unavailable");

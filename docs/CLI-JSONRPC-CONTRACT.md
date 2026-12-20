@@ -1,8 +1,9 @@
 # Desktop process contract
 
 Launch the installed `licoup` executable directly with `argv = ["serve", "--stdio"]`.
-For development, pass `LICOUP_HOME` as an **absolute path** to a dedicated data
-directory in the child environment. Do not interpolate a shell command. A
+The default data directory is `~/.lico-up`. To select a different store, pass
+`LICOUP_HOME` as an absolute path in the child environment. Automated tests
+must use fresh temporary stores (`0700` on Unix), never the default directory. Do not interpolate a shell command. A
 missing directory is created privately (0700 on Unix). The process owns host
 discovery and startup. Desktop need not start a daemon, run an upgrade, or wait
 for either a first response or a store check before rendering its first frame.
@@ -99,6 +100,162 @@ Shortened method names in a row reuse the full prefix of its first name.
 The adapter, conversation and strategy action documents remain owned by their
 respective application ports. Do not pass a client-selected data root per call.
 
+### Dynamic Room
+
+Use `client.conversation.execute` with an `action` below, or pass the same
+object on stdin to `licoup conversation execute --stdin-json true --json`.
+
+- The reserved group `lico-group-default` is named `Prism`. An empty bootstrap
+  can adopt the newest populated Prism group on open. Existing messages and
+  room activity prevent replacement. Archive resets the reserved group and
+  its shared board in place.
+- `conversation.message.post` accepts `mentions`, an optional array of objects
+  with `agentId` and optional `displayName`, `model` and `reasoningEffort`.
+  The message keeps its original text and attachments. Its
+  `dynamic-room.user-mentions` metadata records the admitted memberships
+  and per-turn selections. `conversation.dispatch.after-post` merges those
+  targets with typed mentions, dispatching each once for this message only.
+  These choices never update the saved profile or designated Assistant.
+  A blank effort leaves the native setting untouched. If a selected member
+  is already running, an explicit model or effort waits for the next turn
+  boundary rather than being dropped by a text-only steer.
+- `conversation.room.capabilities` returns a closed `flr.catalog.v1` document
+  at `/result` of the application envelope. The same thirteen tool schemas
+  are available through `licoup mcp stdio --caller <provider>` and the
+  optional public gateway: six observers (`roster`, `blackboard_read`,
+  `run_status`, `sandbox_inspect`, `context_search`, `context_slice`) marked
+  `effect: false`, and seven mutators (`summon`, `sandbox_prepare`,
+  `sandbox_verify`, `sandbox_promote`, `sandbox_discard`, `blackboard_write`,
+  `blackboard_patch`) marked `effect: true`. The catalog tags every entry with
+  `control: false`. Room effects require the active Assistant's conversation
+  and membership scope. Only observers are replayable.
+- `conversation.room.blackboard.read` takes `conversationId` and returns
+  `conversationId`, `content`, `revision`, `updatedByMembershipId`,
+  `updatedAtUnixMs` and `sections`. An unwritten board has empty text,
+  revision zero, null author and timestamp, and no sections. `sections` is
+  ordered by key; each entry has `key` (`[A-Za-z0-9_.:-]{1,128}`), `content`
+  (`null` for a tombstone) and `revision`. `conversation.room.blackboard.write`
+  accepts `content` (up to 32,768 UTF-8 bytes, no NUL) or `clear:true`, plus
+  optional `authorMembershipId` and `expectedRevision`; a whole-board write
+  replaces base text and tombstones the live sections.
+  `conversation.room.blackboard.patch` takes `conversationId`, `key` and
+  either `content` or `remove:true` (not both), plus optional
+  `expectedSectionRevision` and `expectedRevision` for independent section and
+  global compare-and-swap. Success returns the updated board and `ok:true`.
+  The rendered board (base text, active section headers and contents) is
+  bounded to 32,768 UTF-8 bytes. Oversized writes return
+  `blackboard_too_large`; stale global revisions return
+  `blackboard_revision_conflict`; stale section revisions return
+  `blackboard_section_conflict`. Active MCP members can read only their own
+  room. Only its designated Assistant (or a live delegated run patching only
+  its own `run:<runId>` section) can write through MCP. The local owner can
+  edit directly. Nonblank notes accompany summons and direct turns as
+  context, not stored message text.
+- `conversation.room.roster` optionally filters sandboxes by `conversationId`.
+  Its `licoup.dynamic-room.roster.v1` result includes local `specialists`,
+  `quotaSnapshots`, and `sandboxes`. Each model has `id`, `tier` and
+  `sandboxOptional: true`, plus `reasoningEfforts` when available. The default
+  reads local settings, vendor caches and retained quota. `refreshModels: true`
+  also queries installed OpenCode and Devin model lists (eight seconds per
+  target). Empty catalogs stay empty; built-in metadata enriches discovered
+  models only. Configuration presence is not evidence of authentication.
+- `conversation.subagent.admit` accepts `conversationId`, `callerMembershipId`,
+  `agentId`, optional `preferredModel`, `preferredReasoningEffort`,
+  `preferredPermissionMode` and absolute `workingDirectory`. It returns the
+  existing or new `membershipId`. `conversation.subagent.binding.set` takes
+  the conversation and membership IDs plus `runtimeSessionId` or `workingDirectory`.
+  Changing directory invalidates the old native session.
+- `conversation.room.summon` takes `conversationId`, `agentId` and `prompt`.
+  Optional inputs are `displayName`, `model`, `reasoningEffort`, `timeoutMs`,
+  `permissionMode`, `workingDirectory`, `sandboxId`, `readOnly`, `freshSession`,
+  `dryRun`, `sourceEventIds`, `posture` (`workcard` by default, `speech`, or
+  `backstage`), `mode` (`await` by default, or `async`), `requestId` (up to
+  128 UTF-8 bytes, actor-scoped idempotency), `verifyProfile` (trusted local
+  profile ID), `allowBlocker` (only with `verifyProfile`) and `contextRefs`
+  (up to 16 server-issued context references). Only text from referenced
+  events in the same conversation is included, in request order. Worktrees
+  are optional for every model. The default turn deadline is 600,000 ms;
+  `timeoutMs: 0` explicitly disables it. `freshSession` skips resume and a
+  successful writable direct turn replaces the prior binding. `readOnly`
+  skips writable session reuse. Dry runs exercise admission and record events
+  without starting an Agent. `dynamic-room.summon` and
+  `dynamic-room.specialist-turn` metadata share a `summonId` and event
+  correlation ID. Backstage events contain metadata only. A permission
+  prompt, blocked turn or worktree scope violation produces
+  `escalation: {kind, specialist, reason, requestedScope}` in both the result
+  and specialist-turn metadata. Only explicitly addressed members and the
+  designated Assistant can receive subsequent messages. `mode: "async"`
+  returns `{runId, seatId, sessionId}` and records the run durably in
+  `prism_runs`; it requires a running persistent conversation host and an
+  active designated Assistant. Repeating an identical `requestId` returns the
+  stored receipt; a different request with the same `requestId` fails with
+  `prism_request_conflict`. Delegated runs propagate `PRISM_RUN_LINEAGE`,
+  reject cycles (`prism_lineage_cycle`) and share the root run's remaining
+  call allowance (`prism_budget_exhausted`). Governed summons (async mode,
+  `verifyProfile` or `conversation.room.mcp`) require an already-running
+  persistent host and fail with `persistent_conversation_transport_required`
+  rather than auto-starting one.
+- `conversation.room.run.status` takes `conversationId` and `runId`, plus
+  optional `includeTree` and `cursor` (only with `includeTree: true`). It is
+  read-only and returns the run identity, state,
+  posture, timestamps, optional `eventId`, `failureCode`, `escalation` and
+  `capabilities` (`hooks`: `mounted | available | unavailable`,
+  `descendants`: `observed | unverified | unsupported`,
+  `context`: `bounded | unavailable`,
+  `stop`: `native-veto | outer-only | unavailable`), a scrubbed bounded
+  `output` only to the authorized run reader, and `nativeTree` when requested.
+  While a native permission request is parked, that same Owner or current
+  designated Assistant reader also receives `pendingApprovals` and the projected
+  state `waiting-approval`; each entry carries the live `sessionId`, `turnId`,
+  safe summary and scoped callback needed for `agent.conversation.steer`.
+  Resolve an entry by supplying `agent`, `sessionId`, `turnId`,
+  `adapterCallbackTokenRef`, and `interactionResponse` (for example,
+  `{"allow":true}`). Pending tokens are never persisted or exposed to other
+  members. Unknown or unauthorized runs fail with `prism_run_not_found` or
+  `prism_scope_denied`.
+- `conversation.room.sandbox.prepare` takes `sourceDirectory`, optionally
+  `conversationId`, `specialist` and `allowedPaths` relative to the source.
+  It returns a detached `workingDirectory`, `sandboxId` and `baselineCommit`.
+  The baseline includes tracked edits and untracked non-ignored files. Git
+  worktrees isolate changes, not process privileges. Only use trusted
+  repositories, specialists and verification programs.
+- `conversation.room.sandbox.inspect` is read-only (`effect: false`) and takes
+  `sandboxId` plus optional `conversationId`. It reports `changedFiles`,
+  `diffStat`, `scopeViolations`, `patch`, `promotable` and `promoted` using a
+  private temporary Git index and object alternates without writing to the
+  worktree, source index or manifest. It never runs verification and rejects
+  `verifyArgs` or `verifyCommand` (legacy CLI/JSON-RPC inspect-with-verify
+  requests are treated as `conversation.room.sandbox.verify`; MCP rejects
+  them before dispatch).
+- `conversation.room.sandbox.verify` is effectful (`effect: true`) and takes
+  `sandboxId`, optional `conversationId`, and trusted verification argv as a
+  nonempty `verifyArgs` array, or `verifyCommand` as a program string (or argv
+  array) plus optional `verifyArgs`. No shell is inserted. Verification runs
+  with a bounded timeout and bounded captured output, recording
+  `verification: {exitCode, ok, output, truncated, timedOut, snapshotChanged}`
+  for the checked snapshot.
+- `conversation.room.sandbox.promote` takes `sandboxId` and optional
+  `conversationId`. It checks scope, verification when requested
+  (`sandbox_verify_required` otherwise) and patch applicability before
+  applying the binary diff. With a conversation it records
+  `dynamic-room.sandbox.promoted`. `conversation.room.sandbox.discard` takes
+  `sandboxId` and removes only the private worktree and its manifest.
+- `conversation.room.context.search` and `conversation.room.context.slice`
+  are read-only (`effect: false`) and take `conversationId`, `runId`, optional
+  `nodeId`, `kinds` (nonempty unique subset of `user`, `assistant`,
+  `tool-call`, `tool-result`), `maxBytes` (1,024–32,768; default 16,384) and a
+  scoped `cursor`. Search requires a case-sensitive literal `query` (1–256
+  bytes) and optional `limit` (1–50; default 10). Slice uses a zero-based
+  half-open `[startIndex, endIndex)` range over the authorized canonical
+  record vector before kind filtering (default start `0`, end `start + 50`,
+  max span 200); `cursor` is mutually exclusive with explicit indices. Both
+  operate only on the authorized run window, scrub credentials and private
+  identifiers before matching or pagination, bound serialized UTF-8 output
+  including escaping and continuation metadata to `maxBytes`, and fail with
+  `prism_context_unavailable`, `prism_context_budget`,
+  `prism_cursor_stale` or `prism_scope_denied` when the window cannot be
+  authorized.
+
 ### Watching a turn without owning its lifetime
 
 Use the `turnHandle`, `conversationId` and `membershipId` from an admitted
@@ -146,6 +303,25 @@ or `backup import`, use a **separate** child with `argv = ["serve","--stdio",
 exclusive access. Send one request and close stdin. Use the normal child for
 `data.home.status`. An environment-managed root cannot be relocated by changing
 the saved locator.
+
+## Retained usage reports
+
+`agent-usage report` without `--agent` selects retained multi-agent scans
+before applying `--limit`. If none are retained, it returns the available
+single-agent or empty reports. `--agent` keeps the agent-specific view.
+The portable ledger is under `client-state`; both scans and reports use its
+own model registry when present, otherwise the sibling
+`model-registry/catalog.json` in the same data home.
+
+Both `agent-usage scan` and `agent-usage report` project each day's
+`rawModelUsage` onto stable `modelTokenUsage` keys. Group by key, not
+`displayName`. Historical identities and source-specific selector rules do
+not populate live model pickers. Each model's `variants` keys join observed
+effort, speed, context window and optional `fusion:<sidekick>` in that order
+with `+`, omitting absent parts (for example `xhigh+fast` or `high+1m`).
+Sum those buckets and `unattributedVariantUsage` to recover each counter.
+Cached input is already included in prompt tokens. Unknown model names
+retain their suffixes; floating routes stay in `Others`.
 
 ## Resource samples and update replacement
 

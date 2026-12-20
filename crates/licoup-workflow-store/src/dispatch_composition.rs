@@ -136,7 +136,7 @@ impl Fixture {
             .register_definition(revision, revision, &workflow(), 1, 1)
             .expect("the definition registers");
         store
-            .update_binding(revision, "worker", "agent:test", "", "", None)
+            .update_binding(revision, "worker", "agent:test", "", "", "", None)
             .expect("the actor slot binds");
         let preview = store
             .authorization_preview(revision)

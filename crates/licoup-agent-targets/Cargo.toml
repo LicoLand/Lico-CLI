@@ -22,6 +22,7 @@ anyhow.workspace = true
 # scan manifest and inventory project them onto LicoUp's surface.
 a4aa = { workspace = true }
 a4aa-devin.workspace = true
+a4aa-dsh.workspace = true
 a4aa-factory.workspace = true
 # The path, IO, process, environment and user-shell primitives every scan on
 # this machine stands on.
@@ -29,10 +30,7 @@ licoup-foundation.workspace = true
 # The portable client-state store the discovery cache and the target-route
 # records are written through.
 licoup-client-state.workspace = true
-# The DeepSeek Harness adapter package owns the provider catalogue a default
-# installation starts from; the registry here merges it rather than executing a
-# Node probe to discover it.
-licoup-agent-deepseek.workspace = true
+licoup-agent-lico-core.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -4,8 +4,9 @@ use super::manual::manual_targets_read_only;
 use super::target_cache::cached_runtime_executable;
 use crate::port::AgentTargetPort;
 use licoup_client_state::ClientStateStore;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::VecDeque;
+use std::fs;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
@@ -40,6 +41,40 @@ pub fn available_runtime_executable(port: &AgentTargetPort, target: &str) -> Opt
     // re-read the coherent projection instead of scanning the response.
     scan_targets_with_store(port, &json!({}), &store).ok()?;
     cached_runtime_executable(&store, target)
+}
+
+/// Resolve the executable of one declared runtime source (`desktop-app`,
+/// `cli`, …) for a runtime that has a conversation driver. A missing or
+/// stale binding falls back to the default — the highest-priority healthy
+/// source — never to a guessed path; a source without a launchable
+/// executable resolves to `None` and the caller keeps its own fallback.
+pub fn available_runtime_executable_for_source(
+    port: &AgentTargetPort,
+    target: &str,
+    source_id: &str,
+) -> Option<PathBuf> {
+    (port.runtime_driver_profile)(target)?;
+    if source_id.trim().is_empty() {
+        return available_runtime_executable(port, target);
+    }
+    let store = portable_target_store()?;
+    let resolve = |store: &ClientStateStore| -> Option<PathBuf> {
+        let record = store.target_route(target).ok()??;
+        let sources = record.extension.get("availableSources")?.as_array()?;
+        let entry = sources
+            .iter()
+            .find(|source| source.get("sourceId").and_then(Value::as_str) == Some(source_id))?;
+        let path = PathBuf::from(entry.get("executable").and_then(Value::as_str)?);
+        if !path.is_absolute() || !path.is_file() {
+            return None;
+        }
+        fs::canonicalize(path).ok()
+    };
+    if let Some(executable) = resolve(&store) {
+        return Some(executable);
+    }
+    scan_targets_with_store(port, &json!({}), &store).ok()?;
+    resolve(&store)
 }
 
 /// A saved local binary path is an explicit user choice. It is kept separate

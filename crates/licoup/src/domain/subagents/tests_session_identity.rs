@@ -47,6 +47,7 @@ fn test_delegate_records_cwd_without_replacing_native_session_identity() {
         conversation_id: Some(conversation.id.clone()),
         membership_id: Some(caller_member_id),
         parent_dispatch_id: None,
+        prism_run_lineage: None,
         authenticated: true,
     };
 

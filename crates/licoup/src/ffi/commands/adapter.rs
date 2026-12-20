@@ -9,7 +9,7 @@ use std::path::Path;
 
 pub(super) fn handle_catalog(_command: AdmittedCommand) -> Result<CliExecution> {
     crate::platform::runtime_adapters::install();
-    let bridge = licoup_agent_antigravity::driver::hook_bridge_status();
+    let bridge = crate::platform::vendor_runtime::antigravity::hook_bridge_status();
     let installed = bridge
         .get("installed")
         .and_then(serde_json::Value::as_bool)
@@ -21,7 +21,7 @@ pub(super) fn handle_catalog(_command: AdmittedCommand) -> Result<CliExecution> 
 
 pub(super) fn handle_antigravity_status(_command: AdmittedCommand) -> Result<CliExecution> {
     Ok(CliExecution::Json(
-        licoup_agent_antigravity::driver::hook_bridge_status(),
+        crate::platform::vendor_runtime::antigravity::hook_bridge_status(),
     ))
 }
 
@@ -29,7 +29,8 @@ pub(super) fn handle_antigravity_install(_command: AdmittedCommand) -> Result<Cl
     Ok(CliExecution::Json(adapter_lifecycle_result(
         "antigravity",
         "install",
-        licoup_agent_antigravity::driver::install_hook_bridge(),
+        crate::platform::vendor_runtime::antigravity::install_hook_bridge()
+            .map_err(|_| "bridge_install_failed"),
     )))
 }
 
@@ -37,7 +38,8 @@ pub(super) fn handle_antigravity_uninstall(_command: AdmittedCommand) -> Result<
     Ok(CliExecution::Json(adapter_lifecycle_result(
         "antigravity",
         "uninstall",
-        licoup_agent_antigravity::driver::uninstall_hook_bridge_report(),
+        crate::platform::vendor_runtime::antigravity::uninstall_hook_bridge_report()
+            .map_err(|_| "bridge_uninstall_failed"),
     )))
 }
 
@@ -46,7 +48,8 @@ pub(super) fn handle_antigravity_authorize(command: AdmittedCommand) -> Result<C
     Ok(CliExecution::Json(adapter_lifecycle_result(
         "antigravity",
         "authorize",
-        licoup_agent_antigravity::driver::authorize(binary_path),
+        crate::platform::vendor_runtime::antigravity::authorize(binary_path)
+            .map_err(|_| "bridge_authorize_failed"),
     )))
 }
 

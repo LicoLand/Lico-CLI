@@ -41,6 +41,7 @@ mod tests;
 use std::path::Path;
 use std::sync::OnceLock;
 
+use licoup_agent_drivers::acp_session_transport::governance::ApprovalKey;
 use licoup_agent_targets::port::AgentTargetPort;
 use serde_json::Value;
 
@@ -121,6 +122,66 @@ fn evaluate_approval_fanout(params: &Value) -> Result<Value, String> {
     }))
 }
 
+// Desktop reconnects replay live cards, never a stored run result. The native
+// interaction registry remains the only authority that can consume a token.
+static LIVE_CARDS: std::sync::Mutex<Vec<(ApprovalKey, Value)>> = std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn publish_prism_approval(key: &ApprovalKey, payload: Value) -> bool {
+    let Ok(mut cards) = LIVE_CARDS.lock() else {
+        return false;
+    };
+    if cards.iter().any(|(other, _)| other == key) {
+        return false;
+    }
+    cards.push((
+        key.clone(),
+        serde_json::json!({
+            "event":"agent.approval.needed", "sessionId":key.session_id,
+            "turnId":key.turn_id, "payload":payload,
+        }),
+    ));
+    drop(cards);
+    crate::platform::emit_turn_event(
+        "agent.approval.needed",
+        &key.session_id,
+        &key.turn_id,
+        payload,
+    );
+    true
+}
+
+pub(crate) fn remove_prism_approval(key: &ApprovalKey, expected_token: Option<&str>) {
+    let event = LIVE_CARDS.lock().ok().and_then(|mut cards| {
+        let index = cards.iter().position(|(other, event)| {
+            other == key
+                && expected_token
+                    .is_none_or(|token| event["payload"]["adapterCallbackTokenRef"] == token)
+        })?;
+        Some(cards.swap_remove(index).1)
+    });
+    if let Some(event) = event
+        && let Some(token) = event["payload"]["adapterCallbackTokenRef"].as_str()
+    {
+        crate::platform::native_agent_interaction::abandon(token);
+    }
+}
+
+/// Private Desktop transport only, after authenticating the live run scope.
+pub fn pending_prism_approvals(room: &str, seat: &str, run: &str) -> Vec<Value> {
+    let Ok(cards) = LIVE_CARDS.lock() else {
+        return Vec::new();
+    };
+    cards
+        .iter()
+        .filter(|(key, event)| {
+            key.run_id == run
+                && event["payload"]["conversationId"] == room
+                && event["payload"]["membershipId"] == seat
+        })
+        .map(|(_, event)| event.clone())
+        .collect()
+}
+
 /// Install this host's composition into the moved crate, once.
 ///
 /// The moved crate reads every Agent, its own lane, its parser set, its
@@ -168,7 +229,94 @@ pub(crate) fn install() {
 /// moved.
 pub fn send_message(port: &AgentTargetPort, params: &Value) -> Result<Value, RuntimeAdapterError> {
     install();
+    if params["prismGoverned"] == true {
+        let agent = ["agent", "agentId", "target"]
+            .iter()
+            .find_map(|field| params[*field].as_str())
+            .ok_or(RuntimeAdapterError::AgentIdentifierMissing)?;
+        let matrix = inventory_capability_matrix(agent.trim())
+            .ok_or(RuntimeAdapterError::ConversationDispatchFailed)?;
+        return dispatch_send_message(port, &governed_params(params, &matrix)?);
+    }
     dispatch_send_message(port, params)
+}
+
+fn governed_params(params: &Value, matrix: &Value) -> Result<Value, RuntimeAdapterError> {
+    let invalid = || RuntimeAdapterError::InvalidRuntimeSetting {
+        field: "permissionMode",
+    };
+    let modes = matrix["permissionModes"].as_array().ok_or_else(invalid)?;
+    let mut safe = params.clone();
+    let object = safe.as_object_mut().ok_or_else(invalid)?;
+    for key in [
+        "allowAll",
+        "allow_all",
+        "approvalScope",
+        "approvalPolicy",
+        "approval_policy",
+        "allowedTools",
+        "allowed-tools",
+        "permissionMode",
+        "permission_mode",
+        "runtimeMode",
+        "agentMode",
+        "conversationMode",
+        "runtimeAgent",
+        "customAgent",
+    ] {
+        object.remove(key);
+    }
+    // Omission can itself select a blanket grant. Use only interactive
+    // settings in the admitted driver's published inventory.
+    if let Some(mode) = ["plan", "normal", "default", "ask"]
+        .into_iter()
+        .find(|mode| {
+            (*mode != "plan" || params["permissionMode"] == "plan")
+                && modes.iter().any(|value| value.as_str() == Some(*mode))
+        })
+    {
+        safe["permissionMode"] = Value::from(mode);
+    } else if modes.iter().any(|mode| mode == "read-only") {
+        let sandbox = params.get("sandbox").or_else(|| params.get("sandboxMode"));
+        if sandbox
+            .is_some_and(|value| !matches!(value.as_str(), Some("read-only" | "workspace-write")))
+        {
+            return Err(invalid());
+        }
+        safe["approvalPolicy"] = Value::from("on-request");
+    } else if !modes.is_empty() {
+        return Err(invalid());
+    }
+    Ok(safe)
+}
+
+#[cfg(test)]
+#[test]
+fn governed_launch_suppresses_blanket_grants_without_weakening_read_only() {
+    use serde_json::json;
+    let params = json!({"allowAll":true, "approvalScope":"turn","approvalPolicy":"never",
+        "allowedTools":["shell"],"permissionMode":"bypassPermissions", "sandbox":"read-only",
+        "prismGoverned":true, "prismRunId":"run"});
+    let safe = governed_params(
+        &params,
+        &json!({"permissionModes":["default","bypassPermissions"]}),
+    )
+    .unwrap();
+    assert_eq!(safe["permissionMode"], "default");
+    for key in [
+        "allowAll",
+        "approvalScope",
+        "approvalPolicy",
+        "allowedTools",
+    ] {
+        assert!(safe.get(key).is_none());
+    }
+    let matrix = json!({"permissionModes":["read-only","workspace-write","danger-full-access"]});
+    let read_only = governed_params(&params, &matrix).unwrap();
+    assert_eq!(read_only["sandbox"], "read-only");
+    assert_eq!(read_only["approvalPolicy"], "on-request");
+    assert!(governed_params(&json!({"sandbox":"danger-full-access"}), &matrix).is_err());
+    assert!(governed_params(&params, &json!({"permissionModes":["bypassPermissions"]})).is_err());
 }
 
 /// Probe one Agent's executable, exactly as this host probed it before the tree

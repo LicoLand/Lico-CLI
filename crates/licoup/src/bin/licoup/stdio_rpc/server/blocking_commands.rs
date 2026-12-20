@@ -2,9 +2,8 @@ use super::super::*;
 use super::conversation;
 use licoup::ffi::commands::{AdmittedCommand, CliExecution, admit_cli_command};
 
-/// Only these admitted commands may leave the ordered CLI lane. Target probes
-/// can wait for model discovery; migration can wait for direct OS approval.
-/// Neither wait may prevent this same host from receiving another RPC frame.
+/// Discovery, quota refresh and OS approvals can wait for other processes.
+/// The host must keep reading independent RPC frames during those waits.
 pub(super) fn admit(args: &[String]) -> Result<Option<AdmittedCommand>> {
     let candidate = matches!(args, [family, operation, ..]
         if (family == "targets" || family == "resource-usage") && operation == "scan")
@@ -12,6 +11,8 @@ pub(super) fn admit(args: &[String]) -> Result<Option<AdmittedCommand>> {
             if family == "agent-usage" && (operation == "scan" || operation == "report"))
         || matches!(args, [family, operation, ..]
             if family == "agent-hub" && operation == "catalog")
+        || matches!(args, [family, operation, ..]
+            if family == "provider-quota" && operation == "snapshot")
         || matches!(args, [family, scope, operation, ..]
             if family == "llm-gateway" && scope == "credentials" && operation == "migrate");
     let candidate = candidate
@@ -35,6 +36,7 @@ pub(super) fn admit(args: &[String]) -> Result<Option<AdmittedCommand>> {
             | ["agent-usage", "scan"]
             | ["agent-usage", "report"]
             | ["agent-hub", "catalog"]
+            | ["provider-quota", "snapshot"]
             | ["llm-gateway", "credentials", "migrate"]
     )
     .then_some(command))

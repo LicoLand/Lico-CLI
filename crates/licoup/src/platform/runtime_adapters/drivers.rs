@@ -28,82 +28,24 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use crate::platform::acp_driver_runtime;
-// The DeepSeek Harness driver — the `--profile sdk` transport, the turn it
-// carries and the cleanup of one session — is the DeepSeek Harness package's.
-// The composition names the package and keeps the host's own projection of its
-// result; it holds no protocol frame, no request builder and no transport of its
-// own.
-use licoup_agent_deepseek::driver as deepseek_harness_driver;
-use licoup_agent_devin::driver as devin_driver;
-use licoup_agent_factory::driver as factory_driver;
-// The Hermes driver — the `hermes acp` launch, the fixed capability probes and
-// one bounded turn over the shared persistent ACP transport — is the Hermes
-// package's. The composition names the package and keeps the host's own
-// projection of its result; it holds no launch argument, no probe command and no
-// transport of its own. Hermes reaches its target through two protocols, and
-// both are the package's: the Gateway lane the composition picks where the
-// runtime connection is in view is `tui_gateway_driver`, and the history page
-// over the same connection is named by the host's history lane.
-use licoup_agent_hermes::driver as hermes_driver;
-use licoup_agent_hermes::tui_gateway_driver as hermes_tui_gateway_driver;
-// The OpenClaw driver — the Gateway attach it names, the ACP bridge it spawns,
-// the framed lines it reads and the turn it supervises — is the OpenClaw
-// package's. The composition names the package and keeps the host's own
-// projection of its result; it holds no attach endpoint, no frame rule and no
-// turn phase of its own. The one fact the host still answers at the call site is
-// which MCP servers an OpenClaw turn registers, because that is read from the
-// user's collaboration-plugin configuration and the package may not reach it.
-use licoup_agent_openclaw::driver as openclaw_driver;
-// The Claude Code driver — the supervised streaming-input CLI, the frames it
-// classifies and the turn it reports — is the Claude Code package's. The
-// composition names the package and keeps the host's own projection of its
-// result; it holds no launch field, no frame dialect and no turn phase of its
-// own.
-use licoup_agent_claude_code::driver as claude_code_driver;
-// The Antigravity driver — the `agy --print` launch, the PTY turn it
-// supervises, the Stop-hook receipt it harvests and the terminal classification
-// it reports — is the Antigravity package's. The composition names the package
-// and keeps the host's own projection of its result; it holds no launch
-// metadata, no argv field, no receipt rule and no turn phase of its own.
-use licoup_agent_antigravity::driver as antigravity_driver;
-// The Copilot driver — the `--acp --stdio` launch, the probe and the turn it
-// runs — is the Copilot package's. The composition names the package and keeps
-// the host's own projection of its result; it holds no launch declaration and
-// no ACP phase of its own.
-use licoup_agent_copilot::driver as copilot_driver;
-// The Kilo Code driver — the `serve` launch, the endpoint probe and the turn it
-// performs — is the Kilo Code package's. The composition names the package and
-// keeps the host's own projection of its result; it holds no launch declaration,
-// no endpoint policy and no turn phase of its own.
-use licoup_agent_kilo::driver as kilo_code_driver;
-// The Kimi Code driver — the `kimi acp` launch, the frames it classifies and
-// the outcome it reports — is the Kimi Code package's. The composition names the
-// package and keeps the host's own projection of its result; it holds no launch
-// metadata, no ACP dialect and no turn phase of its own.
-use licoup_agent_kimi::driver as kimi_code_driver;
-// The Lico Agent driver — the `--mode rpc` launch, the stdio JSONL exchange it
-// supervises and the outcome it reports — is the Lico Agent package's. The
-// composition names the package and keeps the host's own projection of its
-// result; it holds no RPC frame, no session layout and no sandbox profile of its
-// own.
+use crate::platform::vendor_runtime::acp_standard::{
+    copilot as copilot_driver, devin as devin_driver, factory as factory_driver,
+    kimi_code as kimi_code_driver,
+};
+use crate::platform::vendor_runtime::antigravity as antigravity_driver;
+use crate::platform::vendor_runtime::claude_code as claude_code_driver;
+use crate::platform::vendor_runtime::codex::{
+    self as codex_driver, RUNTIME_PROTOCOL as CODEX_RUNTIME_PROTOCOL, RunResult as CodexRunResult,
+};
+use crate::platform::vendor_runtime::deepseek_harness as deepseek_harness_driver;
+use crate::platform::vendor_runtime::gateways::{
+    hermes as hermes_driver, openclaw as openclaw_driver,
+};
+use crate::platform::vendor_runtime::pi as pi_driver;
+use crate::platform::vendor_runtime::serve_openagent::{
+    kilo_code as kilo_code_driver, opencode as opencode_driver,
+};
 use licoup_agent_lico_agent::driver as lico_agent_driver;
-// The OpenCode driver — the serve endpoint's launch, the session-open protocol
-// and the turn it runs — is the OpenCode package's. The composition names the
-// package and keeps the host's own projection of its result; it holds no launch
-// declaration, no document shape and no stream rule of its own.
-use licoup_agent_opencode::driver as opencode_driver;
-// The Codex driver — the app-server process and the protocol it speaks — is the
-// Codex package's. The composition names the package and keeps the host's own
-// projection of its result; it holds no app-server field, no launch and no
-// protocol phase of its own.
-use licoup_agent_codex::app_server::contract::RUNTIME_PROTOCOL as CODEX_RUNTIME_PROTOCOL;
-use licoup_agent_codex::app_server::driver as codex_driver;
-use licoup_agent_codex::app_server::model::RunResult as CodexRunResult;
-// The Pi driver — the `pi --mode rpc --offline` launch, the JSONL frames it
-// classifies and the turn it runs — is the Pi package's. The composition names
-// the package and keeps the host's own projection of its result; it holds no
-// launch argument, no RPC frame rule and no turn phase of its own.
-use licoup_agent_pi::driver as pi_driver;
 
 /// Project one Agent's own driver failure onto the host's protocol-agnostic
 /// failure facts.
@@ -209,31 +151,16 @@ pub(super) fn parser_for_agent(agent_id: &str) -> ParserRegistration {
 /// composition installs the package's registration rather than assembling a
 /// second copy of it.
 ///
-/// The dialect an Agent's own package carries is named by that package rather
-/// than rebuilt here: Copilot's entry is the constant `licoup-agent-copilot`
-/// registers, and Kimi Code's and Hermes' are the registrations their own
-/// packages publish, so the frame policy the transport reads is the one the
-/// package ships. No parser path is imported for any of the three.
+/// The ACP dialects registered on the shared ACP engine.
 pub(super) fn acp_dialects() -> &'static [AcpParserRegistration] {
     static DIALECTS: OnceLock<Vec<AcpParserRegistration>> = OnceLock::new();
     DIALECTS.get_or_init(|| {
         vec![
-            // The Copilot package's own dialect, installed rather than
-            // restated: the package owns the parser behind the frame policy and
-            // the request projection it needs, so the two cannot drift.
-            licoup_agent_copilot::registration::DIALECT,
-            // The Kimi Code package's own dialect, installed rather than
-            // restated: the package owns the parser behind it, so the two cannot
-            // drift.
-            licoup_agent_kimi::dialect::registration(),
-            // The Hermes package's own dialect, installed the same way. Hermes is
-            // the one Agent on the persistent ACP dialect, and its entry borrows
-            // nothing: every member is the package's own parser function.
-            licoup_agent_hermes::dialect::registration(),
-            // Devin and Factory speak the same shared ACP transport; their
-            // dialects are the packages' own, installed for the same reason.
-            licoup_agent_devin::dialect::registration(),
-            licoup_agent_factory::dialect::registration(),
+            copilot_driver::DIALECT,
+            kimi_code_driver::dialect_registration(),
+            hermes_driver::dialect_registration(),
+            devin_driver::dialect_registration(),
+            factory_driver::dialect_registration(),
         ]
     })
 }
@@ -253,7 +180,7 @@ pub(super) fn registrations() -> &'static [AgentDriverRegistration] {
             },
             AgentDriverRegistration {
                 agent_id: "claude-code",
-                driver_id: "claude-code-stream-json",
+                driver_id: claude_code_driver::DRIVER_ID,
                 runtime_protocol: claude_code_driver::RUNTIME_PROTOCOL,
                 probe: probe_claude_code,
                 run: run_claude_code,
@@ -277,11 +204,7 @@ pub(super) fn registrations() -> &'static [AgentDriverRegistration] {
             },
             AgentDriverRegistration {
                 agent_id: "hermes",
-                // The dialect identity is the package's own declaration: the
-                // transport resolves Hermes' frames by this identity, so a
-                // second literal here could silently reach the fail-closed
-                // dialect instead of the package's parser.
-                driver_id: licoup_agent_hermes::dialect::DRIVER_ID,
+                driver_id: hermes_driver::DRIVER_ID,
                 runtime_protocol: hermes_driver::RUNTIME_PROTOCOL,
                 probe: probe_hermes,
                 run: run_hermes,
@@ -321,7 +244,7 @@ pub(super) fn registrations() -> &'static [AgentDriverRegistration] {
             },
             AgentDriverRegistration {
                 agent_id: "pi",
-                driver_id: "pi-rpc",
+                driver_id: pi_driver::DRIVER_ID,
                 runtime_protocol: pi_driver::RUNTIME_PROTOCOL,
                 probe: probe_pi,
                 run: run_pi,
@@ -345,7 +268,7 @@ pub(super) fn registrations() -> &'static [AgentDriverRegistration] {
             },
             AgentDriverRegistration {
                 agent_id: "devin",
-                driver_id: licoup_agent_devin::dialect::DRIVER_ID,
+                driver_id: devin_driver::DRIVER_ID,
                 runtime_protocol: devin_driver::RUNTIME_PROTOCOL,
                 probe: probe_devin,
                 run: run_devin,
@@ -353,7 +276,7 @@ pub(super) fn registrations() -> &'static [AgentDriverRegistration] {
             },
             AgentDriverRegistration {
                 agent_id: "factory",
-                driver_id: licoup_agent_factory::dialect::DRIVER_ID,
+                driver_id: factory_driver::DRIVER_ID,
                 runtime_protocol: factory_driver::RUNTIME_PROTOCOL,
                 probe: probe_factory,
                 run: run_factory,
@@ -594,6 +517,9 @@ fn run_factory(run: &AgentRun<'_>) -> NormalizedExecution {
 }
 
 fn run_opencode(run: &AgentRun<'_>) -> NormalizedExecution {
+    if opencode_v2::is_opencode_v2(run.executable) {
+        return opencode_v2::execute_v2(run);
+    }
     acp_run!(
         RuntimeAdapter::OpenCode,
         opencode_driver::execute,
@@ -613,12 +539,12 @@ fn run_hermes(run: &AgentRun<'_>) -> NormalizedExecution {
         .runtime_connection
         .filter(|connection| connection.is_hermes_tui_gateway());
     let runtime_protocol = if gateway_connection.is_some() {
-        licoup_agent_hermes::tui_gateway::RUNTIME_PROTOCOL
+        hermes_driver::TUI_GATEWAY_RUNTIME_PROTOCOL
     } else {
         hermes_driver::RUNTIME_PROTOCOL
     };
     let result = match gateway_connection {
-        Some(connection) => hermes_tui_gateway_driver::execute(
+        Some(connection) => hermes_driver::execute_tui_gateway(
             connection,
             run.params,
             run.prompt,
@@ -629,8 +555,8 @@ fn run_hermes(run: &AgentRun<'_>) -> NormalizedExecution {
             run.max_stderr,
         ),
         // A connection that is not this gateway — including none at all — is
-        // the shared ACP transport's, read through the package's own entry.
-        None => hermes_driver::execute_with_connection(
+        // the shared ACP transport's.
+        None => hermes_driver::execute_acp_with_connection(
             run.executable,
             run.runtime_connection,
             run.params,
@@ -669,7 +595,7 @@ fn run_hermes(run: &AgentRun<'_>) -> NormalizedExecution {
             stderr_truncated: result.stderr_truncated,
             started_at: result.started_at,
             runtime_protocol,
-            driver_id: licoup_agent_hermes::dialect::DRIVER_ID,
+            driver_id: hermes_driver::DRIVER_ID,
         },
         parser,
     )
@@ -840,6 +766,8 @@ fn run_deepseek_harness(run: &AgentRun<'_>) -> NormalizedExecution {
     })
 }
 
+#[path = "drivers_opencode_v2.rs"]
+mod opencode_v2;
 #[path = "drivers_probes.rs"]
 mod probes;
 use probes::{

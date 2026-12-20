@@ -17,12 +17,14 @@ use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 #[cfg(any(test, feature = "test-counters"))]
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 mod admission;
 mod admission_keys;
+mod blackboards;
+pub use blackboards::{RoomBlackboard, RoomSection, SectionPatch};
 mod continuity_seam;
 mod conversations;
 mod dispatches;
@@ -31,8 +33,12 @@ mod execution;
 mod lifecycle;
 mod native_sessions;
 mod path_security;
+mod prism;
+mod prism_wakes;
+pub use prism::*;
 mod recovery;
 mod schema;
+mod specialists;
 
 #[cfg(test)]
 use schema::CONVERSATION_SCHEMA_TABLES;
@@ -71,6 +77,7 @@ pub const CURRENT_SCHEMA_VERSION: &str = "19";
 pub struct ConversationStore {
     data_root: Option<PathBuf>,
     pool: Arc<ConversationPool>,
+    governance: Arc<OnceLock<Arc<crate::governance::GovernanceHub>>>,
 }
 
 /// Owned bounded SQLite state for one long-running Conversation authority.
@@ -490,6 +497,9 @@ pub struct DirectTurnExecutionContext {
     pub is_assistant: bool,
     pub preferred_model: Option<String>,
     pub preferred_reasoning_effort: Option<String>,
+    /// The Agent's runtime install source this turn binds to (`desktop-app`,
+    /// `cli`, …). Absent or stale: the highest-priority healthy source.
+    pub preferred_source_id: Option<String>,
     pub preferred_permission_mode: Option<String>,
     pub preferred_instructions: Option<String>,
     pub preferred_context_window: Option<u64>,
@@ -534,6 +544,7 @@ impl ConversationStore {
         let store = Self {
             data_root: Some(portable_root.to_path_buf()),
             pool: ConversationPool::new(db_path),
+            governance: Arc::new(OnceLock::new()),
         };
         // Initialization is idempotent for every prior state: a current store
         // is contract-validated, a partial or foreign-versioned store gains
@@ -558,6 +569,7 @@ impl ConversationStore {
         let store = Self {
             data_root: Some(portable_root.to_path_buf()),
             pool: ConversationPool::new(db_path),
+            governance: Arc::new(OnceLock::new()),
         };
         store.with_connection(|connection| initialize_schema(connection))?;
         store.cold_recover()?;
@@ -571,9 +583,30 @@ impl ConversationStore {
         let store = Self {
             data_root: None,
             pool: ConversationPool::new(path),
+            governance: Arc::new(OnceLock::new()),
         };
         store.with_connection(|connection| initialize_schema(connection))?;
         Ok(store)
+    }
+
+    /// Lazily open or return the shared `Telostate` + `AgentOps-Runtime`
+    /// governance authority bound to this store's `portable_root` (or an
+    /// isolated in-memory authority for `open_in_memory()` stores).
+    pub fn governance(&self) -> StoreResult<Arc<crate::governance::GovernanceHub>> {
+        if let Some(existing) = self.governance.get() {
+            return Ok(Arc::clone(existing));
+        }
+        let initialized = match self.data_root.as_deref() {
+            Some(root) => crate::governance::GovernanceHub::open_for_portable_root(root)?,
+            None => crate::governance::GovernanceHub::open_in_memory()?,
+        };
+        let _ = self.governance.set(Arc::clone(&initialized));
+        Ok(self.governance.get().cloned().unwrap_or(initialized))
+    }
+
+    /// Return the store's portable root when backed by disk.
+    pub fn portable_root(&self) -> Option<&Path> {
+        self.data_root.as_deref()
     }
 
     /// Flush WAL into the main file and fsync before resetting the log.
@@ -597,7 +630,7 @@ impl ConversationStore {
         self.with_connection(|connection| normalize_reserved_group_after_legacy_import(connection))
     }
 
-    /// Ensure the product-owned Local group exists in the canonical
+    /// Ensure the reserved Prism group exists in the canonical
     /// Conversation store. Legacy imports are adopted into the stable identity
     /// instead of creating a second group or reopening the retired JSON store.
     #[doc(hidden)]
@@ -635,6 +668,11 @@ impl ConversationStore {
         validate_required_text(&principal.display_name, "principal_display_name")?;
         self.with_connection(|connection| upsert_principal(connection, principal))
     }
+}
+
+pub struct MessageTargets<'a> {
+    pub membership_ids: &'a [String],
+    pub specialists: &'a [(Principal, ProfileIntentUpdate)],
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

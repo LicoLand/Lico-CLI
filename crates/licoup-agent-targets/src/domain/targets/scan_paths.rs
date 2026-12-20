@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 const MANIFEST: &str = include_str!("../../../resources/agent-scan-paths.toml");
-pub const SCHEMA_VERSION: &str = "licoup.agent-scan-paths.v2";
+pub const SCHEMA_VERSION: &str = "licoup.agent-scan-paths.v3";
 
 #[derive(Clone, Debug, Default)]
 pub struct HostRoots {
@@ -152,6 +152,24 @@ pub fn agent_binary_dirs(agent_id: &str, os: &str, roots: &HostRoots) -> Vec<Pat
 }
 
 pub fn config_path(agent_id: &str, os: &str, roots: &HostRoots) -> Option<PathBuf> {
+    // The shared lookup returns the first expandable template, not the first
+    // installed file. Devin's CLI stores login and preferences independently.
+    if agent_id == "devin"
+        && let Some(agent) = scan_manifest()
+            .agents
+            .iter()
+            .find(|agent| agent.id == agent_id)
+        && let Some(path) = agent
+            .config
+            .iter()
+            .filter(|entry| {
+                entry.oses.is_empty() || entry.oses.iter().any(|candidate| candidate == os)
+            })
+            .filter_map(|entry| expand_path_template(&entry.path, roots))
+            .find(|path| probe_exists_for_os_with(path, os, roots))
+    {
+        return Some(path);
+    }
     scan_manifest().config_path(agent_id, os, &engine_roots(roots))
 }
 
@@ -176,6 +194,31 @@ pub fn extension_roots(agent_id: &str, os: &str, roots: &HostRoots) -> Vec<PathB
 
 pub fn app_executables(agent_id: &str, os: &str, roots: &HostRoots) -> Vec<PathBuf> {
     scan_manifest().app_executables(agent_id, os, &engine_roots(roots))
+}
+
+/// The agent's declared runtime install sources, enumerated through the
+/// shared a4aa engine in declared priority order: bundled binaries probe
+/// their own dirs, PATH-native channels resolve through the user's shell
+/// PATH (the ADR 0007 command authority), thin wrappers delegating into
+/// another channel's bundle join that channel, and channels without a
+/// launchable executable drop. Nothing is executed here.
+pub fn agent_runtime_sources(agent_id: &str) -> Vec<a4aa::discovery::SourceInstance> {
+    let manifest = scan_manifest();
+    if manifest
+        .agents
+        .iter()
+        .all(|agent| agent.id != agent_id || agent.sources.is_empty())
+    {
+        return Vec::new();
+    }
+    let roots = HostRoots::from_environment();
+    let path_dirs = crate::platform::user_shell_environment::search_path_dirs();
+    manifest.runtime_sources(
+        agent_id,
+        std::env::consts::OS,
+        &engine_roots(&roots),
+        &path_dirs,
+    )
 }
 
 /// Every location the manifest covers, used as the admission allowlist.
@@ -349,5 +392,79 @@ mod tests {
             expand_path_template("{portable}/client-state", &roots),
             Some(PathBuf::from("/portable/client-state"))
         );
+    }
+
+    #[test]
+    fn the_manifest_declares_ordered_runtime_sources_for_multi_source_agents() {
+        let manifest = scan_manifest();
+        let declared = |agent: &str| {
+            manifest
+                .agents
+                .iter()
+                .find(|entry| entry.id == agent)
+                .map(|entry| {
+                    entry
+                        .sources
+                        .iter()
+                        .map(|source| {
+                            (
+                                source.id.as_str(),
+                                source.kind.as_str(),
+                                source.label.as_str(),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        };
+        // Desktop bundle before the standalone CLI; the desktop channel's
+        // runtime resolves only inside its own bundle, never through PATH.
+        assert_eq!(
+            declared("codex"),
+            vec![
+                ("desktop-app", "desktop-app", "Desktop App"),
+                ("cli", "cli", "Codex CLI"),
+            ]
+        );
+        let codex_desktop = &manifest
+            .agents
+            .iter()
+            .find(|entry| entry.id == "codex")
+            .unwrap()
+            .sources[0];
+        assert!(codex_desktop.path_binaries.is_empty());
+        assert!(
+            codex_desktop
+                .binary_dirs
+                .iter()
+                .all(|dir| dir.path.contains("ChatGPT.app"))
+        );
+        assert_eq!(
+            declared("factory"),
+            vec![
+                ("desktop-app", "desktop-app", "Desktop App"),
+                ("cli", "cli", "Droid CLI"),
+            ]
+        );
+        assert_eq!(
+            declared("deepseek-harness"),
+            vec![
+                ("desktop-app", "desktop-app", "Desktop App"),
+                ("cli", "cli", "DSH CLI"),
+            ]
+        );
+        // One drivable channel: the desktop bundle ships no CLI runtime.
+        assert_eq!(declared("antigravity"), vec![("cli", "cli", "AGY CLI")]);
+        // Agents without declared channels keep the flat detection surface.
+        for agent in ["claude-code", "opencode", "kimi-code", "pi"] {
+            assert!(
+                manifest
+                    .agents
+                    .iter()
+                    .find(|entry| entry.id == agent)
+                    .is_none_or(|entry| entry.sources.is_empty()),
+                "{agent} declares no sources"
+            );
+        }
     }
 }
