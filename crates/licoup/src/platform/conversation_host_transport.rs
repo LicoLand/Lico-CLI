@@ -137,13 +137,53 @@ fn existing_endpoint_name_for_root(
     endpoint_name_from_token(&read_endpoint_token(&token_path)?)
 }
 
-pub fn endpoint_name_for_root(root: &Path) -> Result<interprocess::local_socket::Name<'static>> {
+pub fn existing_endpoint_name_for_root_and_generation(
+    root: &Path,
+    generation: &str,
+) -> Result<interprocess::local_socket::Name<'static>> {
+    if generation.len() != 16 || !generation.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(anyhow!("conversation endpoint unavailable"));
+    }
+    let token_path = root
+        .join("client-state")
+        .join("conversation-runtime")
+        .join("endpoint-token");
+    endpoint_name_from_token_and_generation(&read_endpoint_token(&token_path)?, generation)
+}
+
+pub fn recorded_host_generation_for_root(root: &Path) -> Option<String> {
+    let generation_path = root
+        .join("client-state")
+        .join("conversation-runtime")
+        .join("host-generation");
+    let text = licoup_foundation::platform::file_security::read_existing_private_text_bounded(
+        &generation_path,
+        128,
+    )
+    .ok()??;
+    let first = text.lines().next()?.trim();
+    (first.len() == 16 && first.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then(|| first.to_owned())
+}
+
+pub fn endpoint_name_for_root_and_generation(
+    root: &Path,
+    generation: &str,
+) -> Result<interprocess::local_socket::Name<'static>> {
+    if generation.len() != 16 || !generation.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(anyhow!("conversation endpoint unavailable"));
+    }
+    let token = ensure_endpoint_token_for_root(root)?;
+    endpoint_name_from_token_and_generation(&token, generation)
+}
+
+fn ensure_endpoint_token_for_root(root: &Path) -> Result<String> {
     let endpoint_root = root.join("client-state").join("conversation-runtime");
     licoup_foundation::platform::file_security::ensure_private_dir(&root.join("client-state"))?;
     licoup_foundation::platform::file_security::ensure_private_dir(&endpoint_root)?;
     let token_path = endpoint_root.join("endpoint-token");
-    let token = match read_endpoint_token(&token_path) {
-        Ok(token) => token,
+    match read_endpoint_token(&token_path) {
+        Ok(token) => Ok(token),
         Err(_) => {
             let token = uuid::Uuid::new_v4().simple().to_string();
             match fs::OpenOptions::new()
@@ -155,15 +195,19 @@ pub fn endpoint_name_for_root(root: &Path) -> Result<interprocess::local_socket:
                     file.write_all(token.as_bytes())?;
                     file.sync_all()?;
                     licoup_foundation::platform::file_security::harden_private_path(&token_path)?;
-                    token
+                    Ok(token)
                 }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    read_endpoint_token(&token_path)?
+                    read_endpoint_token(&token_path)
                 }
-                Err(_) => return Err(anyhow!("conversation endpoint unavailable")),
+                Err(_) => Err(anyhow!("conversation endpoint unavailable")),
             }
         }
-    };
+    }
+}
+
+pub fn endpoint_name_for_root(root: &Path) -> Result<interprocess::local_socket::Name<'static>> {
+    let token = ensure_endpoint_token_for_root(root)?;
     endpoint_name_from_token(&token)
 }
 
@@ -179,6 +223,43 @@ pub fn connect() -> io::Result<Stream> {
 /// Unlike `connect`, this read-only lookup never creates a directory or token.
 pub fn connect_existing() -> io::Result<Stream> {
     let name = existing_endpoint_name().map_err(io::Error::other)?;
+    let stream = Stream::connect(name)?;
+    #[cfg(unix)]
+    authenticate_peer(&stream)?;
+    Ok(stream)
+}
+
+/// Connect to an existing host published under a specific recorded generation.
+pub fn connect_existing_generation(generation: &str) -> io::Result<Stream> {
+    let root = licoup_foundation::platform::paths::portable_data_dir_read_only()
+        .map_err(io::Error::other)?;
+    let name = existing_endpoint_name_for_root_and_generation(&root, generation)
+        .map_err(io::Error::other)?;
+    let stream = Stream::connect(name)?;
+    #[cfg(unix)]
+    authenticate_peer(&stream)?;
+    Ok(stream)
+}
+
+/// Connect to whichever generation currently serves this portable data root:
+/// prefers the current executable generation and falls back to the recorded
+/// generation in `host-generation` across binary upgrades.
+pub fn connect_any_existing() -> io::Result<Stream> {
+    if let Ok(stream) = connect_existing() {
+        return Ok(stream);
+    }
+    let root = licoup_foundation::platform::paths::portable_data_dir_read_only()
+        .map_err(io::Error::other)?;
+    let recorded = recorded_host_generation_for_root(&root)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no recorded host generation"))?;
+    if executable_generation().is_ok_and(|current| current == recorded) {
+        return Err(io::Error::new(
+            io::ErrorKind::ConnectionRefused,
+            "current generation host unreachable",
+        ));
+    }
+    let name = existing_endpoint_name_for_root_and_generation(&root, &recorded)
+        .map_err(io::Error::other)?;
     let stream = Stream::connect(name)?;
     #[cfg(unix)]
     authenticate_peer(&stream)?;

@@ -71,7 +71,7 @@ pub type StoreError = anyhow::Error;
 pub type StoreResult<T> = Result<T, StoreError>;
 
 const DATABASE_FILE: &str = "conversations.sqlite3";
-pub const CURRENT_SCHEMA_VERSION: &str = "19";
+pub const CURRENT_SCHEMA_VERSION: &str = "20";
 
 #[derive(Clone, Debug)]
 pub struct ConversationStore {

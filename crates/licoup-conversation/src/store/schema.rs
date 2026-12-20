@@ -198,6 +198,12 @@ pub(super) fn validate_current_schema(connection: &mut Connection) -> StoreResul
     connection.execute_batch(admission_keys::TABLE)?;
     connection.execute_batch(blackboards::TABLE)?;
     connection.execute_batch(prism::TABLES)?;
+    ensure_column(
+        connection,
+        "membership_profiles",
+        "preferred_source_id",
+        "TEXT",
+    )?;
     Ok(())
 }
 
@@ -472,7 +478,7 @@ fn initialize_schema_unchecked(connection: &mut Connection) -> StoreResult<()> {
             normalize_existing_groups(connection)?;
             return validate_current_schema(connection);
         }
-        Some("12" | "18") => return upgrade_published_schema(connection),
+        Some("12" | "18" | "19") => return upgrade_published_schema(connection),
         Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "10" | "11") => {}
         Some(_) => {
             // Forward-compatibility boundary: a version this build does not

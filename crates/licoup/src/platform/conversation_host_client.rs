@@ -38,6 +38,30 @@ pub fn execute_existing(method: &str, params: &Value) -> Result<Value> {
     )
 }
 
+/// Execute through an already-running Conversation host of a specific
+/// recorded generation (used exclusively to drain/retire a superseded host
+/// during an in-place binary upgrade without touching a newly starting host).
+pub fn execute_existing_generation(
+    generation: &str,
+    method: &str,
+    params: &Value,
+) -> Result<Value> {
+    let generation = generation.to_owned();
+    execute_with_closure(method, params, move || {
+        conversation_host_transport::connect_existing_generation(&generation)
+    })
+}
+
+/// Execute through whichever generation currently owns this portable data root
+/// (used by explicit `--stop` and data-home relocation across upgrades).
+pub fn execute_existing_any_generation(method: &str, params: &Value) -> Result<Value> {
+    execute_with_connector(
+        method,
+        params,
+        conversation_host_transport::connect_any_existing,
+    )
+}
+
 /// Stop the current root's host and wait for its owner lock to become
 /// available. The RPC acknowledgment closes admission; the OS lock release is
 /// the proof that the host process has stopped writing.
@@ -47,7 +71,7 @@ pub fn stop_existing_and_wait() -> Result<()> {
         drop(owner);
         return Ok(());
     }
-    execute_existing("shutdown", &json!({ "host": true }))?;
+    execute_existing_any_generation("shutdown", &json!({ "host": true }))?;
     loop {
         if let Some(owner) = super::conversation_host_transport::try_acquire_host_owner_lock(&root)?
         {
@@ -62,6 +86,14 @@ fn execute_with_connector(
     method: &str,
     params: &Value,
     connect: fn() -> io::Result<Stream>,
+) -> Result<Value> {
+    execute_with_closure(method, params, connect)
+}
+
+fn execute_with_closure(
+    method: &str,
+    params: &Value,
+    connect: impl FnOnce() -> io::Result<Stream>,
 ) -> Result<Value> {
     let mut stream =
         connect().map_err(|_| anyhow!("persistent_conversation_transport_required"))?;

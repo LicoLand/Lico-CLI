@@ -69,6 +69,60 @@ fn open_upgrades_published_schema_without_admission() {
 }
 
 #[test]
+fn open_upgrades_published_v19_without_preferred_source_id() {
+    let root = std::env::temp_dir().join(format!("lico-conv-v19-upgrade-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(fixture_database(&root).parent().unwrap()).unwrap();
+    let fixture = open_fixture_connection(&root);
+    fixture
+        .execute_batch(&released_source::supported_conversation_schema(19))
+        .unwrap();
+    fixture
+        .execute_batch(
+            "INSERT INTO schema_meta(key, value) VALUES ('version', '19');
+             INSERT INTO principals(id, kind, display_name, agent_id, created_at)
+               VALUES ('human:local', 'human', 'Local User', NULL, 1),
+                      ('agent:codex', 'agent', 'Codex', 'codex', 1);
+             INSERT INTO conversations(id, title, pinned, is_group, created_at, updated_at)
+               VALUES ('conv-v19', 'Retained v0.4.0 Room', 0, 1, 100, 200);
+             INSERT INTO memberships(id, conversation_id, principal_id, access, status, joined_at)
+               VALUES ('mem-human', 'conv-v19', 'human:local', 'owner', 'active', 100),
+                      ('mem-agent', 'conv-v19', 'agent:codex', 'member', 'active', 100);
+             INSERT INTO membership_profiles(
+               membership_id, revision, responsibility, required_capabilities,
+               preferred_capabilities, skill_references, preferred_model,
+               preferred_reasoning_effort, preferred_environment,
+               preferred_permission_mode, preferred_instructions,
+               preferred_context_window, updated_at
+             ) VALUES (
+               'mem-agent', 1, 'member', '[]', '[]', '[]', 'gpt-5',
+               'high', NULL, 'default', 'Keep concise', 128000, 200
+             );",
+        )
+        .unwrap();
+    fixture.close().unwrap();
+
+    let store = ConversationStore::open(&root).unwrap();
+    assert_eq!(schema_version(&root), CURRENT_SCHEMA_VERSION);
+    let conversation = store.get("conv-v19").unwrap();
+    assert_eq!(conversation.title, "Retained v0.4.0 Room");
+    let has_source_col: bool = store
+        .with_connection(|conn| {
+            let mut stmt = conn.prepare("PRAGMA table_info(membership_profiles)")?;
+            let cols = stmt
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()?;
+            Ok(cols.contains("preferred_source_id"))
+        })
+        .unwrap();
+    assert!(
+        has_source_col,
+        "upgraded v19 store must carry preferred_source_id"
+    );
+    drop(store);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn open_preserves_rows_in_a_wal_backed_unsupported_schema() {
     let root = std::env::temp_dir().join(format!("lico-conv-wal-{}", Uuid::new_v4()));
     let database = fixture_database(&root);
@@ -117,12 +171,15 @@ fn open_preserves_rows_in_a_wal_backed_unsupported_schema() {
 #[test]
 fn open_rejects_incomplete_current_schema_without_configuring_sqlite() {
     let root = std::env::temp_dir().join(format!("lico-conv-incomplete-{}", Uuid::new_v4()));
+    let seed = format!(
+        "CREATE TABLE schema_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO schema_meta VALUES ('version', '{CURRENT_SCHEMA_VERSION}');
+             CREATE TABLE retained_fixture(value TEXT NOT NULL);
+             INSERT INTO retained_fixture VALUES ('synthetic retained data');"
+    );
     assert_open_refuses_without_database_changes(
         &root,
-        "CREATE TABLE schema_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-             INSERT INTO schema_meta VALUES ('version', '19');
-             CREATE TABLE retained_fixture(value TEXT NOT NULL);
-             INSERT INTO retained_fixture VALUES ('synthetic retained data');",
+        &seed,
         "conversation_schema_incomplete",
         ConversationStore::open,
     );

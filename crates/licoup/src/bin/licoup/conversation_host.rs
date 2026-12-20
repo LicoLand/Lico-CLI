@@ -34,9 +34,9 @@ use std::{
 use super::stdio_rpc::serve_stdio_rpc_with_persistent_conversation;
 use super::stdio_rpc::{PersistentConversationRuntime, execute_rpc_cli, serve_host_session};
 
-const CONNECT_ATTEMPTS: usize = 80;
+const CONNECT_ATTEMPTS: usize = 240;
 const CONNECT_RETRY: Duration = Duration::from_millis(25);
-const CONNECT_ATTEMPT_TIMEOUT: Duration = Duration::from_millis(25);
+const CONNECT_ATTEMPT_TIMEOUT: Duration = Duration::from_millis(200);
 const STALE_HOST_WAIT: Duration = Duration::from_secs(2);
 #[allow(dead_code)]
 const OWNER_CHECK_INTERVAL: Duration = Duration::from_millis(500);
@@ -44,12 +44,12 @@ const OWNER_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 const IDLE_EXIT_GRACE: Duration = Duration::from_secs(300);
 const CLIENT_PID_ENV: &str = "LICOUP_CLIENT_PID";
 
-static HOST_STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
+static SIGNAL_STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 #[cfg(unix)]
 fn register_termination_signal_handler() {
     extern "C" fn handle_signal(_: libc::c_int) {
-        HOST_STOP_REQUESTED.store(true, Ordering::SeqCst);
+        SIGNAL_STOP_REQUESTED.store(true, Ordering::SeqCst);
     }
     unsafe {
         libc::signal(
@@ -74,16 +74,121 @@ pub(super) fn request_host_stop() -> Result<()> {
         return Ok(());
     }
     let params = serde_json::json!({ "host": true });
-    let _response =
-        licoup::platform::conversation_host_client::execute_existing("shutdown", &params)
-            .map_err(|_| anyhow!("persistent_conversation_transport_required"))?;
+    let rpc_ok = licoup::platform::conversation_host_client::execute_existing_any_generation(
+        "shutdown", &params,
+    )
+    .is_ok();
+    if !rpc_ok {
+        // If an older generation's /tmp socket vanished while its host still
+        // holds `host-owner.lock`, verify UID + `licoup` binary identity and
+        // trigger its graceful SIGTERM checkpoint-and-exit handler.
+        if let Some((recorded_gen, Some(host_pid), _)) = read_host_generation_record()
+            && executable_generation().is_ok_and(|current| recorded_gen != current)
+            && signal_verified_licoup_host(host_pid)
+        {
+            return wait_for_owner_lock_release(Duration::from_secs(5));
+        }
+        return Err(anyhow!("persistent_conversation_transport_required"));
+    }
+    wait_for_owner_lock_release(Duration::from_secs(10))
+}
+
+fn wait_for_owner_lock_release(timeout: Duration) -> Result<()> {
+    let deadline = Instant::now() + timeout;
     loop {
         if let Some(owner) = HostOwnerLock::acquire()? {
             drop(owner);
             return Ok(());
         }
+        if Instant::now() >= deadline {
+            return Err(anyhow!("conversation host unavailable"));
+        }
         thread::sleep(CONNECT_RETRY);
     }
+}
+
+/// Gracefully drain and retire a superseded older-generation `conversation-host`
+/// that still holds `host-owner.lock` after an in-place client upgrade.
+///
+/// Only targets `recorded_gen` when `recorded_gen != current_gen`, so a
+/// concurrent startup of the new generation is never interrupted.
+fn retire_superseded_generation_host() -> Result<()> {
+    if let Some(owner) = HostOwnerLock::acquire()? {
+        drop(owner);
+        return Ok(());
+    }
+    let current_gen = executable_generation().context("conversation host unavailable")?;
+    let Some((recorded_gen, recorded_pid, _)) = read_host_generation_record() else {
+        return Ok(());
+    };
+    if recorded_gen == current_gen {
+        return Ok(());
+    }
+    let params = serde_json::json!({ "host": true });
+    let rpc_ok = licoup::platform::conversation_host_client::execute_existing_generation(
+        &recorded_gen,
+        "shutdown",
+        &params,
+    )
+    .is_ok();
+    if rpc_ok && wait_for_owner_lock_release(Duration::from_secs(5)).is_ok() {
+        return Ok(());
+    }
+    if let Some(host_pid) = recorded_pid
+        && signal_verified_licoup_host(host_pid)
+    {
+        let _ = wait_for_owner_lock_release(Duration::from_secs(3));
+    }
+    Ok(())
+}
+
+fn signal_verified_licoup_host(pid: u32) -> bool {
+    if pid <= 1 || pid == std::process::id() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use nix::sys::signal::{Signal, kill};
+        use nix::unistd::Pid;
+
+        let Ok(raw) = i32::try_from(pid) else {
+            return false;
+        };
+        if raw <= 1 || !is_licoup_executable_pid(raw) {
+            return false;
+        }
+        kill(Pid::from_raw(raw), Signal::SIGTERM).is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn is_licoup_executable_pid(pid: i32) -> bool {
+    let mut buf = [0_u8; 4096];
+    // SAFETY: `proc_pidpath` writes up to `buf.len()` bytes into `buf` and
+    // returns the byte count (or <= 0 on error / permission mismatch).
+    let len = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    if len <= 0 {
+        return false;
+    }
+    let Ok(len) = usize::try_from(len) else {
+        return false;
+    };
+    let path = Path::new(std::str::from_utf8(&buf[..len.min(buf.len())]).unwrap_or(""));
+    path.file_name().and_then(|name| name.to_str()) == Some("licoup")
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn is_licoup_executable_pid(pid: i32) -> bool {
+    fs::read_link(format!("/proc/{pid}/exe"))
+        .ok()
+        .and_then(|path| path.file_name().and_then(|n| n.to_str()).map(str::to_owned))
+        .as_deref()
+        == Some("licoup")
 }
 
 fn host_generation_path(root: &Path) -> PathBuf {
@@ -298,7 +403,11 @@ fn endpoint_accepts_connections_within(window: Duration) -> bool {
 }
 
 fn wait_for_current_or_released_endpoint() -> Option<Stream> {
-    let deadline = Instant::now() + STALE_HOST_WAIT;
+    wait_for_current_or_released_endpoint_within(STALE_HOST_WAIT)
+}
+
+fn wait_for_current_or_released_endpoint_within(window: Duration) -> Option<Stream> {
+    let deadline = Instant::now() + window;
     while Instant::now() < deadline {
         if host_is_current()
             && let Some(stream) =
@@ -306,7 +415,7 @@ fn wait_for_current_or_released_endpoint() -> Option<Stream> {
         {
             return Some(stream);
         }
-        if !endpoint_accepts_connections() {
+        if !endpoint_accepts_connections() && HostOwnerLock::acquire().ok().flatten().is_some() {
             return None;
         }
         thread::sleep(CONNECT_RETRY);
@@ -330,6 +439,20 @@ fn connect_or_start() -> Result<Stream> {
         // the endpoint first and let it decide.
         if let Some(stream) = try_connect(licoup::platform::conversation_host_transport::connect) {
             return Ok(stream);
+        }
+    } else if HostOwnerLock::acquire()?.is_none() {
+        // A live host holds `host-owner.lock` while `host-generation` does not
+        // match our executable generation. Allow a brief window in case a
+        // sibling startup of our own generation is publishing its record; if
+        // ownership remains Absent (an older version's host survived an app
+        // upgrade), drain and retire the superseded generation cleanly.
+        if let Some(stream) =
+            wait_for_current_or_released_endpoint_within(Duration::from_millis(200))
+        {
+            return Ok(stream);
+        }
+        if host_ownership() == HostOwnership::Absent {
+            let _ = retire_superseded_generation_host();
         }
     } else if endpoint_accepts_connections() {
         if let Some(stream) = wait_for_current_or_released_endpoint() {
@@ -607,7 +730,7 @@ pub(super) fn serve_host() -> Result<()> {
             eprintln!("Conversation storage unavailable; serving independent operations.");
         })
         .ok();
-    serve_listener(listener, conversation, None)
+    serve_listener(listener, conversation, None, Some(root), true)
 }
 
 fn open_conversation(root: &Path) -> Result<(ConversationService, PersistentConversationRuntime)> {
@@ -739,14 +862,32 @@ impl BoundConversation {
     }
 }
 
-pub(super) struct HostConversations(Mutex<Option<BoundConversation>>);
+pub(super) struct HostConversations {
+    bound: Mutex<Option<BoundConversation>>,
+    stop_requested: AtomicBool,
+}
 
 impl HostConversations {
+    fn new(bound: Option<BoundConversation>) -> Self {
+        Self {
+            bound: Mutex::new(bound),
+            stop_requested: AtomicBool::new(false),
+        }
+    }
+
+    fn is_stop_requested(&self) -> bool {
+        self.stop_requested.load(Ordering::Acquire)
+    }
+
     pub(super) fn request_stop(&self) {
         // A shutdown-only connection has no session binding. Close admission
-        // on the shared runtime before replying, without opening a store.
-        HOST_STOP_REQUESTED.store(true, Ordering::Release);
-        let slot = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
+        // on this host instance before replying, without opening a store or
+        // perturbing concurrent in-process test listeners.
+        self.stop_requested.store(true, Ordering::Release);
+        let slot = self
+            .bound
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         if let Some(bound) = slot.as_ref() {
             bound.runtime.request_host_stop();
         }
@@ -755,8 +896,11 @@ impl HostConversations {
     pub(super) fn connect(&self) -> Result<(ConversationService, ConversationClientOwner)> {
         // Recovery, client admission and shutdown share this lock. Two existing
         // sessions retrying together must not start competing store owners.
-        let mut slot = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
-        if HOST_STOP_REQUESTED.load(Ordering::Acquire) {
+        let mut slot = self
+            .bound
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if self.is_stop_requested() {
             return Err(anyhow!("conversation host stopping"));
         }
         let bound = match slot.as_ref() {
@@ -766,7 +910,7 @@ impl HostConversations {
                 slot.insert(BoundConversation::new(open_conversation(&root)?)?)
             }
         };
-        if HOST_STOP_REQUESTED.load(Ordering::Acquire) || bound.runtime.is_host_stop_requested() {
+        if self.is_stop_requested() || bound.runtime.is_host_stop_requested() {
             return Err(anyhow!("conversation host stopping"));
         }
         bound.runtime.client_connected();
@@ -784,7 +928,7 @@ fn serve_bound_host(
     runtime: PersistentConversationRuntime,
     stop: Option<Arc<AtomicBool>>,
 ) -> Result<()> {
-    serve_listener(listener, Some((service, runtime)), stop)
+    serve_listener(listener, Some((service, runtime)), stop, None, false)
 }
 
 fn serve_listener(
@@ -794,18 +938,22 @@ fn serve_listener(
         PersistentConversationRuntime,
     )>,
     stop: Option<Arc<AtomicBool>>,
+    watched_root: Option<PathBuf>,
+    observe_process_signals: bool,
 ) -> Result<()> {
-    HOST_STOP_REQUESTED.store(false, Ordering::Release);
-    register_termination_signal_handler();
+    if observe_process_signals {
+        SIGNAL_STOP_REQUESTED.store(false, Ordering::Release);
+        register_termination_signal_handler();
+    }
     #[cfg(unix)]
     let listener_fd = {
         use std::os::fd::AsFd;
         let interprocess::local_socket::Listener::UdSocket(uds) = &listener;
         uds.as_fd()
     };
-    let host = Arc::new(HostConversations(Mutex::new(
+    let host = Arc::new(HostConversations::new(
         conversation.map(BoundConversation::new).transpose()?,
-    )));
+    ));
     let mut sessions = Vec::new();
     let result = loop {
         if let Err(error) = reap_finished_conversation_sessions(&mut sessions) {
@@ -814,8 +962,9 @@ fn serve_listener(
         if stop
             .as_ref()
             .is_some_and(|flag| flag.load(Ordering::Acquire))
-            || HOST_STOP_REQUESTED.load(Ordering::Acquire)
-            || host.0.try_lock().is_ok_and(|slot| {
+            || (observe_process_signals && SIGNAL_STOP_REQUESTED.load(Ordering::Acquire))
+            || host.is_stop_requested()
+            || host.bound.try_lock().is_ok_and(|slot| {
                 slot.as_ref()
                     .is_some_and(|bound| bound.runtime.is_host_stop_requested())
             })
@@ -855,10 +1004,17 @@ fn serve_listener(
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                // Per D19, GUI client exit does not stop the host, and generic idle
-                // does not stop the host. Explicit stop is the only stop. Block in
-                // poll so a connect wakes the loop instantly while an idle host
-                // checks its stop flags five times a second instead of spinning.
+                // If the portable data root itself was removed on disk (e.g. a
+                // temporary install-smoke directory torn down without explicit
+                // `--stop`) and no RPC sessions remain attached, drain and exit
+                // instead of leaking an orphan daemon forever.
+                if sessions.is_empty() && watched_root.as_ref().is_some_and(|dir| !dir.exists()) {
+                    host.request_stop();
+                    continue;
+                }
+                // Per D19, GUI client exit does not stop a live root's host,
+                // and generic idle does not stop the host; cross-version
+                // upgrade handover retires superseded generations explicitly.
                 #[cfg(unix)]
                 {
                     use nix::poll::{PollFd, PollFlags, poll};
@@ -878,7 +1034,7 @@ fn serve_listener(
     // time or endpoint probe is used as evidence that writers are quiescent.
     host.request_stop();
     let conversation = host
-        .0
+        .bound
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
         .take();
@@ -2017,6 +2173,67 @@ mod tests {
             "durable facts must be preserved after crash recovery"
         );
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn retire_superseded_generation_host_drains_and_releases_owner_lock() {
+        let root = std::env::temp_dir().join(format!(
+            "lico-ca-superseded-handover-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let previous =
+            licoup_foundation::platform::paths::set_portable_data_dir_override(Some(root.clone()));
+
+        let stale_generation = "0123456789abcdef";
+        assert_ne!(stale_generation, executable_generation().unwrap());
+
+        let stale_lock = HostOwnerLock::acquire()
+            .unwrap()
+            .expect("stale host acquires initial owner lock");
+        let name =
+            licoup::platform::conversation_host_transport::endpoint_name_for_root_and_generation(
+                &root,
+                stale_generation,
+            )
+            .unwrap();
+        let listener = ListenerOptions::new()
+            .name(name)
+            .nonblocking(ListenerNonblockingMode::Accept)
+            .try_overwrite(true)
+            .create_sync()
+            .expect("stale generation listener");
+        let generation_path = host_generation_path(&root);
+        fs::write(&generation_path, format!("{stale_generation}\n999999\n")).unwrap();
+        licoup_foundation::platform::file_security::harden_private_path(&generation_path).unwrap();
+
+        let service =
+            licoup::domain::client_conversation::ConversationService::open(&root).unwrap();
+        let runtime = PersistentConversationRuntime::new(service.store().clone());
+        let stale_host_thread = thread::spawn(move || {
+            let _held_lock = stale_lock;
+            serve_bound_host(listener, service, runtime, None)
+        });
+
+        assert!(
+            HostOwnerLock::acquire().unwrap().is_none(),
+            "stale host must hold owner lock before upgrade handover"
+        );
+        assert_eq!(host_ownership(), HostOwnership::Absent);
+
+        retire_superseded_generation_host().expect("superseded host retires cleanly");
+
+        stale_host_thread
+            .join()
+            .expect("stale host thread exits")
+            .expect("stale host shuts down without error");
+        assert!(
+            HostOwnerLock::acquire().unwrap().is_some(),
+            "owner lock must be free for the upgraded generation"
+        );
+
+        licoup_foundation::platform::paths::set_portable_data_dir_override(previous);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
