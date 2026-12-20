@@ -4,6 +4,7 @@ pub mod contracts;
 pub mod core;
 pub mod domain;
 pub mod ffi;
+pub mod migrate_bridge;
 pub mod platform;
 
 /// The agent-execution port every caller above the platform layer reaches.

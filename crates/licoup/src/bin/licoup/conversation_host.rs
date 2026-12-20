@@ -954,6 +954,21 @@ fn serve_listener(
     let host = Arc::new(HostConversations::new(
         conversation.map(BoundConversation::new).transpose()?,
     ));
+    #[cfg(unix)]
+    let wake_pipe = WakePipe::new().ok();
+    #[cfg(target_os = "macos")]
+    let parent_exit_watcher = if observe_process_signals {
+        configured_client_pid().and_then(|client_pid| {
+            ParentExitWatcher::spawn(
+                client_pid,
+                Arc::clone(&host),
+                wake_pipe.as_ref().map(WakePipe::write_fd),
+            )
+            .ok()
+        })
+    } else {
+        None
+    };
     let mut sessions = Vec::new();
     let result = loop {
         if let Err(error) = reap_finished_conversation_sessions(&mut sessions) {
@@ -1012,14 +1027,24 @@ fn serve_listener(
                     host.request_stop();
                     continue;
                 }
-                // Per D19, GUI client exit does not stop a live root's host,
-                // and generic idle does not stop the host; cross-version
-                // upgrade handover retires superseded generations explicitly.
+                // When `LICOUP_CLIENT_PID` is set on macOS, the kernel kqueue
+                // watcher immediately requests stop and wakes this poll pipe on
+                // parent exit. When unset (CLI and tests), the host remains
+                // alive until explicit shutdown, SIGTERM, or removed root.
                 #[cfg(unix)]
                 {
                     use nix::poll::{PollFd, PollFlags, poll};
-                    let mut fds = [PollFd::new(&listener_fd, PollFlags::POLLIN)];
-                    let _ = poll(&mut fds, 200);
+                    if let Some(pipe) = wake_pipe.as_ref() {
+                        let read_fd = pipe.read_borrowed();
+                        let mut fds = [
+                            PollFd::new(&listener_fd, PollFlags::POLLIN),
+                            PollFd::new(&read_fd, PollFlags::POLLIN),
+                        ];
+                        let _ = poll(&mut fds, 200);
+                    } else {
+                        let mut fds = [PollFd::new(&listener_fd, PollFlags::POLLIN)];
+                        let _ = poll(&mut fds, 200);
+                    }
                 }
                 #[cfg(not(unix))]
                 thread::sleep(Duration::from_millis(100));
@@ -1029,6 +1054,8 @@ fn serve_listener(
             }
         }
     };
+    #[cfg(target_os = "macos")]
+    drop(parent_exit_watcher);
     // Close admission first, then wait for every admitted turn and RPC session
     // to finish before checkpointing and releasing host ownership. No elapsed
     // time or endpoint probe is used as evidence that writers are quiescent.
@@ -1075,6 +1102,224 @@ fn reap_finished_conversation_sessions(sessions: &mut Vec<thread::JoinHandle<()>
         }
     }
     Ok(())
+}
+
+#[cfg(unix)]
+struct WakePipe {
+    read_fd: std::os::fd::RawFd,
+    write_fd: std::os::fd::RawFd,
+}
+
+#[cfg(unix)]
+impl WakePipe {
+    fn new() -> io::Result<Self> {
+        let mut fds = [0_i32; 2];
+        // SAFETY: `fds` points to two writable file descriptor slots.
+        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        for fd in fds {
+            // SAFETY: setting O_NONBLOCK and FD_CLOEXEC on newly created pipe fds.
+            unsafe {
+                let flags = libc::fcntl(fd, libc::F_GETFL);
+                if flags >= 0 {
+                    libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+                }
+                let fd_flags = libc::fcntl(fd, libc::F_GETFD);
+                if fd_flags >= 0 {
+                    libc::fcntl(fd, libc::F_SETFD, fd_flags | libc::FD_CLOEXEC);
+                }
+            }
+        }
+        Ok(Self {
+            read_fd: fds[0],
+            write_fd: fds[1],
+        })
+    }
+
+    fn read_borrowed(&self) -> std::os::fd::BorrowedFd<'_> {
+        // SAFETY: `read_fd` stays open for the lifetime of `WakePipe`.
+        unsafe { std::os::fd::BorrowedFd::borrow_raw(self.read_fd) }
+    }
+
+    fn write_fd(&self) -> std::os::fd::RawFd {
+        self.write_fd
+    }
+}
+
+#[cfg(unix)]
+impl Drop for WakePipe {
+    fn drop(&mut self) {
+        // SAFETY: `WakePipe` owns both pipe file descriptors exclusively.
+        unsafe {
+            libc::close(self.read_fd);
+            libc::close(self.write_fd);
+        }
+    }
+}
+
+/// Kernel-level parent process exit binding on macOS using `kqueue(EVFILT_PROC, NOTE_EXIT)`.
+///
+/// The instant `client_pid` exits (or if it already exited before registration,
+/// returning `ESRCH`), this watcher invokes `host.request_stop()` and writes a
+/// byte to the wake pipe so `serve_listener` drains turns, checkpoints SQLite,
+/// and releases its lock immediately without polling.
+#[cfg(target_os = "macos")]
+struct ParentExitWatcher {
+    kq: std::os::fd::RawFd,
+    join: Option<thread::JoinHandle<()>>,
+}
+
+#[cfg(target_os = "macos")]
+impl ParentExitWatcher {
+    const CANCEL_IDENT: libc::uintptr_t = 1;
+
+    fn spawn(
+        client_pid: u32,
+        host: Arc<HostConversations>,
+        wake_write_fd: Option<std::os::fd::RawFd>,
+    ) -> io::Result<Self> {
+        // SAFETY: `kqueue()` takes no pointers and returns a new fd or -1.
+        let kq = unsafe { libc::kqueue() };
+        if kq < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: ensure `kq` is not leaked across child execs.
+        unsafe {
+            let flags = libc::fcntl(kq, libc::F_GETFD);
+            if flags >= 0 {
+                libc::fcntl(kq, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+            }
+        }
+        let cancel_ev = libc::kevent {
+            ident: Self::CANCEL_IDENT,
+            filter: libc::EVFILT_USER,
+            flags: libc::EV_ADD | libc::EV_CLEAR,
+            fflags: 0,
+            data: 0,
+            udata: std::ptr::null_mut(),
+        };
+        // SAFETY: registering one user event on our owned kqueue descriptor.
+        if unsafe { libc::kevent(kq, &cancel_ev, 1, std::ptr::null_mut(), 0, std::ptr::null()) }
+            == -1
+        {
+            let err = io::Error::last_os_error();
+            unsafe {
+                libc::close(kq);
+            }
+            return Err(err);
+        }
+
+        let trigger_stop = move || {
+            host.request_stop();
+            if let Some(fd) = wake_write_fd {
+                let byte = [1_u8; 1];
+                // SAFETY: non-blocking 1-byte write to wake the accept loop pipe.
+                unsafe {
+                    let _ = libc::write(fd, byte.as_ptr().cast(), 1);
+                }
+            }
+        };
+
+        let proc_ev = libc::kevent {
+            ident: client_pid as libc::uintptr_t,
+            filter: libc::EVFILT_PROC,
+            flags: libc::EV_ADD | libc::EV_ENABLE | libc::EV_ONESHOT,
+            fflags: libc::NOTE_EXIT,
+            data: 0,
+            udata: std::ptr::null_mut(),
+        };
+        // SAFETY: registering EVFILT_PROC NOTE_EXIT for `client_pid` on our owned kqueue fd.
+        let reg =
+            unsafe { libc::kevent(kq, &proc_ev, 1, std::ptr::null_mut(), 0, std::ptr::null()) };
+        if reg == -1 {
+            let err = io::Error::last_os_error();
+            unsafe {
+                libc::close(kq);
+            }
+            if err.raw_os_error() == Some(libc::ESRCH) {
+                trigger_stop();
+                return Ok(Self { kq: -1, join: None });
+            }
+            return Err(err);
+        }
+
+        let join = thread::Builder::new()
+            .name("conversation-parent-exit".to_owned())
+            .spawn(move || {
+                let mut event = libc::kevent {
+                    ident: 0,
+                    filter: 0,
+                    flags: 0,
+                    fflags: 0,
+                    data: 0,
+                    udata: std::ptr::null_mut(),
+                };
+                loop {
+                    // SAFETY: waiting for one event on `kq`, which remains valid until Drop joins us.
+                    let count = unsafe {
+                        libc::kevent(kq, std::ptr::null(), 0, &mut event, 1, std::ptr::null())
+                    };
+                    if count == -1 {
+                        if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                            continue;
+                        }
+                        break;
+                    }
+                    if count == 0 {
+                        continue;
+                    }
+                    if event.filter == libc::EVFILT_USER {
+                        break;
+                    }
+                    if event.filter == libc::EVFILT_PROC
+                        && ((event.fflags & libc::NOTE_EXIT) != 0
+                            || ((event.flags & libc::EV_ERROR) != 0
+                                && event.data == libc::ESRCH as isize))
+                    {
+                        trigger_stop();
+                        break;
+                    }
+                }
+            })
+            .inspect_err(|_| unsafe {
+                libc::close(kq);
+            })?;
+
+        Ok(Self {
+            kq,
+            join: Some(join),
+        })
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for ParentExitWatcher {
+    fn drop(&mut self) {
+        if self.kq >= 0 {
+            let wake = libc::kevent {
+                ident: Self::CANCEL_IDENT,
+                filter: libc::EVFILT_USER,
+                flags: 0,
+                fflags: libc::NOTE_TRIGGER,
+                data: 0,
+                udata: std::ptr::null_mut(),
+            };
+            // SAFETY: wake the watcher thread before joining and closing `kq`.
+            unsafe {
+                let _ = libc::kevent(self.kq, &wake, 1, std::ptr::null_mut(), 0, std::ptr::null());
+            }
+        }
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+        if self.kq >= 0 {
+            // SAFETY: watcher thread has exited; we own `kq` exclusively.
+            unsafe {
+                libc::close(self.kq);
+            }
+        }
+    }
 }
 
 pub(super) struct ConversationClientOwner(pub(super) PersistentConversationRuntime);

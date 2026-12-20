@@ -786,6 +786,52 @@ fn handle_process_entry(_command: AdmittedCommand) -> Result<CliExecution> {
     Err(anyhow!("process_entry_dispatched_before_admission"))
 }
 
+/// The 8 orthogonal top-level CLI domain descriptors, each owned by its
+/// isolated `licoup-cmd-*` crate (plus the pluggable `migrate_bridge`).
+pub fn domain_catalog() -> Vec<licoup_cmd_types::DomainDescriptor> {
+    vec![
+        licoup_cmd_targets::descriptor(),
+        licoup_cmd_statistics::descriptor(),
+        licoup_cmd_gateway::descriptor(),
+        licoup_cmd_network::descriptor(),
+        licoup_cmd_extensions::descriptor(),
+        licoup_cmd_conversation::descriptor(),
+        crate::migrate_bridge::descriptor(),
+        licoup_cmd_system::descriptor(),
+    ]
+}
+
+/// Map legacy CLI argv (e.g. `agent-usage report`, `devices status`,
+/// `package catalog`) onto canonical 8-domain prefixes while preserving unknown
+/// or already-canonical invocations untouched.
+pub fn normalize_legacy_cli_args(args: Vec<String>) -> Vec<String> {
+    if args.is_empty() {
+        return args;
+    }
+    if let Some(mapped) = licoup_cmd_targets::map_legacy(&args) {
+        return mapped;
+    }
+    if let Some(mapped) = licoup_cmd_statistics::map_legacy(&args) {
+        return mapped;
+    }
+    if let Some(mapped) = licoup_cmd_gateway::map_legacy(&args) {
+        return mapped;
+    }
+    if let Some(mapped) = licoup_cmd_network::map_legacy(&args) {
+        return mapped;
+    }
+    if let Some(mapped) = licoup_cmd_extensions::map_legacy(&args) {
+        return mapped;
+    }
+    if let Some(mapped) = licoup_cmd_conversation::map_legacy(&args) {
+        return mapped;
+    }
+    if let Some(mapped) = licoup_cmd_system::map_legacy(&args) {
+        return mapped;
+    }
+    args
+}
+
 fn handle_commands(_command: AdmittedCommand) -> Result<CliExecution> {
     use crate::contracts::conversation_protocol::{
         CONVERSATION_PROTOCOL_METHODS, CONVERSATION_PROTOCOL_VERSION,
@@ -806,9 +852,27 @@ fn handle_commands(_command: AdmittedCommand) -> Result<CliExecution> {
             "constraints": [],
         }));
     }
+    let domains = domain_catalog();
+    let canonical_commands: Vec<Value> = domains
+        .iter()
+        .flat_map(|domain| {
+            domain.routes.iter().map(move |route| {
+                json!({
+                    "domain": domain.prefix,
+                    "channel": domain.channel,
+                    "lockPolicy": route.lock_policy,
+                    "path": route.path,
+                    "legacyPath": route.legacy_path,
+                    "summary": route.summary,
+                })
+            })
+        })
+        .collect();
     Ok(CliExecution::Json(json!({
         "schema": "licoup.cli-catalog/v1",
         "commands": commands,
+        "domains": domains,
+        "canonicalCommands": canonical_commands,
         "rpc": {
             "protocol": CONVERSATION_PROTOCOL_VERSION,
             "methods": CONVERSATION_PROTOCOL_METHODS,

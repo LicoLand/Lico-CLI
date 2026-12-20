@@ -25,12 +25,20 @@ members = [
     "crates/licoup-conversation",
     "crates/licoup-public-gateway",
     "crates/licoup-public-gateway/entry",
+    "crates/licoup-cmd-types",
+    "crates/licoup-cmd-targets",
+    "crates/licoup-cmd-statistics",
+    "crates/licoup-cmd-gateway",
+    "crates/licoup-cmd-network",
+    "crates/licoup-cmd-extensions",
+    "crates/licoup-cmd-conversation",
+    "crates/licoup-cmd-system",
     "crates/licoup",
 ]
 resolver = "3"
 
 [workspace.package]
-version = "0.5.1"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.95.0"
 repository = "https://github.com/LicoLand/LicoUp-CLI.git"
@@ -38,30 +46,38 @@ license = "AGPL-3.0-or-later"
 
 [workspace.dependencies]
 # Internal publishable crates, pinned to the workspace version.
-lico-catalog-convergence = { path = "crates/lico-catalog-convergence", version = "=0.5.1" }
-licoup-a4aa-bridge = { path = "crates/licoup-a4aa-bridge", version = "=0.5.1" }
-licoup = { path = "crates/licoup", version = "=0.5.1" }
-licoup-agent-adapter-sdk = { path = "crates/licoup-agent-adapter-sdk", version = "=0.5.1" }
-licoup-agent-adapters = { path = "crates/licoup-agent-adapters", version = "=0.5.1" }
-licoup-agent-drivers = { path = "crates/licoup-agent-drivers", version = "=0.5.1" }
-licoup-agent-lico-core = { path = "crates/licoup-agent-lico-core", version = "=0.5.1" }
-licoup-agent-lico-agent = { path = "crates/licoup-agent-lico-agent", version = "=0.5.1" }
-licoup-agent-runtime = { path = "crates/licoup-agent-runtime", version = "=0.5.1" }
-licoup-agent-targets = { path = "crates/licoup-agent-targets", version = "=0.5.1" }
-licoup-application = { path = "crates/licoup-application", version = "=0.5.1" }
-licoup-client-state = { path = "crates/licoup-client-state", version = "=0.5.1" }
-licoup-conversation = { path = "crates/licoup-conversation", version = "=0.5.1" }
-licoup-extension-contracts = { path = "crates/licoup-extension-contracts", version = "=0.5.1" }
-licoup-foundation = { path = "crates/licoup-foundation", version = "=0.5.1" }
-licoup-model-catalog = { path = "crates/licoup-model-catalog", version = "=0.5.1" }
-licoup-platform-bridges = { path = "crates/licoup-platform-bridges", version = "=0.5.1" }
-licoup-private-gateway = { path = "crates/licoup-private-gateway", version = "=0.5.1" }
-licoup-project = { path = "crates/licoup-project", version = "=0.5.1" }
-licoup-public-gateway = { path = "crates/licoup-public-gateway", version = "=0.5.1", default-features = false }
-licoup-state-machine-codegen = { path = "crates/licoup-state-machine-codegen", version = "=0.5.1" }
-licoup-workflow = { path = "crates/licoup-workflow", version = "=0.5.1" }
-licoup-workflow-runtime = { path = "crates/licoup-workflow-runtime", version = "=0.5.1" }
-licoup-workflow-store = { path = "crates/licoup-workflow-store", version = "=0.5.1" }
+lico-catalog-convergence = { path = "crates/lico-catalog-convergence", version = "=0.6.0" }
+licoup-a4aa-bridge = { path = "crates/licoup-a4aa-bridge", version = "=0.6.0" }
+licoup = { path = "crates/licoup", version = "=0.6.0" }
+licoup-cmd-types = { path = "crates/licoup-cmd-types", version = "=0.6.0" }
+licoup-cmd-targets = { path = "crates/licoup-cmd-targets", version = "=0.6.0" }
+licoup-cmd-statistics = { path = "crates/licoup-cmd-statistics", version = "=0.6.0" }
+licoup-cmd-gateway = { path = "crates/licoup-cmd-gateway", version = "=0.6.0" }
+licoup-cmd-network = { path = "crates/licoup-cmd-network", version = "=0.6.0" }
+licoup-cmd-extensions = { path = "crates/licoup-cmd-extensions", version = "=0.6.0" }
+licoup-cmd-conversation = { path = "crates/licoup-cmd-conversation", version = "=0.6.0" }
+licoup-cmd-system = { path = "crates/licoup-cmd-system", version = "=0.6.0" }
+licoup-agent-adapter-sdk = { path = "crates/licoup-agent-adapter-sdk", version = "=0.6.0" }
+licoup-agent-adapters = { path = "crates/licoup-agent-adapters", version = "=0.6.0" }
+licoup-agent-drivers = { path = "crates/licoup-agent-drivers", version = "=0.6.0" }
+licoup-agent-lico-core = { path = "crates/licoup-agent-lico-core", version = "=0.6.0" }
+licoup-agent-lico-agent = { path = "crates/licoup-agent-lico-agent", version = "=0.6.0" }
+licoup-agent-runtime = { path = "crates/licoup-agent-runtime", version = "=0.6.0" }
+licoup-agent-targets = { path = "crates/licoup-agent-targets", version = "=0.6.0" }
+licoup-application = { path = "crates/licoup-application", version = "=0.6.0" }
+licoup-client-state = { path = "crates/licoup-client-state", version = "=0.6.0" }
+licoup-conversation = { path = "crates/licoup-conversation", version = "=0.6.0" }
+licoup-extension-contracts = { path = "crates/licoup-extension-contracts", version = "=0.6.0" }
+licoup-foundation = { path = "crates/licoup-foundation", version = "=0.6.0" }
+licoup-model-catalog = { path = "crates/licoup-model-catalog", version = "=0.6.0" }
+licoup-platform-bridges = { path = "crates/licoup-platform-bridges", version = "=0.6.0" }
+licoup-private-gateway = { path = "crates/licoup-private-gateway", version = "=0.6.0" }
+licoup-project = { path = "crates/licoup-project", version = "=0.6.0" }
+licoup-public-gateway = { path = "crates/licoup-public-gateway", version = "=0.6.0", default-features = false }
+licoup-state-machine-codegen = { path = "crates/licoup-state-machine-codegen", version = "=0.6.0" }
+licoup-workflow = { path = "crates/licoup-workflow", version = "=0.6.0" }
+licoup-workflow-runtime = { path = "crates/licoup-workflow-runtime", version = "=0.6.0" }
+licoup-workflow-store = { path = "crates/licoup-workflow-store", version = "=0.6.0" }
 # One canonical version per shared dependency. Members reference these via
 # `workspace = true`; keep direct-dependency generations in one place.
 #

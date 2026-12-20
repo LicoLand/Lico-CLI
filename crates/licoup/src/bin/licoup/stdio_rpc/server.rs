@@ -1007,6 +1007,17 @@ where
                     args,
                     portable_data_dir,
                 } => {
+                    if licoup_cmd_conversation::is_isolated_non_conversation_cli_args(&args)
+                        .is_some()
+                    {
+                        write_stdio_rpc_error_shared(
+                            writer.lane_target(request.lane),
+                            Some(&request.id),
+                            Some(&request.workflow_id),
+                            "domain_channel_isolated",
+                        )?;
+                        return Ok(false);
+                    }
                     if rpc_args_dispatch_conversation(&args) {
                         match licoup::ffi::commands::admit_cli_command(args) {
                             Ok(_) => write_json_success(

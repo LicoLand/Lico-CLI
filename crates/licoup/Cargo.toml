@@ -17,6 +17,14 @@ crate-type = ["rlib", "cdylib", "staticlib"]
 
 [dependencies]
 lico-catalog-convergence.workspace = true
+licoup-cmd-types.workspace = true
+licoup-cmd-targets.workspace = true
+licoup-cmd-statistics.workspace = true
+licoup-cmd-gateway.workspace = true
+licoup-cmd-network.workspace = true
+licoup-cmd-extensions.workspace = true
+licoup-cmd-conversation.workspace = true
+licoup-cmd-system.workspace = true
 licoup-foundation.workspace = true
 licoup-client-state.workspace = true
 agent-statistics.workspace = true

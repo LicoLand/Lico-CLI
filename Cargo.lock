@@ -2744,7 +2744,7 @@ dependencies = [
 
 [[package]]
 name = "lico-catalog-convergence"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "rusqlite",
@@ -2798,7 +2798,7 @@ dependencies = [
 
 [[package]]
 name = "licoup"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "a4aa",
  "a4aa-antigravity",
@@ -2864,6 +2864,14 @@ dependencies = [
  "licoup-agent-targets",
  "licoup-application",
  "licoup-client-state",
+ "licoup-cmd-conversation",
+ "licoup-cmd-extensions",
+ "licoup-cmd-gateway",
+ "licoup-cmd-network",
+ "licoup-cmd-statistics",
+ "licoup-cmd-system",
+ "licoup-cmd-targets",
+ "licoup-cmd-types",
  "licoup-conversation",
  "licoup-extension-contracts",
  "licoup-foundation",
@@ -2914,7 +2922,7 @@ dependencies = [
 
 [[package]]
 name = "licoup-a4aa-bridge"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "a4aa",
  "a4aa-dialects",
@@ -2929,7 +2937,7 @@ dependencies = [
 
 [[package]]
 name = "licoup-agent-adapter-sdk"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "licoup-state-machine-codegen",
  "serde",
@@ -2939,14 +2947,14 @@ dependencies = [
 
 [[package]]
 name = "licoup-agent-adapters"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "licoup-agent-runtime",
 ]
 
 [[package]]
 name = "licoup-agent-drivers"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "fs2",
@@ -2971,7 +2979,7 @@ dependencies = [
 
 [[package]]
 name = "licoup-agent-lico-agent"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "licoup-agent-adapter-sdk",
  "licoup-agent-lico-core",
@@ -2984,7 +2992,7 @@ dependencies = [
 
 [[package]]
 name = "licoup-agent-lico-core"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "licoup-foundation",
  "serde_json",
@@ -2993,7 +3001,7 @@ dependencies = [
 
 [[package]]
 name = "licoup-agent-runtime"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "a4aa",
  "serde",
@@ -3001,7 +3009,7 @@ dependencies = [
 
 [[package]]
 name = "licoup-agent-targets"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "a4aa",
  "a4aa-devin",
@@ -3021,7 +3029,7 @@ dependencies = [
 
 [[package]]
 name = "licoup-application"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3029,7 +3037,7 @@ dependencies = [
 
 [[package]]
 name = "licoup-client-state"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "collection-store 0.2.1",
@@ -3043,8 +3051,79 @@ dependencies = [
 ]
 
 [[package]]
+name = "licoup-cmd-conversation"
+version = "0.6.0"
+dependencies = [
+ "licoup-cmd-types",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "licoup-cmd-extensions"
+version = "0.6.0"
+dependencies = [
+ "licoup-cmd-types",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "licoup-cmd-gateway"
+version = "0.6.0"
+dependencies = [
+ "licoup-cmd-types",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "licoup-cmd-network"
+version = "0.6.0"
+dependencies = [
+ "licoup-cmd-types",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "licoup-cmd-statistics"
+version = "0.6.0"
+dependencies = [
+ "licoup-cmd-types",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "licoup-cmd-system"
+version = "0.6.0"
+dependencies = [
+ "licoup-cmd-types",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "licoup-cmd-targets"
+version = "0.6.0"
+dependencies = [
+ "licoup-cmd-types",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "licoup-cmd-types"
+version = "0.6.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "licoup-collaboration"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -3054,7 +3133,7 @@ dependencies = [
 
 [[package]]
 name = "licoup-conversation"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "aor",
@@ -3081,7 +3160,7 @@ dependencies = [
 
 [[package]]
 name = "licoup-extension-contracts"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "licoup-application",
  "regex",
@@ -3094,7 +3173,7 @@ dependencies = [
 
 [[package]]
 name = "licoup-foundation"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3116,7 +3195,7 @@ dependencies = [
 
 [[package]]
 name = "licoup-model-catalog"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "flate2",
@@ -3133,7 +3212,7 @@ dependencies = [
 
 [[package]]
 name = "licoup-platform-bridges"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3141,7 +3220,7 @@ dependencies = [
 
 [[package]]
 name = "licoup-private-gateway"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "a4mp",
  "agent-statistics 0.5.0",
@@ -3169,7 +3248,7 @@ dependencies = [
 
 [[package]]
 name = "licoup-project"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "licoup-foundation",
@@ -3181,7 +3260,7 @@ dependencies = [
 
 [[package]]
 name = "licoup-public-gateway"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "a4mc",
  "a4mc-telegram",
@@ -3197,7 +3276,7 @@ dependencies = [
 
 [[package]]
 name = "licoup-public-gateway-entry"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "licoup",
@@ -3208,7 +3287,7 @@ dependencies = [
 
 [[package]]
 name = "licoup-state-machine-codegen"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3216,7 +3295,7 @@ dependencies = [
 
 [[package]]
 name = "licoup-workflow"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "acativa",
  "anyhow",
@@ -3227,7 +3306,7 @@ dependencies = [
 
 [[package]]
 name = "licoup-workflow-runtime"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "acativa",
  "anyhow",
@@ -3246,7 +3325,7 @@ dependencies = [
 
 [[package]]
 name = "licoup-workflow-store"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "acativa",
  "anyhow",
