@@ -243,6 +243,11 @@ pub const ROUTES: &[RouteSpec] = &[
         &["collaboration", "cleanup"],
         "Clean up collaboration state",
     ),
+    route(
+        &["extensions", "collaboration", "uninstall"],
+        &["collaboration", "uninstall"],
+        "Uninstall optional collaboration component",
+    ),
 ];
 
 pub const fn descriptor() -> DomainDescriptor {
