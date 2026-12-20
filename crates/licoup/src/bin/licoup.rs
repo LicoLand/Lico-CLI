@@ -122,7 +122,10 @@ fn main() -> Result<()> {
         }));
         return serve_network_stdio();
     }
-    if args.as_slice() == ["serve", "--stdio", "--exclusive-data-home"] {
+    if args.as_slice() == ["serve", "--stdio", "--exclusive-data-home"]
+        || args.as_slice() == ["conversation", "serve", "--stdio", "--exclusive-data-home"]
+        || args.as_slice() == ["system", "serve", "--stdio", "--exclusive-data-home"]
+    {
         panic::set_hook(Box::new(|_| {
             eprintln!("licoup data-home operation terminated unexpectedly");
         }));

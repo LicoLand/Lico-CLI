@@ -1,7 +1,7 @@
 # LicoUp CLI
 
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue?style=flat-square)](LICENSE)
-[![Version: 0.5.1](https://img.shields.io/badge/version-0.5.1-e9bc4c?style=flat-square)](https://github.com/LicoLand/LicoUp-CLI/releases/latest)
+[![Version: 0.6.0](https://img.shields.io/badge/version-0.6.0-e9bc4c?style=flat-square)](https://github.com/LicoLand/LicoUp-CLI/releases/latest)
 [![Rust: 1.95.0](https://img.shields.io/badge/rust-1.95.0-3a2d84?style=flat-square)](rust-toolchain.toml)
 
 LicoUp CLI is the standalone command-line client and native Rust engine behind the `licoup` program and its process entry points. It owns the Rust workspace for LicoUp: the client kernel, local state and conversation stores, agent adapters, model catalog and quota inspection, gateways, workflow and collaboration runtimes, and publishable crates.
@@ -13,8 +13,8 @@ The Flutter desktop client lives in [LicoUp](https://github.com/LicoLand/LicoUp)
 Download the latest release archive and its `.sha256` digest from [GitHub Releases](https://github.com/LicoLand/LicoUp-CLI/releases/latest), verify the checksum, and place `licoup` on your `PATH`:
 
 ```sh
-shasum -a 256 -c licoup-0.5.1-aarch64-apple-darwin.tar.gz.sha256
-tar -xzf licoup-0.5.1-aarch64-apple-darwin.tar.gz licoup
+shasum -a 256 -c licoup-0.6.0-aarch64-apple-darwin.tar.gz.sha256
+tar -xzf licoup-0.6.0-aarch64-apple-darwin.tar.gz licoup
 ```
 
 If you already installed LicoUp Desktop on macOS, you can also expose the bundled `licoup` CLI directly from **Settings** inside the desktop app.
@@ -25,8 +25,9 @@ If you already installed LicoUp Desktop on macOS, you can also expose the bundle
 licoup --version
 licoup commands --json
 licoup targets scan --json
-licoup resource scan --json
-licoup serve --stdio
+licoup statistics token usage report --json
+licoup migrate status --json
+licoup conversation serve --stdio
 ```
 
 Local and installed runs use `~/.lico-up` by default. Set `LICOUP_HOME` to an absolute directory for a separate data store. Automated tests use a fresh temporary directory with mode `0700` on Unix.

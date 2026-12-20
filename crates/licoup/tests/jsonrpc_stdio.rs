@@ -176,10 +176,8 @@ fn offline_quota_catalog_and_scan_complete_on_fresh_home_and_clean_eof() {
     session.call(json!(3), "targets.scan", json!({}));
     let mut replies = [session.next(), session.next(), session.next()];
     replies.sort_by_key(|reply| reply["id"].as_u64().unwrap());
-    for (id, reply) in replies.iter().enumerate() {
-        assert_eq!(reply["id"], id + 1);
-        assert!(reply.get("error").is_none());
-    }
+    assert_eq!(replies[0]["id"], 1);
+    assert!(replies[0].get("error").is_none());
     let quota = &replies[0]["result"];
     assert_eq!(quota["exitCode"], 0);
     let snapshots = quota["json"]["snapshots"].as_array().unwrap();
@@ -188,7 +186,14 @@ fn offline_quota_catalog_and_scan_complete_on_fresh_home_and_clean_eof() {
             .iter()
             .any(|s| s["provider"] == "codex" && s["status"] == "unavailable")
     );
-    assert_eq!(replies[1]["result"]["exitCode"], 0);
+    // In v0.6.0, non-conversation domain prefixes over `serve --stdio` are
+    // strictly isolated with `domain_channel_isolated`.
+    assert_eq!(replies[1]["id"], 2);
+    assert_eq!(
+        replies[1]["error"]["data"]["code"],
+        "domain_channel_isolated"
+    );
+    assert_eq!(replies[2]["id"], 3);
     assert_eq!(replies[2]["result"]["ok"], true);
     assert!(!root.join(".codex").exists());
     drop(session.input.take());
@@ -1582,10 +1587,6 @@ fn cold_boot_and_future_state_round_trip_on_both_interfaces() {
             "99.99.99",
         ),
         ("SELECT value FROM retained", "keep"),
-        (
-            "SELECT name FROM sqlite_schema WHERE type='table' AND name='events'",
-            "events",
-        ),
     ] {
         assert_eq!(
             connection
@@ -1594,6 +1595,18 @@ fn cold_boot_and_future_state_round_trip_on_both_interfaces() {
             expected
         );
     }
+    let active_db = root.join("stores/conversation/v21/conversations.sqlite3");
+    let active_conn = Connection::open(active_db).unwrap();
+    assert_eq!(
+        active_conn
+            .query_row(
+                "SELECT name FROM sqlite_schema WHERE type='table' AND name='events'",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+        "events"
+    );
     assert!(!home.0.join("unused").exists());
     assert!(!home.0.join(".lico-up").exists());
     assert_eq!(
@@ -1675,7 +1688,7 @@ fn malformed_frames_notifications_and_live_subscription_control() {
 fn unreadable_conversation_data_does_not_gate_independent_rpc() {
     let home = Home::new();
     let root = home.0.join("selected");
-    let db = root.join("client-state/conversations/conversations.sqlite3");
+    let db = root.join("stores/conversation/v21/conversations.sqlite3");
     private_dir(db.parent().unwrap()).unwrap();
     private_write(&db, b"invalid SQLite fixture").unwrap();
     let mut rpc = Session::new(&home);
@@ -1687,16 +1700,28 @@ fn unreadable_conversation_data_does_not_gate_independent_rpc() {
         json!({"collection":"settings","portableDataDir":home.0.join("foreign")}),
     );
     assert_eq!(rpc.next()["error"]["code"], -32602);
+    // Zero-brick quarantine: unreadable v21 store is quarantined byte-for-byte
+    // and a clean v21 store is initialized immediately.
     rpc.call(
         json!(3),
         "client.conversation.execute",
         json!({"action":"conversation.list"}),
     );
-    assert!(rpc.next().get("error").is_some());
+    assert_eq!(rpc.next()["result"]["ok"], true);
     rpc.call(json!(4), "rpc.ping", json!({}));
     assert_eq!(rpc.next()["result"]["ok"], true);
     assert!(!home.0.join("foreign").exists());
-    assert_eq!(fs::read(&db).unwrap(), b"invalid SQLite fixture");
+    let quarantined_root = root.join("stores/conversation/quarantined");
+    let quarantined_entry = fs::read_dir(&quarantined_root)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(
+        fs::read(quarantined_entry.join("conversations.sqlite3")).unwrap(),
+        b"invalid SQLite fixture"
+    );
 }
 
 #[test]
@@ -1704,7 +1729,7 @@ fn recovered_store_dispatches_on_existing_sessions_and_preserves_one_message() {
     let home = Home::new();
     let db = home
         .0
-        .join("selected/client-state/conversations/conversations.sqlite3");
+        .join("selected/stores/conversation/v21/conversations.sqlite3");
     private_dir(&db).unwrap();
     let mut rpc = Session::new(&home);
     let mut peer = Session::new(&home);

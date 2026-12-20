@@ -93,6 +93,7 @@ licoup-workflow-store.workspace = true
 # ports; the crate never reaches back into the host.
 licoup-workflow-runtime.workspace = true
 licoup-conversation.workspace = true
+licoup-migrator.workspace = true
 licoup-private-gateway.workspace = true
 licoup-public-gateway.workspace = true
 credential-lease = { workspace = true }

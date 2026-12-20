@@ -108,10 +108,7 @@ impl ConversationStore {
         agent_id: &str,
         native_session_id: &str,
     ) -> StoreResult<NativeExecutionReferenceIndex> {
-        let path = portable_root
-            .join("client-state")
-            .join("conversations")
-            .join(DATABASE_FILE);
+        let path = canonical_database_path(portable_root);
         if !path.is_file() {
             return Ok(HashMap::new());
         }
@@ -868,7 +865,7 @@ mod tests {
     #[test]
     fn execution_schema_upgrade_preserves_existing_runtime_records() {
         let root = std::env::temp_dir().join(format!("lico-execution-upgrade-{}", Uuid::new_v4()));
-        let store = ConversationStore::open(&root).unwrap();
+        let store = ConversationStore::open_for_migration(&root).unwrap();
         let scope = scope(&store);
         let original = json!({"event":"agent.synthetic","payload":{"unknown":[1,2,3]}});
         store.append_runtime_frame(&scope, 1, &original).unwrap();
@@ -900,15 +897,18 @@ mod tests {
                 None,
             )
             .unwrap();
-        let references =
-            ConversationStore::native_execution_references(&root, "synthetic", "upgraded-session")
-                .unwrap();
-        assert!(
-            references
-                .get(&("turn".to_owned(), "upgraded-turn".to_owned()))
-                .unwrap()
-                .is_some()
-        );
+        let references: Vec<String> = upgraded
+            .with_connection(|connection| {
+                let mut stmt = connection.prepare(
+                    "SELECT id FROM conversation_dispatches WHERE native_provenance IS NOT NULL AND json_extract(native_provenance,'$.agentId')=?1 AND json_extract(native_provenance,'$.nativeSessionId')=?2",
+                )?;
+                let rows = stmt
+                    .query_map(params!["synthetic", "upgraded-session"], |row| row.get(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(rows)
+            })
+            .unwrap();
+        assert_eq!(references, vec![scope.dispatch_id.clone()]);
         upgraded.with_connection(|connection| {
             let plan:String = connection.query_row("EXPLAIN QUERY PLAN SELECT id FROM conversation_dispatches WHERE native_provenance IS NOT NULL AND json_extract(native_provenance,'$.agentId')=?1 AND json_extract(native_provenance,'$.nativeSessionId')=?2",params!["synthetic","upgraded-session"],|row|row.get(3))?;
             assert!(plan.contains("conversation_dispatches_native_provenance_idx"));

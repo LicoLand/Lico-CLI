@@ -332,8 +332,9 @@ fn decode_run_hex(text: &str) -> Option<[u8; 16]> {
         return None;
     }
     let mut run = [0_u8; 16];
-    for (index, pair) in bytes.chunks_exact(2).enumerate() {
-        run[index] = (hex_nibble(pair[0])? << 4) | hex_nibble(pair[1])?;
+    let (pairs, _) = bytes.as_chunks::<2>();
+    for (index, [hi, lo]) in pairs.iter().enumerate() {
+        run[index] = (hex_nibble(*hi)? << 4) | hex_nibble(*lo)?;
     }
     Some(run)
 }

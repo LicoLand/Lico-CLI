@@ -387,20 +387,11 @@ fn fixture_database(root: &Path) -> std::path::PathBuf {
         .join("conversations.sqlite3")
 }
 
-fn database_layout(connection: &Connection) -> Vec<(String, String)> {
-    connection
-        .prepare("SELECT name, sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name")
-        .unwrap()
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-        .unwrap()
-        .collect::<rusqlite::Result<_>>()
-        .unwrap()
-}
-
 fn assert_open_preserves_unrecognized_schema(
     root: &Path,
     seeded_version: &str,
     open: fn(&Path) -> StoreResult<ConversationStore>,
+    expect_owner_tables_in_legacy: bool,
 ) {
     let database = fixture_database(root);
     std::fs::create_dir_all(database.parent().unwrap()).unwrap();
@@ -447,82 +438,8 @@ fn assert_open_preserves_unrecognized_schema(
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(owner_tables, 1);
+    assert_eq!(owner_tables, i64::from(expect_owner_tables_in_legacy));
     drop(connection);
-}
-
-fn assert_open_refuses_without_database_changes(
-    root: &Path,
-    metadata: &str,
-    expected_error: &str,
-    open: fn(&Path) -> StoreResult<ConversationStore>,
-) {
-    let database = fixture_database(root);
-    std::fs::create_dir_all(database.parent().unwrap()).unwrap();
-    #[cfg(unix)]
-    let before_directory_permissions = {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(database.parent().unwrap())
-            .unwrap()
-            .permissions()
-            .mode()
-    };
-    let connection = Connection::open(&database).unwrap();
-    connection
-        .execute_batch("PRAGMA journal_mode=DELETE;")
-        .unwrap();
-    connection.execute_batch(metadata).unwrap();
-    let before_layout = database_layout(&connection);
-    let before_journal_mode: String = connection
-        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
-        .unwrap();
-    let before_content: String = connection
-        .query_row("SELECT value FROM retained_fixture", [], |row| row.get(0))
-        .unwrap();
-    drop(connection);
-    let sidecars_before = ["-wal", "-shm"].map(|suffix| {
-        let mut sidecar = database.as_os_str().to_os_string();
-        sidecar.push(suffix);
-        std::fs::symlink_metadata(Path::new(&sidecar)).is_ok()
-    });
-    #[cfg(unix)]
-    let before_permissions = {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(&database).unwrap().permissions().mode()
-    };
-
-    let error = open(root).unwrap_err().to_string();
-    assert!(error.contains(expected_error), "{error}");
-
-    let connection = Connection::open(&database).unwrap();
-    assert_eq!(database_layout(&connection), before_layout);
-    let after_journal_mode: String = connection
-        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(after_journal_mode, before_journal_mode);
-    let after_content: String = connection
-        .query_row("SELECT value FROM retained_fixture", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(after_content, before_content);
-    drop(connection);
-    let sidecars_after = ["-wal", "-shm"].map(|suffix| {
-        let mut sidecar = database.as_os_str().to_os_string();
-        sidecar.push(suffix);
-        std::fs::symlink_metadata(Path::new(&sidecar)).is_ok()
-    });
-    assert_eq!(sidecars_after, sidecars_before);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let after_permissions = std::fs::metadata(&database).unwrap().permissions().mode();
-        assert_eq!(after_permissions, before_permissions);
-        let after_directory_permissions = std::fs::metadata(database.parent().unwrap())
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(after_directory_permissions, before_directory_permissions);
-    }
-    let _ = std::fs::remove_dir_all(root);
 }
 
 fn open_fixture_connection(root: &Path) -> rusqlite::Connection {

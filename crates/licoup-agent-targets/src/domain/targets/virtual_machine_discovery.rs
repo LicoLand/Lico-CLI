@@ -387,9 +387,10 @@ fn parse_probe_output(output: &[u8]) -> Option<GuestProbe> {
 
     let mut home = None;
     let mut executables = BTreeMap::new();
-    for pair in fields[1..].chunks_exact(2) {
-        let key = std::str::from_utf8(pair[0]).ok()?;
-        let value = std::str::from_utf8(pair[1]).ok()?;
+    let (pairs, _) = fields[1..].as_chunks::<2>();
+    for [raw_key, raw_value] in pairs {
+        let key = std::str::from_utf8(raw_key).ok()?;
+        let value = std::str::from_utf8(raw_value).ok()?;
         match key {
             "home" if home.is_none() && valid_guest_path(value, MAX_GUEST_HOME_BYTES, true) => {
                 home = Some(value.to_string());

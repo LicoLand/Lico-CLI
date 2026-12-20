@@ -192,7 +192,15 @@ fn all_eight_domain_prefixes_execute_cleanly_without_global_lock() {
         &["migrate", "patch", "check", "--json"][..],
         &["migrate", "plan", "--json"][..],
         &["migrate", "run", "--json"][..],
-        &["migrate", "dismiss", "--json"][..],
+        &[
+            "migrate",
+            "dismiss",
+            "--domain",
+            "conversation",
+            "--from",
+            "v20",
+            "--json",
+        ][..],
     ] {
         let out = licoup_cmd(home.path()).args(args).output().unwrap();
         assert!(

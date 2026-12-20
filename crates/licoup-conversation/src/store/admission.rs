@@ -126,10 +126,7 @@ pub(super) const UNFINISHED_CLAIM_STATES: &str =
 /// The canonical Conversation database path for a data root, without opening
 /// or creating the store.
 pub fn local_work_database_path(portable_root: &Path) -> PathBuf {
-    portable_root
-        .join("client-state")
-        .join("conversations")
-        .join(DATABASE_FILE)
+    super::canonical_database_path(portable_root)
 }
 
 /// Every unfinished locally owned task this host records, read straight from
@@ -751,8 +748,9 @@ mod tests {
         let path = local_work_database_path(&root);
         assert_eq!(
             path,
-            root.join("client-state")
-                .join("conversations")
+            root.join("stores")
+                .join("conversation")
+                .join(format!("v{CURRENT_SCHEMA_VERSION}"))
                 .join("conversations.sqlite3")
         );
         assert!(!path.exists(), "reading the path creates nothing");

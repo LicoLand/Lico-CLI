@@ -224,7 +224,7 @@ fn rejoining_member_reuses_the_left_membership_id() {
 fn v12_collapses_duplicate_left_and_active_memberships() {
     let root = std::env::temp_dir().join(format!("lico-conv-v12-{}", Uuid::new_v4()));
     path_security::ensure_private_dir(&root).unwrap();
-    let store = ConversationStore::open(&root).unwrap();
+    let store = ConversationStore::open_for_migration(&root).unwrap();
     let conversation = store.create_conversation("Project", owner()).unwrap();
     let conversation_id = conversation.id.clone();
     let agent = store

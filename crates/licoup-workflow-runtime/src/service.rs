@@ -1717,7 +1717,7 @@ impl StrategyService {
             for index in 0..capacity {
                 let claimant = format!(
                     "scheduler-{}-{index}",
-                    &run_id.chars().take(24).collect::<String>()
+                    run_id.chars().take(24).collect::<String>()
                 );
                 let Some(command) = self.store.claim_next_command(
                     run_id,

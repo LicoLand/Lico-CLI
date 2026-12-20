@@ -321,7 +321,7 @@ fn dedicated_relocation_stops_an_existing_conversation_host_before_copy() {
     verify_conversation_host_accepts_a_read_only_list(&home);
     assert!(
         source
-            .join("client-state/conversations/conversations.sqlite3")
+            .join("stores/conversation/v21/conversations.sqlite3")
             .is_file()
     );
 
@@ -347,7 +347,7 @@ fn dedicated_relocation_stops_an_existing_conversation_host_before_copy() {
     assert!(source.is_dir());
     assert!(
         destination
-            .join("client-state/conversations/conversations.sqlite3")
+            .join("stores/conversation/v21/conversations.sqlite3")
             .is_file()
     );
     assert!(host.0.wait().unwrap().success());
@@ -511,7 +511,7 @@ fn wait_for_conversation_host(root: &Path, child: &mut Child) {
 }
 
 fn wait_for_conversation_store(root: &Path, child: &mut Child) {
-    let database = root.join("client-state/conversations/conversations.sqlite3");
+    let database = root.join("stores/conversation/v21/conversations.sqlite3");
     let deadline = Instant::now() + Duration::from_secs(8);
     while !database.is_file() {
         if let Some(status) = child.try_wait().unwrap() {

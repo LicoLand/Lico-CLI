@@ -112,7 +112,7 @@ impl Fixture {
 
     fn conversation_store(&self) -> PathBuf {
         self.data_root
-            .join("client-state/conversations/conversations.sqlite3")
+            .join("stores/conversation/v21/conversations.sqlite3")
     }
 
     fn start_host(&self) -> ChildGuard {
