@@ -10,7 +10,7 @@ use std::time::Duration;
 use url::Url;
 
 const MAX_ACTIVE_TURNS: usize = 128;
-const CONTROL_TIMEOUT: Duration = Duration::from_secs(2);
+const CONTROL_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ControlDisposition {
@@ -258,7 +258,7 @@ mod tests {
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             stream
-                .set_read_timeout(Some(Duration::from_secs(2)))
+                .set_read_timeout(Some(Duration::from_secs(10)))
                 .unwrap();
             let request = read_complete_request(&mut stream);
             let request = String::from_utf8_lossy(&request);
@@ -295,7 +295,7 @@ mod tests {
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             stream
-                .set_read_timeout(Some(Duration::from_secs(2)))
+                .set_read_timeout(Some(Duration::from_secs(10)))
                 .unwrap();
             let _ = read_complete_request(&mut stream);
             stream

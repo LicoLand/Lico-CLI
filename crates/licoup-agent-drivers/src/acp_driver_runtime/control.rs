@@ -12,7 +12,7 @@ use std::time::Duration;
 
 const MAX_ACTIVE_TURNS: usize = 128;
 const CONTROL_QUEUE_CAPACITY: usize = 8;
-const CONTROL_ACK_TIMEOUT: Duration = Duration::from_secs(1);
+const CONTROL_ACK_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ControlDisposition {

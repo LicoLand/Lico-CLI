@@ -159,7 +159,7 @@ pub(crate) mod active_control {
     use super::*;
 
     const MAX_ACTIVE_TURNS: usize = 32;
-    const CONTROL_ACK_TIMEOUT: Duration = Duration::from_secs(1);
+    const CONTROL_ACK_TIMEOUT: Duration = Duration::from_secs(5);
 
     #[derive(Debug)]
     pub(super) enum ControlRequestKind {

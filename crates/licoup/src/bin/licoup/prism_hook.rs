@@ -42,7 +42,7 @@ pub(super) const SOCKET_ENV: &str = "LICOUP_PRISM_HOOK_SOCKET";
 const MAX_FRAME_BYTES: usize = 256 * 1024;
 const MAX_RUN_ID_BYTES: usize = 128;
 const TOKEN_BYTES: usize = 32;
-const IO_TIMEOUT: Duration = Duration::from_secs(5);
+const IO_TIMEOUT: Duration = Duration::from_secs(15);
 #[cfg(unix)]
 const MAX_CONCURRENT_CONNECTIONS: usize = 16;
 #[cfg(unix)]

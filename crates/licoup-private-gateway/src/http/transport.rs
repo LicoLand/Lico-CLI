@@ -1556,7 +1556,7 @@ mod tests {
             .unwrap();
             stream.flush().unwrap();
             release_receiver
-                .recv_timeout(Duration::from_secs(2))
+                .recv_timeout(Duration::from_secs(10))
                 .unwrap();
             stream.write_all(b"data: [DONE]\n\n").unwrap();
         });

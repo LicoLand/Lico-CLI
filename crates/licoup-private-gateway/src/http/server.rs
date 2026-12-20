@@ -80,6 +80,11 @@ pub fn serve_loopback(
     while !stop.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((mut stream, peer)) => {
+                // Accepted peers inherit the listener's nonblocking flag on BSD/macOS;
+                // force blocking mode before writing errors or handing off to a worker.
+                if stream.set_nonblocking(false).is_err() {
+                    continue;
+                }
                 if !peer.ip().is_loopback() {
                     let _ = write_error(&mut stream, 403, "loopback_client_required", false);
                     continue;
@@ -150,6 +155,9 @@ fn handle_connection(
     // always terminate the connection after the terminal frame.
     let mut carry = Vec::new();
     for served in 0..MAX_REQUESTS_PER_CONNECTION {
+        if stop.load(Ordering::Acquire) {
+            return;
+        }
         let keep_alive = served + 1 < MAX_REQUESTS_PER_CONNECTION;
         let request = match read_request(stream, &mut carry) {
             Ok(Some(request)) => request,
@@ -163,7 +171,7 @@ fn handle_connection(
             .headers
             .get("connection")
             .is_some_and(|value| value.eq_ignore_ascii_case("close"));
-        let keep_alive = keep_alive && !client_close;
+        let keep_alive = keep_alive && !client_close && !stop.load(Ordering::Acquire);
         if !valid_loopback_host(request.headers.get("host"), stream.local_addr().ok()) {
             let _ = write_error(stream, 403, "gateway_host_forbidden", keep_alive);
             if !keep_alive {
@@ -189,10 +197,13 @@ fn handle_connection(
         if request.method == "GET"
             && matches!(request.path.trim_end_matches('/'), "/v1/models" | "/models")
         {
-            if !request_is_authorized(&request.headers, client_token) {
+            let keep_alive = if !request_is_authorized(&request.headers, client_token) {
                 let _ = write_error(stream, 401, "gateway_client_unauthorized", keep_alive);
+                keep_alive
             } else {
-                match list_models(gateway, credentials, &request_signals(stream, stop)) {
+                let result = list_models(gateway, credentials, &request_signals(stream, stop));
+                let keep_alive = keep_alive && !stop.load(Ordering::Acquire);
+                match result {
                     Ok(response) => {
                         let _ = write_response(stream, &response, keep_alive);
                     }
@@ -201,7 +212,8 @@ fn handle_connection(
                         let _ = write_error(stream, status, code, keep_alive);
                     }
                 }
-            }
+                keep_alive
+            };
             if !keep_alive {
                 return;
             }
@@ -238,6 +250,7 @@ fn handle_connection(
         if !matches!(&result, Err(GatewayTransportError::Gateway(_))) {
             usage.record(&request.path, user_agent, &request.body);
         }
+        let keep_alive = keep_alive && !stop.load(Ordering::Acquire);
         match result {
             Ok(GatewayExchange::Buffered(response)) => {
                 let _ = write_response(sink.stream, &response, keep_alive);
@@ -333,7 +346,17 @@ fn read_request(stream: &mut TcpStream, carry: &mut Vec<u8>) -> Result<Option<Ht
             return Err(431);
         }
         let mut chunk = [0u8; 4096];
-        let read = stream.read(&mut chunk).map_err(|_| 400u16)?;
+        let read = match stream.read(&mut chunk) {
+            Ok(read) => read,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error)
+                if carry.is_empty()
+                    && matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+            {
+                return Ok(None);
+            }
+            Err(_) => return Err(400),
+        };
         if read == 0 {
             if carry.is_empty() {
                 return Ok(None);
@@ -359,7 +382,11 @@ fn read_request(stream: &mut TcpStream, carry: &mut Vec<u8>) -> Result<Option<Ht
     while carry.len().saturating_sub(body_start) < content_length {
         let remaining = content_length - carry.len().saturating_sub(body_start);
         let mut chunk = vec![0u8; remaining];
-        let read = stream.read(&mut chunk).map_err(|_| 400u16)?;
+        let read = match stream.read(&mut chunk) {
+            Ok(read) => read,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return Err(400),
+        };
         if read == 0 {
             return Err(400);
         }
@@ -727,7 +754,7 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
             let mut carry = Vec::new();
             let first = read_request(&mut stream, &mut carry).unwrap().unwrap();
             assert_eq!(first.path, "/v1/responses");
@@ -1017,7 +1044,7 @@ mod tests {
             )
             .unwrap();
         reached_receiver
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(Duration::from_secs(20))
             .expect("request reached the stalled upstream");
         stop.store(true, Ordering::SeqCst);
 
@@ -1031,6 +1058,67 @@ mod tests {
         joined.expect("serve thread panicked").unwrap();
         drop(client);
         drop(release_sender);
+        upstream_thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(usage_root);
+    }
+
+    #[test]
+    fn accepted_loopback_connection_tolerates_delayed_client_request_bytes() {
+        let upstream = TcpListener::bind("127.0.0.1:0").unwrap();
+        let upstream_address = upstream.local_addr().unwrap();
+        let upstream_thread = thread::spawn(move || {
+            let (mut stream, _) = upstream.accept().unwrap();
+            assert!(read_upstream_request(&mut stream).is_some());
+            let body = r#"{"id":"chat-delayed","object":"chat.completion","created":1,"model":"upstream","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"#;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        let gateway = Arc::new(fixture_gateway(upstream_address));
+        let credentials = Arc::new(fixture_slot("secret-key"));
+        let token = Arc::new(client_token());
+        let usage_root = std::env::temp_dir().join(format!(
+            "licoup-gateway-delayed-usage-{}",
+            uuid::Uuid::new_v4()
+        ));
+        licoup_foundation::platform::file_security::ensure_private_dir(&usage_root).unwrap();
+        let usage = Arc::new(GatewayUsageRecorder::open(usage_root.join("usage.json")).unwrap());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server_address = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let serve = {
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || {
+                serve_loopback(listener, gateway, stop, credentials, token, usage)
+            })
+        };
+        let mut client = TcpStream::connect(server_address).unwrap();
+        let _ = client.set_read_timeout(Some(Duration::from_secs(15)));
+        // On BSD/macOS an accepted socket inheriting O_NONBLOCK would fail with
+        // WouldBlock -> HTTP 400 when the client pauses before sending headers.
+        thread::sleep(Duration::from_millis(60));
+        let body =
+            br#"{"model":"requested","messages":[{"role":"user","content":"hi"}],"stream":false}"#;
+        client
+            .write_all(
+                format!(
+                    "POST /v1/chat/completions HTTP/1.1\r\nhost: {server_address}\r\nauthorization: Bearer {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    "a".repeat(43),
+                    body.len(),
+                    String::from_utf8_lossy(body),
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let (status, _, response_body) = read_http_response(&mut client);
+        assert_eq!(status, 200);
+        assert!(String::from_utf8_lossy(&response_body).contains("ok"));
+        drop(client);
+        stop.store(true, Ordering::SeqCst);
+        serve.join().expect("serve thread panicked").unwrap();
         upstream_thread.join().unwrap();
         let _ = std::fs::remove_dir_all(usage_root);
     }

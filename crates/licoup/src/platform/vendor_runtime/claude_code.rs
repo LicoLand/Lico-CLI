@@ -73,7 +73,7 @@ pub(crate) const REGISTRATION: ParserRegistration =
 
 const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const MAX_PROTOCOL_LINE_BYTES: usize = 8 * 1024 * 1024;
-const CONTROL_ACK_TIMEOUT: Duration = Duration::from_secs(1);
+const CONTROL_ACK_TIMEOUT: Duration = Duration::from_secs(5);
 const CONTROL_QUEUE_CAPACITY: usize = 4;
 const MAX_POOLED_TRANSPORTS: usize = 8;
 const MAX_TRACKED_SESSIONS: usize = 1024;

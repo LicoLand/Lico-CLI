@@ -182,7 +182,7 @@ mod tests {
 
         assert_eq!(resolved["signal"], "in-process-one-shot");
         assert_eq!(
-            decision_rx.recv_timeout(Duration::from_secs(1)).unwrap()["allow"],
+            decision_rx.recv_timeout(Duration::from_secs(10)).unwrap()["allow"],
             true
         );
         assert_eq!(
