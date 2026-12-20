@@ -173,7 +173,7 @@ fn migrates_v6_conversations_to_assistant_and_profile_state_without_assigning_as
     assert_eq!(profiles[0].1.required_capabilities.len(), 0);
 
     drop(store);
-    let reopened = ConversationStore::open(&root).unwrap();
+    let reopened = ConversationStore::open_for_migration(&root).unwrap();
     assert_eq!(schema_version(&root), CURRENT_SCHEMA_VERSION);
     assert_eq!(
         reopened.membership_profiles("legacy-group").unwrap().len(),

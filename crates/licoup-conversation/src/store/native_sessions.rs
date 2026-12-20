@@ -55,10 +55,7 @@ impl ConversationStore {
         portable_root: &Path,
         agent_id: &str,
     ) -> StoreResult<std::collections::BTreeSet<String>> {
-        let path = portable_root
-            .join("client-state")
-            .join("conversations")
-            .join(DATABASE_FILE);
+        let path = canonical_database_path(portable_root);
         if !path.is_file() {
             return Ok(Default::default());
         }

@@ -156,7 +156,7 @@ fn reopening_current_schema_and_legacy_import_closure_are_no_ops() {
     let store = ConversationStore::open_for_migration(&root).unwrap();
     let after_first_open = snapshot_database(&root);
     drop(store);
-    let reopened = ConversationStore::open(&root).unwrap();
+    let reopened = ConversationStore::open_for_migration(&root).unwrap();
     assert_eq!(snapshot_database(&root), after_first_open);
     reopened
         .normalize_reserved_default_group_after_legacy_import()
@@ -305,7 +305,17 @@ fn fresh_install_stays_empty_and_closure_is_a_no_op() {
         .unwrap();
     assert!(store.list(false).unwrap().is_empty());
     assert!(store.get(DEFAULT_LOCAL_AGENT_GROUP_ID).is_err());
-    assert_eq!(schema_version(&root), CURRENT_SCHEMA_VERSION);
+    let version: String = store
+        .with_connection(|conn| {
+            conn.query_row(
+                "SELECT value FROM schema_meta WHERE key='version'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(Into::into)
+        })
+        .unwrap();
+    assert_eq!(version, CURRENT_SCHEMA_VERSION);
     let _ = std::fs::remove_dir_all(&root);
 }
 

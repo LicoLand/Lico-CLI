@@ -23,6 +23,7 @@ members = [
     "crates/licoup-workflow-store",
     "crates/licoup-private-gateway",
     "crates/licoup-conversation",
+    "crates/licoup-migrator",
     "crates/licoup-public-gateway",
     "crates/licoup-public-gateway/entry",
     "crates/licoup",
@@ -51,6 +52,7 @@ licoup-agent-targets = { path = "crates/licoup-agent-targets", version = "=0.5.1
 licoup-application = { path = "crates/licoup-application", version = "=0.5.1" }
 licoup-client-state = { path = "crates/licoup-client-state", version = "=0.5.1" }
 licoup-conversation = { path = "crates/licoup-conversation", version = "=0.5.1" }
+licoup-migrator = { path = "crates/licoup-migrator", version = "=0.5.1" }
 licoup-extension-contracts = { path = "crates/licoup-extension-contracts", version = "=0.5.1" }
 licoup-foundation = { path = "crates/licoup-foundation", version = "=0.5.1" }
 licoup-model-catalog = { path = "crates/licoup-model-catalog", version = "=0.5.1" }
@@ -147,6 +149,7 @@ libc = "0.2"
 licoarc-client = "=0.2.0"
 log = "0.4"
 mime_guess = "2.0"
+ml-dsa = { version = "=0.1.1", default-features = false, features = ["alloc", "zeroize"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 regex = "1.11"
 rusqlite = { version = "0.40", features = ["bundled", "fallible_uint"] }
@@ -164,6 +167,7 @@ trash = "5.2"
 ureq = { version = "2.10", features = ["json"] }
 url = "2.5"
 uuid = { version = "1.11", features = ["v4", "serde"] }
+wasmi = { version = "2.0.0", default-features = false, features = ["stable", "std", "validate", "memory64", "auto-dispatch"] }
 zeroize = { version = "1.8", features = ["derive"] }
 zip = { version = "9.0.3", default-features = false, features = ["deflate"] }
 # The DeepSeek Harness records a session as a concatenated Zstandard container,

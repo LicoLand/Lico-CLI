@@ -3115,6 +3115,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "licoup-migrator"
+version = "0.5.1"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "ed25519-dalek 2.2.0",
+ "flate2",
+ "licoup-conversation",
+ "ml-dsa",
+ "rusqlite",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tar",
+ "tempfile",
+ "thiserror",
+ "ureq",
+ "wasmi",
+]
+
+[[package]]
 name = "licoup-model-catalog"
 version = "0.5.1"
 dependencies = [

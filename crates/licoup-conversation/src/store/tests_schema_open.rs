@@ -1,10 +1,239 @@
 use super::*;
+use sha2::{Digest, Sha256};
+use std::time::Instant;
+
+fn sha256_file(path: &Path) -> Vec<u8> {
+    let bytes = std::fs::read(path).unwrap();
+    Sha256::digest(&bytes).to_vec()
+}
+
+fn db_schema_version(path: &Path) -> String {
+    let conn =
+        Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    conn.query_row(
+        "SELECT value FROM schema_meta WHERE key='version'",
+        [],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
 
 #[test]
 fn open_preserves_unpublished_schema_rows_while_initializing() {
     let root = std::env::temp_dir().join(format!("lico-conv-unsupported-{}", Uuid::new_v4()));
-    assert_open_preserves_unrecognized_schema(&root, "13", ConversationStore::open);
+    assert_open_preserves_unrecognized_schema(&root, "13", ConversationStore::open, false);
+    assert!(canonical_database_path(&root).is_file());
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn open_isolates_current_generation_and_leaves_prior_stores_untouched() {
+    let root = std::env::temp_dir().join(format!("lico-conv-isolated-{}", Uuid::new_v4()));
+
+    // Seed legacy client-state v19, generation-isolated v19, and v20 stores.
+    let legacy_path = legacy_database_path(&root);
+    let v19_path = conversation_store_root(&root)
+        .join("v19")
+        .join(DATABASE_FILE);
+    let v20_path = conversation_store_root(&root)
+        .join("v20")
+        .join(DATABASE_FILE);
+
+    for (path, version, title) in [
+        (&legacy_path, "19", "Legacy v19 Room"),
+        (&v19_path, "19", "Isolated v19 Room"),
+        (&v20_path, "20", "Isolated v20 Room"),
+    ] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let conn = Connection::open(path).unwrap();
+        let ddl = released_source::supported_conversation_schema(19);
+        conn.execute_batch(&ddl).unwrap();
+        conn.execute(
+            "INSERT INTO schema_meta(key, value) VALUES ('version', ?1)",
+            params![version],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO conversations(id, title, pinned, is_group, created_at, updated_at)
+             VALUES (?1, ?2, 0, 1, 100, 200)",
+            params![format!("conv-{version}"), title],
+        )
+        .unwrap();
+        conn.close().unwrap();
+    }
+
+    let legacy_hash_before = sha256_file(&legacy_path);
+    let v19_hash_before = sha256_file(&v19_path);
+    let v20_hash_before = sha256_file(&v20_path);
+
+    let start = Instant::now();
+    let store = ConversationStore::open(&root).unwrap();
+    let elapsed = start.elapsed();
+
+    assert_eq!(store.db_path(), canonical_database_path(&root));
+    assert_eq!(db_schema_version(store.db_path()), CURRENT_SCHEMA_VERSION);
+    assert!(
+        store.list(false).unwrap().is_empty(),
+        "fresh v21 store must not auto-open or block on legacy generations"
+    );
+    assert!(
+        elapsed.as_millis() < 2_000,
+        "fresh generation open should be fast, took {elapsed:?}"
+    );
+    assert_eq!(sha256_file(&legacy_path), legacy_hash_before);
+    assert_eq!(sha256_file(&v19_path), v19_hash_before);
+    assert_eq!(sha256_file(&v20_path), v20_hash_before);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir_mode = std::fs::metadata(store.db_path().parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        let file_mode = std::fs::metadata(store.db_path())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        assert_eq!(file_mode, 0o600);
+    }
+
+    drop(store);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn open_quarantines_corrupt_current_generation_and_boots_fresh() {
+    let root = std::env::temp_dir().join(format!("lico-conv-corrupt-v21-{}", Uuid::new_v4()));
+    let db_path = canonical_database_path(&root);
+    std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+    let corrupt_bytes = b"not a valid sqlite database payload -- preserve every byte";
+    let wal_bytes = b"synthetic wal sidecar bytes";
+    std::fs::write(&db_path, corrupt_bytes).unwrap();
+    std::fs::write(sidecar_path(&db_path, "-wal"), wal_bytes).unwrap();
+
+    let store = ConversationStore::open(&root).unwrap();
+    assert_eq!(store.db_path(), db_path);
+    assert_eq!(db_schema_version(&db_path), CURRENT_SCHEMA_VERSION);
+    let owner = Principal {
+        id: "human:local".to_owned(),
+        kind: PrincipalKind::Human,
+        display_name: "Local User".to_owned(),
+        agent_id: None,
+        created_at_unix_ms: 1,
+    };
+    let created = store
+        .create_group_with_id("conv-fresh", "Fresh Post-Quarantine Room", owner)
+        .unwrap();
+    assert_eq!(created.title, "Fresh Post-Quarantine Room");
+
+    let q_root = quarantine_root(&root);
+    let entries: Vec<_> = std::fs::read_dir(&q_root)
+        .unwrap()
+        .collect::<std::io::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(entries.len(), 1);
+    let q_dir = entries[0].path();
+    assert!(
+        q_dir
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(&format!("v{CURRENT_SCHEMA_VERSION}-"))
+    );
+    assert_eq!(
+        std::fs::read(q_dir.join(DATABASE_FILE)).unwrap(),
+        corrupt_bytes
+    );
+    assert_eq!(
+        std::fs::read(q_dir.join(format!("{DATABASE_FILE}-wal"))).unwrap(),
+        wal_bytes
+    );
+    assert!(q_dir.join("quarantine.json").is_file());
+
+    drop(store);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn open_quarantines_incomplete_or_missing_column_current_generation_and_boots_fresh() {
+    for case in ["incomplete_tables", "missing_column"] {
+        let root =
+            std::env::temp_dir().join(format!("lico-conv-incompat-v21-{case}-{}", Uuid::new_v4()));
+        let db_path = canonical_database_path(&root);
+        std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+        let mut conn = Connection::open(&db_path).unwrap();
+        if case == "incomplete_tables" {
+            conn.execute_batch(&format!(
+                "CREATE TABLE schema_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 INSERT INTO schema_meta VALUES ('version', '{CURRENT_SCHEMA_VERSION}');
+                 CREATE TABLE retained_fixture(value TEXT NOT NULL);
+                 INSERT INTO retained_fixture VALUES ('synthetic retained data');"
+            ))
+            .unwrap();
+        } else {
+            initialize_schema(&mut conn).unwrap();
+            conn.execute_batch(
+                "PRAGMA journal_mode=DELETE;
+                 CREATE TABLE retained_fixture(value TEXT NOT NULL);
+                 INSERT INTO retained_fixture VALUES ('synthetic retained data');
+                 ALTER TABLE events DROP COLUMN finalized;",
+            )
+            .unwrap();
+        }
+        drop(conn);
+        let original_bytes = std::fs::read(&db_path).unwrap();
+
+        let store = ConversationStore::open(&root).unwrap();
+        assert_eq!(db_schema_version(&db_path), CURRENT_SCHEMA_VERSION);
+        assert!(store.list(false).unwrap().is_empty());
+
+        let q_entries: Vec<_> = std::fs::read_dir(quarantine_root(&root))
+            .unwrap()
+            .collect::<std::io::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(q_entries.len(), 1, "case={case}");
+        let preserved = q_entries[0].path().join(DATABASE_FILE);
+        assert_eq!(
+            std::fs::read(&preserved).unwrap(),
+            original_bytes,
+            "case={case} must preserve every byte untouched"
+        );
+        drop(store);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
+fn open_quarantines_orphaned_sqlite_sidecars_and_boots_fresh() {
+    for suffix in ["-wal", "-shm"] {
+        let root = std::env::temp_dir().join(format!(
+            "lico-conv-orphan-v21-{}-{}",
+            suffix.trim_start_matches('-'),
+            Uuid::new_v4()
+        ));
+        let db_path = canonical_database_path(&root);
+        std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+        let sidecar = sidecar_path(&db_path, suffix);
+        std::fs::write(&sidecar, b"synthetic retained sidecar").unwrap();
+
+        let store = ConversationStore::open(&root).unwrap();
+        assert_eq!(db_schema_version(&db_path), CURRENT_SCHEMA_VERSION);
+        let q_entries: Vec<_> = std::fs::read_dir(quarantine_root(&root))
+            .unwrap()
+            .collect::<std::io::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(q_entries.len(), 1);
+        assert_eq!(
+            std::fs::read(q_entries[0].path().join(format!("{DATABASE_FILE}{suffix}"))).unwrap(),
+            b"synthetic retained sidecar"
+        );
+        drop(store);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 #[test]
@@ -14,7 +243,7 @@ fn open_initializes_existing_empty_or_unrelated_store_without_losing_rows() {
         "CREATE TABLE schema_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO schema_meta VALUES ('format', 'synthetic'); CREATE TABLE retained_fixture(value TEXT NOT NULL); INSERT INTO retained_fixture VALUES ('synthetic retained data');",
     ] {
         let root = std::env::temp_dir().join(format!("lico-conv-empty-{}", Uuid::new_v4()));
-        let database = fixture_database(&root);
+        let database = canonical_database_path(&root);
         std::fs::create_dir_all(database.parent().unwrap()).unwrap();
         let connection = Connection::open(&database).unwrap();
         connection.execute_batch(seed).unwrap();
@@ -48,7 +277,7 @@ fn open_initializes_existing_empty_or_unrelated_store_without_losing_rows() {
 }
 
 #[test]
-fn open_upgrades_published_schema_without_admission() {
+fn migration_open_upgrades_published_schema_without_admission() {
     let root = std::env::temp_dir().join(format!("lico-conv-admission-{}", Uuid::new_v4()));
     std::fs::create_dir_all(fixture_database(&root).parent().unwrap()).unwrap();
     let fixture = open_fixture_connection(&root);
@@ -60,16 +289,14 @@ fn open_upgrades_published_schema_without_admission() {
         .unwrap();
     fixture.close().unwrap();
 
-    // Stateless boot: the ordinary open owns the published upgrade
-    // itself instead of rejecting the store behind an admission gate.
-    let store = ConversationStore::open(&root).unwrap();
+    let store = ConversationStore::open_for_migration(&root).unwrap();
     assert_eq!(schema_version(&root), CURRENT_SCHEMA_VERSION);
     drop(store);
     let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
-fn open_upgrades_published_v19_without_preferred_source_id() {
+fn migration_open_upgrades_published_v19_without_preferred_source_id() {
     let root = std::env::temp_dir().join(format!("lico-conv-v19-upgrade-{}", Uuid::new_v4()));
     std::fs::create_dir_all(fixture_database(&root).parent().unwrap()).unwrap();
     let fixture = open_fixture_connection(&root);
@@ -101,7 +328,7 @@ fn open_upgrades_published_v19_without_preferred_source_id() {
         .unwrap();
     fixture.close().unwrap();
 
-    let store = ConversationStore::open(&root).unwrap();
+    let store = ConversationStore::open_for_migration(&root).unwrap();
     assert_eq!(schema_version(&root), CURRENT_SCHEMA_VERSION);
     let conversation = store.get("conv-v19").unwrap();
     assert_eq!(conversation.title, "Retained v0.4.0 Room");
@@ -169,154 +396,23 @@ fn open_preserves_rows_in_a_wal_backed_unsupported_schema() {
 }
 
 #[test]
-fn open_rejects_incomplete_current_schema_without_configuring_sqlite() {
-    let root = std::env::temp_dir().join(format!("lico-conv-incomplete-{}", Uuid::new_v4()));
-    let seed = format!(
-        "CREATE TABLE schema_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-             INSERT INTO schema_meta VALUES ('version', '{CURRENT_SCHEMA_VERSION}');
-             CREATE TABLE retained_fixture(value TEXT NOT NULL);
-             INSERT INTO retained_fixture VALUES ('synthetic retained data');"
-    );
-    assert_open_refuses_without_database_changes(
-        &root,
-        &seed,
-        "conversation_schema_incomplete",
-        ConversationStore::open,
-    );
-}
-
-#[test]
-fn open_rejects_missing_current_runtime_column_without_changes() {
-    let root = std::env::temp_dir().join(format!("lico-conv-missing-column-{}", Uuid::new_v4()));
-    let database = fixture_database(&root);
-    std::fs::create_dir_all(database.parent().unwrap()).unwrap();
-    let mut connection = Connection::open(&database).unwrap();
-    initialize_schema(&mut connection).unwrap();
-    connection
-        .execute_batch(
-            "PRAGMA journal_mode=DELETE;
-                 CREATE TABLE retained_fixture(value TEXT NOT NULL);
-                 INSERT INTO retained_fixture VALUES ('synthetic retained data');
-                 ALTER TABLE events DROP COLUMN finalized;",
-        )
-        .unwrap();
-    let before_layout = database_layout(&connection);
-    let before_journal_mode: String = connection
-        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(before_journal_mode, "delete");
-    drop(connection);
-
-    let database_before = std::fs::read(&database).unwrap();
-    let sidecars_before = ["-wal", "-shm"].map(|suffix| {
-        let mut sidecar = database.as_os_str().to_os_string();
-        sidecar.push(suffix);
-        std::fs::symlink_metadata(Path::new(&sidecar)).is_ok()
-    });
-    #[cfg(unix)]
-    let (before_file_permissions, before_directory_permissions) = {
-        use std::os::unix::fs::PermissionsExt;
-        (
-            std::fs::metadata(&database).unwrap().permissions().mode(),
-            std::fs::metadata(database.parent().unwrap())
-                .unwrap()
-                .permissions()
-                .mode(),
-        )
-    };
-
-    let error = ConversationStore::open(&root).unwrap_err().to_string();
-    assert!(error.contains("conversation_schema_incomplete"), "{error}");
-    assert_eq!(std::fs::read(&database).unwrap(), database_before);
-    let sidecars_after = ["-wal", "-shm"].map(|suffix| {
-        let mut sidecar = database.as_os_str().to_os_string();
-        sidecar.push(suffix);
-        std::fs::symlink_metadata(Path::new(&sidecar)).is_ok()
-    });
-    assert_eq!(sidecars_after, sidecars_before);
-    let connection =
-        Connection::open_with_flags(&database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-    assert_eq!(database_layout(&connection), before_layout);
-    assert_eq!(
-        connection
-            .query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0))
-            .unwrap(),
-        "delete"
-    );
-    assert_eq!(
-        connection
-            .query_row("SELECT value FROM retained_fixture", [], |row| {
-                row.get::<_, String>(0)
-            })
-            .unwrap(),
-        "synthetic retained data"
-    );
-    drop(connection);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(
-            std::fs::metadata(&database).unwrap().permissions().mode(),
-            before_file_permissions
-        );
-        assert_eq!(
-            std::fs::metadata(database.parent().unwrap())
-                .unwrap()
-                .permissions()
-                .mode(),
-            before_directory_permissions
-        );
-    }
-    let _ = std::fs::remove_dir_all(root);
-}
-
-#[test]
 fn migration_open_preserves_unpublished_schema_rows_while_initializing() {
     let root = std::env::temp_dir().join(format!("lico-conv-migration-{}", Uuid::new_v4()));
-    assert_open_preserves_unrecognized_schema(&root, "17", ConversationStore::open_for_migration);
+    assert_open_preserves_unrecognized_schema(
+        &root,
+        "17",
+        ConversationStore::open_for_migration,
+        true,
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
-fn open_preserves_orphaned_sqlite_sidecars_without_creating_a_database() {
-    for suffix in ["-wal", "-shm"] {
-        let root = std::env::temp_dir().join(format!(
-            "lico-conv-orphan-{}-{}",
-            suffix.trim_start_matches('-'),
-            Uuid::new_v4()
-        ));
-        let database = fixture_database(&root);
-        std::fs::create_dir_all(database.parent().unwrap()).unwrap();
-        let mut sidecar = database.as_os_str().to_os_string();
-        sidecar.push(suffix);
-        let sidecar = PathBuf::from(sidecar);
-        std::fs::write(&sidecar, b"synthetic retained sidecar").unwrap();
-        #[cfg(unix)]
-        let before_directory_permissions = {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::metadata(database.parent().unwrap())
-                .unwrap()
-                .permissions()
-                .mode()
-        };
-
-        assert!(ConversationStore::open(&root).is_err());
-        assert!(!database.exists());
-        assert_eq!(
-            std::fs::read(&sidecar).unwrap(),
-            b"synthetic retained sidecar"
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                std::fs::metadata(database.parent().unwrap())
-                    .unwrap()
-                    .permissions()
-                    .mode(),
-                before_directory_permissions
-            );
-        }
-        let _ = std::fs::remove_dir_all(&root);
-    }
+fn open_at_exact_path_opens_without_quarantine_or_redirection() {
+    let root = std::env::temp_dir().join(format!("lico-conv-exact-{}", Uuid::new_v4()));
+    let exact = root.join("custom").join("exact.sqlite3");
+    let store = ConversationStore::open_at_exact_path(&exact).unwrap();
+    assert_eq!(store.db_path(), exact);
+    assert_eq!(db_schema_version(&exact), CURRENT_SCHEMA_VERSION);
+    let _ = std::fs::remove_dir_all(&root);
 }
