@@ -161,6 +161,7 @@ pub const CAPABILITIES: &[RoomCapability] = &[
             ("requestId", BoundedText(128)),
             ("verifyProfile", Text),
             ("allowBlocker", Flag),
+            ("notifyAssistant", Flag),
             ("contextRefs", Refs),
         ],
         required: &["conversationId", "agentId", "prompt"],

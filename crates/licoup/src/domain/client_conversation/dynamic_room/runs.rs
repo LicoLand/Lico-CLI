@@ -548,7 +548,8 @@ pub(super) fn summon(
                     "verifyProfile",
                     "permissionMode",
                     "workingDirectory",
-                    "sandboxId"
+                    "sandboxId",
+                    "notifyAssistant"
                 ]
                 .iter()
                 .all(|k| !object.contains_key(*k)),
@@ -728,6 +729,11 @@ pub(super) fn summon(
         }
         return result;
     }
+    let notify_assistant = !matches!(actor, PrismActor::Owner)
+        || object
+            .get("notifyAssistant")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
     let runtime = runtime.ok_or_else(|| anyhow!("persistent_conversation_transport_required"))?;
     let host = runtime.clone();
     let room = conversation_id.to_owned();
@@ -754,7 +760,7 @@ pub(super) fn summon(
                 );
             }
         }
-        if !dry_run {
+        if !dry_run && notify_assistant {
             host.kick(&room, &worker.assistant_id);
         }
     }));
@@ -771,7 +777,7 @@ pub(super) fn summon(
                 "summon_dispatch_rejected",
             );
         }
-        if !dry_run {
+        if !dry_run && notify_assistant {
             runtime.kick(conversation_id, &start.assistant_id);
         }
         return Err(anyhow!("persistent_conversation_transport_required"));
