@@ -3,8 +3,13 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
+use licoup_conversation::governance::{
+    BoundaryEvaluation, BoundaryKind, BoundaryStepReport, CreateTriadRequest, EvidenceRef,
+    GovernanceHub, PatchWorkingRequest, RecordEvidenceRequest, RewindRequest,
+    TelosTrajectoryObservationSource, TelosTrajectoryProjection, TriadRecord, VerificationOutcome,
+};
 use licoup_workflow_store::{
     CommittedTransition, StrategyStore, TransitionDecorator, TransitionObserver,
 };
@@ -174,6 +179,7 @@ pub struct StrategyService {
     transition: TransitionDecorator,
     post_commit: Arc<PostCommitDispatcher>,
     ports: Arc<HostPorts>,
+    governance: Arc<OnceLock<Arc<GovernanceHub>>>,
 }
 
 impl std::fmt::Debug for StrategyService {
@@ -334,7 +340,120 @@ impl StrategyService {
             // The host that composes this process installs its own answers at
             // its crate root; a process that installed none stays fail-closed.
             ports: Arc::new(host_ports().clone()),
+            governance: Arc::new(OnceLock::new()),
         }
+    }
+
+    /// Lazily open or return the shared `Telostate` + `AgentOps-Runtime`
+    /// governance authority bound to this runtime's `portable_root`.
+    pub fn governance(&self) -> Result<Arc<GovernanceHub>> {
+        if let Some(existing) = self.governance.get() {
+            return Ok(Arc::clone(existing));
+        }
+        let initialized = GovernanceHub::open_for_portable_root(&self.portable_root)?;
+        let _ = self.governance.set(Arc::clone(&initialized));
+        Ok(self.governance.get().cloned().unwrap_or(initialized))
+    }
+
+    /// Bind a `<Origin S0, Working St, Telos S*>` triad objective to a governed workflow run.
+    pub fn bind_run_telos(&self, run_id: &str, mut req: CreateTriadRequest) -> Result<TriadRecord> {
+        let _ = self.store.run(run_id)?;
+        if req.telos_id.trim().is_empty() {
+            req.telos_id = format!("workflow:{run_id}");
+        }
+        self.governance()?.create_triad(req)
+    }
+
+    /// Patch bounded working state (`St`) for a workflow-bound triad.
+    pub fn patch_run_working(
+        &self,
+        run_id: &str,
+        mut req: PatchWorkingRequest,
+    ) -> Result<TriadRecord> {
+        let _ = self.store.run(run_id)?;
+        if req.telos_id.trim().is_empty() {
+            req.telos_id = format!("workflow:{run_id}");
+        }
+        self.governance()?.patch_working(req)
+    }
+
+    /// Rewind drifted working state (`St`) back to immutable epoch baseline (`S0`).
+    pub fn rewind_run_to_origin(
+        &self,
+        run_id: &str,
+        reason: &str,
+        clear_condition_evidence: bool,
+    ) -> Result<TriadRecord> {
+        let _ = self.store.run(run_id)?;
+        self.governance()?.rewind_to_origin(RewindRequest {
+            telos_id: format!("workflow:{run_id}"),
+            reason: reason.to_owned(),
+            clear_condition_evidence,
+        })
+    }
+
+    /// Record a HEAD-bound verification run (`aor-verify`) for a governed workflow objective.
+    pub fn record_run_verification(
+        &self,
+        run_id: &str,
+        command: &str,
+        head_sha: &str,
+        result: &str,
+    ) -> Result<VerificationOutcome> {
+        let _ = self.store.run(run_id)?;
+        let telos_id = format!("workflow:{run_id}");
+        self.governance()?
+            .record_verification(&telos_id, command, head_sha, result, Some(run_id))
+    }
+
+    /// Bind observable evidence onto a specific `Telos (S*)` closure condition.
+    pub fn record_run_condition_evidence(
+        &self,
+        run_id: &str,
+        condition_id: &str,
+        evidence_ref: &str,
+        evidence_digest: Option<String>,
+    ) -> Result<TriadRecord> {
+        let _ = self.store.run(run_id)?;
+        self.governance()?.record_evidence(RecordEvidenceRequest {
+            telos_id: format!("workflow:{run_id}"),
+            condition_id: condition_id.to_owned(),
+            evidence_ref: evidence_ref.to_owned(),
+            evidence_digest,
+        })
+    }
+
+    /// Close a governed workflow objective, failing closed if either `Telostate`
+    /// closure conditions / `S0` baseline or `AgentOps-Runtime` `CloseGate`
+    /// verification evidence is unsatisfied.
+    pub fn close_run_telos(
+        &self,
+        run_id: &str,
+        verify_evidence: Option<&EvidenceRef>,
+        head_sha: Option<&str>,
+        baseline_regressed: bool,
+    ) -> Result<TriadRecord> {
+        let _ = self.store.run(run_id)?;
+        let telos_id = format!("workflow:{run_id}");
+        self.governance()?.try_close_governed_triad(
+            &telos_id,
+            verify_evidence,
+            head_sha,
+            baseline_regressed,
+            Some(run_id),
+        )
+    }
+
+    /// Read-only `(S0 -> S*, outcome_truth)` trajectory projection.
+    pub fn project_run_trajectory(
+        &self,
+        run_id: &str,
+        record_limit: usize,
+    ) -> Result<Option<TelosTrajectoryProjection>> {
+        let _ = self.store.run(run_id)?;
+        let telos_id = format!("workflow:{run_id}");
+        self.governance()?
+            .project_telos_trajectory(&telos_id, Some(run_id), record_limit)
     }
 
     /// Replace the whole host composition for this service.
@@ -508,10 +627,32 @@ impl StrategyService {
                             .or_insert_with(|| self.ports.model.model_display_name(&binding.model));
                     }
                 }
+                // Per-binding runtime sources live in the store's own column,
+                // outside the shared projection type; the client reads them
+                // beside the projection it already renders. Each slot maps to
+                // its chain's sources indexed by ordinal ("" = default source),
+                // and slots without any bound source are omitted.
+                let mut binding_sources: BTreeMap<String, Vec<String>> = BTreeMap::new();
+                for binding in &projection.bindings {
+                    let source_id = self
+                        .store
+                        .binding_source_id(revision, &binding.slot_id, binding.ordinal)
+                        .unwrap_or_default();
+                    if source_id.trim().is_empty() {
+                        continue;
+                    }
+                    let sources = binding_sources.entry(binding.slot_id.clone()).or_default();
+                    let index = usize::from(binding.ordinal);
+                    if sources.len() <= index {
+                        sources.resize(index + 1, String::new());
+                    }
+                    sources[index] = source_id;
+                }
                 Ok(json!({
                     "projection": projection,
                     "workflow": definition.workflow,
                     "modelDisplayNames": model_display_names,
+                    "bindingSources": binding_sources,
                 }))
             }
             "strategy.runtime.discover" | "strategy.runtime.list" => {
@@ -529,6 +670,7 @@ impl StrategyService {
                     value,
                     optional_string(object, "model")?,
                     optional_string(object, "reasoningEffort")?,
+                    optional_string(object, "sourceId").unwrap_or_default(),
                     object.get("expectedRevision").and_then(Value::as_u64),
                 )?)?)
             }
@@ -540,12 +682,16 @@ impl StrategyService {
                 for candidate in &candidates {
                     self.validate_binding(revision, slot, &candidate.value_id)?;
                 }
-                Ok(serde_json::to_value(self.store.replace_slot_bindings(
-                    revision,
-                    slot,
-                    &candidates,
-                    object.get("expectedRevision").and_then(Value::as_u64),
-                )?)?)
+                let source_ids = parse_binding_sources(object)?;
+                Ok(serde_json::to_value(
+                    self.store.replace_slot_bindings_with_sources(
+                        revision,
+                        slot,
+                        &candidates,
+                        &source_ids,
+                        object.get("expectedRevision").and_then(Value::as_u64),
+                    )?,
+                )?)
             }
             "strategy.binding.remove" => {
                 let revision = required_string(object, "revisionDigest")?;
@@ -1150,6 +1296,7 @@ impl StrategyService {
                         &runtime_id,
                         "",
                         "",
+                        "",
                         current.map(|binding| binding.revision),
                     )?;
                 }
@@ -1266,7 +1413,7 @@ impl StrategyService {
         };
         let target = group_actor_target(conversation_id, &binding.value_id, &self.portable_root)
             .map_err(|_| anyhow!("strategy_actor_dispatch_failed"))?;
-        let params = group_actor_params(
+        let mut params = group_actor_params(
             conversation_id,
             &target.membership_id,
             &target.agent_id,
@@ -1277,6 +1424,15 @@ impl StrategyService {
             snapshot.cwd.as_deref(),
         )
         .map_err(|_| anyhow!("strategy_actor_dispatch_failed"))?;
+        // The binding's runtime source rides the launch the same way its
+        // model and effort do; an unset source keeps the default resolution.
+        if let Ok(source_id) =
+            self.store
+                .binding_source_id(&snapshot.definition_digest, &slot.id, binding.ordinal)
+            && !source_id.trim().is_empty()
+        {
+            params["sourceId"] = json!(source_id);
+        }
         let handle = (port.open)(&params).map_err(|_| anyhow!("strategy_actor_dispatch_failed"))?;
         let projection = json!({
             "turnHandle": handle,
@@ -1661,9 +1817,19 @@ impl StrategyService {
                 if !claimable(&command) {
                     continue;
                 }
+                let boundary_target = workflow_boundary_target(&command);
+                let boundary_fp = workflow_boundary_fingerprint(&command);
                 match result {
                     Ok((output, group_streamed)) => {
                         if let Some((class, code)) = actor_output_failure(&command, &output) {
+                            let _ = self.observe_workflow_boundary_step(
+                                run_id,
+                                &boundary_target,
+                                &boundary_fp,
+                                false,
+                                false,
+                                Some(code),
+                            );
                             if assistant_owned {
                                 assistant_failures.push((
                                     command,
@@ -1686,6 +1852,38 @@ impl StrategyService {
                             self.recover_failed_effect(run_id, &command.id)?;
                             continue;
                         }
+                        let made_progress = workflow_command_made_progress(&command, &output);
+                        if let Ok(eval) = self.observe_workflow_boundary_step(
+                            run_id,
+                            &boundary_target,
+                            &boundary_fp,
+                            true,
+                            made_progress,
+                            None,
+                        ) && eval.refused()
+                        {
+                            let spin_code = "workflow_aor_idle_spin_exceeded";
+                            if assistant_owned {
+                                assistant_failures.push((
+                                    command,
+                                    FailureClass::Permanent,
+                                    spin_code.to_owned(),
+                                    Some(output),
+                                ));
+                                continue;
+                            }
+                            let updated = self.apply_run_event(
+                                run_id,
+                                ReducerEvent::CommandFailed {
+                                    command_id: command.id.clone(),
+                                    attempt_token: command.attempt_token.clone(),
+                                    class: FailureClass::Permanent,
+                                    code: spin_code.into(),
+                                },
+                            )?;
+                            self.refresh_graph_usage(&updated, None);
+                            continue;
+                        }
                         let updated = self.apply_run_event(
                             run_id,
                             ReducerEvent::CommandSucceeded {
@@ -1701,6 +1899,14 @@ impl StrategyService {
                     }
                     Err(error) => {
                         let (class, code) = classify_effect_error(&error.to_string());
+                        let _ = self.observe_workflow_boundary_step(
+                            run_id,
+                            &boundary_target,
+                            &boundary_fp,
+                            false,
+                            false,
+                            Some(code),
+                        );
                         if assistant_owned {
                             assistant_failures.push((command, class, code.to_owned(), None));
                             continue;
@@ -1809,6 +2015,30 @@ impl StrategyService {
         );
         super::evolution::recheck_before_effect(&recheck_ctx)
             .map_err(|failure| anyhow!(failure.code()))?;
+        if matches!(
+            command.kind,
+            CommandKind::Actor | CommandKind::WorksetItem | CommandKind::Script
+        ) && let Ok(gov) = self.governance()
+        {
+            let target_key = workflow_boundary_target(command);
+            let task_fp = workflow_boundary_fingerprint(command);
+            let admit = gov.check_boundary_admission(
+                BoundaryKind::WorkflowNode,
+                run_id,
+                &target_key,
+                &task_fp,
+                Some(run_id),
+            )?;
+            if admit.refused() {
+                let code = match admit.primary_rejection_code() {
+                    Some(licoup_conversation::governance::codes::IDLE_SPIN_EXCEEDED) => {
+                        "workflow_aor_idle_spin_exceeded"
+                    }
+                    _ => "workflow_aor_retry_circuit_open",
+                };
+                return Err(anyhow!(code));
+            }
+        }
         let authorization = definition
             .authorization
             .as_ref()
@@ -1852,6 +2082,7 @@ impl StrategyService {
                     run_id,
                     command,
                     &authorization.authorization_digest,
+                    &snapshot.definition_digest,
                     binding,
                     &mut permit,
                     snapshot.cwd.as_deref(),
@@ -1930,13 +2161,25 @@ impl StrategyService {
         if current.status == CommandStatus::Retryable
             && current.failure_class == Some(FailureClass::Transient)
         {
-            self.apply_run_event(
-                run_id,
-                ReducerEvent::RetryRequested {
-                    command_id: current.id,
-                },
-            )?;
-            return Ok(true);
+            let circuit_open = self.governance().ok().is_some_and(|gov| {
+                gov.check_boundary_admission(
+                    BoundaryKind::WorkflowNode,
+                    run_id,
+                    &workflow_boundary_target(&current),
+                    &workflow_boundary_fingerprint(&current),
+                    Some(run_id),
+                )
+                .is_ok_and(|eval| eval.refused())
+            });
+            if !circuit_open {
+                self.apply_run_event(
+                    run_id,
+                    ReducerEvent::RetryRequested {
+                        command_id: current.id,
+                    },
+                )?;
+                return Ok(true);
+            }
         }
         let Some(slot_id) = current.binding_id.as_deref() else {
             return Ok(false);
@@ -1990,6 +2233,7 @@ impl StrategyService {
         run_id: &str,
         command: &RunCommand,
         authorization_digest: &str,
+        definition_digest: &str,
         binding: &BindingValue,
         permit: &mut StrategyEffectPermit,
         cwd: Option<&str>,
@@ -2012,7 +2256,7 @@ impl StrategyService {
         let Some(port) = self.actor_port.as_ref() else {
             return Err(anyhow!("strategy_actor_dispatch_failed"));
         };
-        let params = match registration.as_ref() {
+        let mut params = match registration.as_ref() {
             Some(registration) => registration.params.clone(),
             None => group_actor_params(
                 conversation_id,
@@ -2025,6 +2269,15 @@ impl StrategyService {
                 cwd,
             )?,
         };
+        // The binding's runtime source rides the launch the same way its
+        // model and effort do; an unset source keeps the default resolution.
+        if let Ok(source_id) =
+            self.store
+                .binding_source_id(definition_digest, &binding.slot_id, binding.ordinal)
+            && !source_id.trim().is_empty()
+        {
+            params["sourceId"] = json!(source_id);
+        }
         permit.consume(command, authorization_digest, expected_fingerprint)?;
         let registration = match registration {
             Some(registration) => registration,
@@ -2047,6 +2300,30 @@ impl StrategyService {
             }
             Err(error) => Err(anyhow!("strategy_actor_dispatch_failed:{error}")),
         }
+    }
+
+    fn observe_workflow_boundary_step(
+        &self,
+        run_id: &str,
+        target_id: &str,
+        task_fingerprint: &str,
+        succeeded: bool,
+        made_progress: bool,
+        failure_code: Option<&str>,
+    ) -> Result<BoundaryEvaluation> {
+        let ts_ms = u64::try_from(now_ms().max(0)).unwrap_or(0);
+        self.governance()?
+            .observe_boundary_step(&BoundaryStepReport {
+                boundary: BoundaryKind::WorkflowNode,
+                scope_id: run_id.to_owned(),
+                target_id: target_id.to_owned(),
+                task_fingerprint: task_fingerprint.to_owned(),
+                succeeded,
+                made_progress,
+                failure_code: failure_code.map(str::to_owned),
+                trace_id: Some(run_id.to_owned()),
+                ts_ms,
+            })
     }
 
     /// Cancel one durable run by signalling the owner of each in-flight effect.
@@ -2735,6 +3012,7 @@ fn ensure_allowed_fields(action: &str, object: &Map<String, Value>) -> Result<()
             "valueId",
             "model",
             "reasoningEffort",
+            "sourceId",
             "expectedRevision",
         ],
         "strategy.binding.replace" => &[
@@ -2949,6 +3227,23 @@ fn parse_binding_candidates(object: &Map<String, Value>) -> Result<Vec<BindingCa
         .collect()
 }
 
+/// Each candidate's optional `sourceId`, aligned with the candidate order of
+/// [`parse_binding_candidates`].
+fn parse_binding_sources(object: &Map<String, Value>) -> Result<Vec<String>> {
+    object
+        .get("candidates")
+        .and_then(Value::as_array)
+        .ok_or_else(|| anyhow!("invalid_request"))?
+        .iter()
+        .map(|value| {
+            let candidate = value
+                .as_object()
+                .ok_or_else(|| anyhow!("invalid_request"))?;
+            Ok(optional_string(candidate, "sourceId")?.to_owned())
+        })
+        .collect()
+}
+
 fn validate_selection_token(value: &str) -> Result<()> {
     ensure!(
         value.len() <= 96
@@ -2958,6 +3253,33 @@ fn validate_selection_token(value: &str) -> Result<()> {
         "permit_denied"
     );
     Ok(())
+}
+
+fn workflow_boundary_target(command: &RunCommand) -> String {
+    format!("{}:ord{}", command.state_id, command.binding_ordinal)
+}
+
+fn workflow_boundary_fingerprint(command: &RunCommand) -> String {
+    sha256_hex(
+        serde_json::to_string(&command.input)
+            .unwrap_or_default()
+            .as_bytes(),
+    )
+}
+
+fn workflow_command_made_progress(command: &RunCommand, output: &Value) -> bool {
+    if output.get("noProgress").and_then(Value::as_bool) == Some(true) {
+        return false;
+    }
+    if command.state_visit > 1
+        && let Some(text) = output
+            .get("output")
+            .or_else(|| output.get("reply"))
+            .and_then(Value::as_str)
+    {
+        return !text.trim().is_empty();
+    }
+    true
 }
 
 fn classify_effect_error(message: &str) -> (FailureClass, &'static str) {
@@ -2973,6 +3295,10 @@ fn classify_effect_error(message: &str) -> (FailureClass, &'static str) {
         // budget) instead of flattening every refusal into a generic effect
         // failure, so the run projection says which fact changed.
         (FailureClass::Permanent, code)
+    } else if message.contains("workflow_aor_idle_spin_exceeded") {
+        (FailureClass::Permanent, "workflow_aor_idle_spin_exceeded")
+    } else if message.contains("workflow_aor_retry_circuit_open") {
+        (FailureClass::Permanent, "workflow_aor_retry_circuit_open")
     } else if message.contains("usage_limit_exceeded")
         || message.contains("quota_exhausted")
         || message.contains("strategy_actor_quota_exhausted")
@@ -3433,6 +3759,76 @@ mod tests {
                 .authorization,
             Some(authorization),
         );
+        remove_root(root);
+    }
+
+    #[test]
+    fn binding_requests_round_trip_runtime_sources_per_binding() {
+        let root = root();
+        let (store, revision) = authorized_entry_store(&root, "claude-code");
+        let service = StrategyService::from_parts(
+            root.clone(),
+            store.clone(),
+            StrategyPackageImporter::open(&root).unwrap(),
+        )
+        .with_actor_turn_port(recording_port(Arc::new(Mutex::new(Vec::new())), |_, _| {
+            Ok(json!({}))
+        }));
+        let replaced = service
+            .execute(json!({
+                "action": "strategy.binding.replace",
+                "revisionDigest": revision,
+                "slotId": "entry",
+                "candidates": [
+                    {"valueId": "claude-code", "model": "model-a", "sourceId": "desktop-app"},
+                    {"valueId": "claude-code", "model": "model-b"},
+                    {"valueId": "claude-code", "model": "model-c", "sourceId": "cli"},
+                ],
+            }))
+            .unwrap();
+        assert_eq!(replaced["ok"], true, "{replaced}");
+        let inspected = service
+            .execute(json!({
+                "action": "strategy.definition.inspect",
+                "revisionDigest": revision,
+            }))
+            .unwrap();
+        assert_eq!(
+            inspected["result"]["bindingSources"],
+            json!({"entry": ["desktop-app", "", "cli"]})
+        );
+
+        let updated = service
+            .execute(json!({
+                "action": "strategy.binding.update",
+                "revisionDigest": revision,
+                "slotId": "entry",
+                "valueId": "claude-code",
+                "sourceId": "cli",
+            }))
+            .unwrap();
+        assert_eq!(updated["ok"], true, "{updated}");
+        assert_eq!(
+            store.binding_source_id(&revision, "entry", 0).unwrap(),
+            "cli"
+        );
+
+        let cleared = service
+            .execute(json!({
+                "action": "strategy.binding.replace",
+                "revisionDigest": revision,
+                "slotId": "entry",
+                "candidates": [{"valueId": "claude-code"}],
+            }))
+            .unwrap();
+        assert_eq!(cleared["ok"], true, "{cleared}");
+        let inspected = service
+            .execute(json!({
+                "action": "strategy.definition.inspect",
+                "revisionDigest": revision,
+            }))
+            .unwrap();
+        assert_eq!(inspected["result"]["bindingSources"], json!({}));
         remove_root(root);
     }
 

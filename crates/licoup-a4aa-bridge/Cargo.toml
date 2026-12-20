@@ -18,7 +18,13 @@ test-support = ["a4aa/test-support"]
 # probes; they are named in this crate and nowhere else in LicoUp.
 a4aa = { workspace = true }
 a4aa-dialects.workspace = true
+agents-with-profiles.workspace = true
+virtual-agent.workspace = true
+# The hook domain engine consumes the A4AA hook operators; this bridge is the
+# only LicoUp crate that names A4AA, AHE or ACOP.
+ahe.workspace = true
+acop-usage-core.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+sha2.workspace = true
 
-[dev-dependencies]
 serde_json.workspace = true

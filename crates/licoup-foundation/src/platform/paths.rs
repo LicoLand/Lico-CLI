@@ -79,6 +79,52 @@ pub fn portable_data_dir_read_only() -> Result<PathBuf> {
     Ok(selected_data_home()?.path)
 }
 
+/// Pure policy deciding the canonical `Virtual-Agent` store root:
+/// 1. Explicit `VIRTUAL_AGENT_HOME` wins when set and valid.
+/// 2. Isolated `LICOUP_HOME` / `LICOUP_PORTABLE_DIR` / `TestOverride` selections
+///    hermetically isolate into `<selected_data_home>/virtual-agent` so tests and
+///    sandboxed portable runs never touch the user's `~/.virtual-agent`.
+/// 3. Default / saved desktop roots share `<home>/.virtual-agent` with `va`.
+pub fn select_virtual_agent_home_for(
+    explicit_va_home: Option<String>,
+    selection: &DataHomeSelection,
+    user_home: Option<&Path>,
+    current_dir: Option<&Path>,
+) -> Result<PathBuf> {
+    if let Some(mut path) = portable_data_dir_from_value(explicit_va_home) {
+        if path.is_relative()
+            && let Some(cwd) = current_dir
+        {
+            path = cwd.join(path);
+        }
+        return Ok(normalize_path(&path));
+    }
+    match selection.source {
+        DataHomeSource::Environment
+        | DataHomeSource::LegacyEnvironment
+        | DataHomeSource::TestOverride => Ok(selection.path.join("virtual-agent")),
+        DataHomeSource::Saved | DataHomeSource::Default => {
+            let home = user_home
+                .ok_or_else(|| anyhow!("cannot resolve the Virtual-Agent home directory"))?;
+            Ok(strip_macos_data_volume(home).join(".virtual-agent"))
+        }
+    }
+}
+
+/// Resolve the `Virtual-Agent` store root lexically without creating directories.
+pub fn virtual_agent_home_read_only() -> Result<PathBuf> {
+    let explicit = env::var("VIRTUAL_AGENT_HOME").ok();
+    let selection = selected_data_home()?;
+    let cwd = env::current_dir().ok();
+    let home = user_home_from_env();
+    select_virtual_agent_home_for(explicit, &selection, home.as_deref(), cwd.as_deref())
+}
+
+/// Resolve and prepare (`0700` on Unix) the `Virtual-Agent` store root for owned writes.
+pub fn virtual_agent_home() -> Result<PathBuf> {
+    prepare_current_root(virtual_agent_home_read_only()?)
+}
+
 /// Return the same boot selection used by the GUI, CLI and owned services.
 /// The locator is intentionally outside the selected root so it remains
 /// available when that root is on an unavailable removable volume.
@@ -709,6 +755,48 @@ mod tests {
         );
         assert_eq!(PACKAGE_STORE_DIRECTORY, "extension-packages");
         assert!(!package_store_root(data_home).exists());
+    }
+
+    #[test]
+    fn virtual_agent_home_isolates_under_licoup_home_and_honors_explicit_override() {
+        let env_selection = DataHomeSelection {
+            path: PathBuf::from("/tmp/isolated-licoup-home"),
+            source: DataHomeSource::Environment,
+        };
+        assert_eq!(
+            select_virtual_agent_home_for(
+                None,
+                &env_selection,
+                Some(Path::new("/Users/example")),
+                None
+            )
+            .unwrap(),
+            PathBuf::from("/tmp/isolated-licoup-home/virtual-agent")
+        );
+        assert_eq!(
+            select_virtual_agent_home_for(
+                Some("/tmp/custom-va-home".to_owned()),
+                &env_selection,
+                Some(Path::new("/Users/example")),
+                None
+            )
+            .unwrap(),
+            PathBuf::from("/tmp/custom-va-home")
+        );
+        let default_selection = DataHomeSelection {
+            path: PathBuf::from("/Users/example/.lico-up"),
+            source: DataHomeSource::Default,
+        };
+        assert_eq!(
+            select_virtual_agent_home_for(
+                None,
+                &default_selection,
+                Some(Path::new("/Users/example")),
+                None
+            )
+            .unwrap(),
+            PathBuf::from("/Users/example/.virtual-agent")
+        );
     }
 
     struct PortableDataDirOverrideGuard {

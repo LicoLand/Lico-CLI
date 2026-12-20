@@ -19,54 +19,14 @@ fn disabled_lookup_does_not_publish_an_installed_catalogue() {
     );
 }
 
-// The catalogue is the adapter package's own data, so reading it starts no
-// process, resolves nothing on disk and needs no installed Harness — which
-// is exactly what this test asserts by passing no paths at all.
 #[test]
-fn installed_catalog_preserves_native_ids_provider_and_supported_efforts() {
-    let catalog = model_catalog_for_target(
-        &fixture(),
-        "deepseek-harness",
-        None,
-        &json!({ "enableAgentCliModelLookup": true }),
-    );
-    let models = catalog["models"].as_array().unwrap();
-    assert_eq!(models.len(), 2, "the provider advertises two advisory rows");
-    let flash = models
-        .iter()
-        .find(|model| model["name"] == "deepseek-flash")
-        .unwrap();
-    assert_eq!(flash["displayName"], "DeepSeek V41 Flash");
-    assert_eq!(flash["providerId"], "deepseek-official");
-    assert_eq!(flash["provider"], "DeepSeek");
-    assert_eq!(
-        flash["reasoningEfforts"],
-        json!(["off"]),
-        "the provider advertises this row as not reasoning"
-    );
-    let pro = models
-        .iter()
-        .find(|model| model["name"] == "deepseek-v4-pro")
-        .unwrap();
-    assert_eq!(pro["displayName"], "DeepSeek V4 Pro");
-    assert_eq!(
-        pro["reasoningEfforts"],
-        json!(["off", "low", "high", "max"]),
-        "the reasoning row advertises the provider's own efforts"
-    );
-    assert!(
-        catalog["sources"]
-            .as_array()
-            .unwrap()
-            .contains(&json!(SOURCE))
-    );
-    assert_eq!(catalog["defaultModel"], "");
-}
-
-// A harness path is still a scan fact: naming one that cannot execute does
-// not make the catalogue disappear, because the catalogue is data.
-#[test]
-fn a_named_but_unextractable_harness_still_answers_its_own_catalogue() {
+fn unconfigured_home_returns_empty_catalog_without_hardcoded_fallback() {
+    let temp_home = std::env::temp_dir().join(format!(
+        "licoup-dsh-empty-home-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&temp_home).unwrap();
     let catalog = model_catalog_for_target(
         &fixture(),
         "deepseek-harness",
@@ -74,16 +34,65 @@ fn a_named_but_unextractable_harness_still_answers_its_own_catalogue() {
         &json!({
             "enableAgentCliModelLookup": true,
             "deepseekHarnessCliPath": "not-a-real-harness",
-            "deepseekHarnessNodePath": "not-a-real-node",
+            "homeDir": temp_home,
         }),
     );
-    assert_eq!(catalog["models"].as_array().unwrap().len(), 2);
+    let _ = std::fs::remove_dir_all(&temp_home);
+    assert!(
+        catalog["models"].as_array().unwrap().is_empty(),
+        "an unconfigured home without a live dsh binary must not emit hardcoded fallback models: {catalog}"
+    );
     assert!(
         catalog["diagnostics"]
             .as_array()
             .unwrap()
             .iter()
-            .all(|item| item["status"] != "execution-denied"),
-        "no process is started, so nothing can be denied execution"
+            .any(|item| { item["source"] == SOURCE && item["status"] == "empty" })
+    );
+}
+
+#[test]
+fn configured_dsh_profile_patch_publishes_declared_provider_models() {
+    let temp_home = std::env::temp_dir().join(format!(
+        "licoup-dsh-configured-home-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
+    let profile_dir = temp_home.join(".dsh").join("profiles").join("sdk");
+    std::fs::create_dir_all(&profile_dir).unwrap();
+    std::fs::write(
+        profile_dir.join("cordis.patch.yml"),
+        "plugins:\n  llm-pi-ai:\n    providers:\n      deepseek-official:\n        baseURL: https://api.deepseek.com\n        models:\n          - id: deepseek-chat\n          - id: deepseek-reasoner\n",
+    )
+    .unwrap();
+
+    let catalog = model_catalog_for_target(
+        &fixture(),
+        "deepseek-harness",
+        None,
+        &json!({
+            "enableAgentCliModelLookup": true,
+            "deepseekHarnessCliPath": "not-a-real-harness",
+            "homeDir": temp_home,
+        }),
+    );
+    let _ = std::fs::remove_dir_all(&temp_home);
+    let models = catalog["models"].as_array().unwrap();
+    assert_eq!(models.len(), 2, "{catalog}");
+    assert!(
+        models
+            .iter()
+            .any(|m| { m["name"] == "deepseek-chat" && m["providerId"] == "deepseek-official" })
+    );
+    assert!(
+        models.iter().any(|m| {
+            m["name"] == "deepseek-reasoner" && m["providerId"] == "deepseek-official"
+        })
+    );
+    assert!(
+        catalog["sources"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(SOURCE))
     );
 }

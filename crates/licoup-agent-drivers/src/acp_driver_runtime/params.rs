@@ -10,6 +10,11 @@ pub struct RequestedSettings {
     pub mode: Option<String>,
     pub runtime_agent: Option<String>,
     pub allow_all: Option<bool>,
+    /// The launch consumed `model` onto the command line (`--model <id>`), so
+    /// the session config stage must not replan it: a `Model` stage there
+    /// would re-open the model option and replace the valid reasoning
+    /// efforts with the router entry's own set.
+    pub model_selected_at_launch: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -19,6 +24,7 @@ pub struct ProtocolConfig {
     pub cwd: String,
     pub settings: RequestedSettings,
     pub allow_all_authorized: bool,
+    pub governed_run: Option<String>,
     pub mcp_servers: Vec<Value>,
 }
 
@@ -61,7 +67,11 @@ impl ProtocolConfig {
                 "capability/private-instructions",
             ));
         }
-        let allow_all = params.get("allowAll").and_then(Value::as_bool);
+        let governed_run = crate::acp_session_transport::governance::run_id(params);
+        let allow_all = params
+            .get("allowAll")
+            .and_then(Value::as_bool)
+            .filter(|_| governed_run.is_none());
         Ok(Self {
             prompt: prompt.to_string(),
             requested_session_id: session_id.trim().to_string(),
@@ -70,7 +80,13 @@ impl ProtocolConfig {
                 model: text_param(params, &["model", "modelId"]),
                 reasoning_effort: text_param(
                     params,
-                    &["reasoningEffort", "reasoning_effort", "variant"],
+                    &[
+                        "reasoningEffort",
+                        "reasoning_effort",
+                        "variant",
+                        "thoughtLevel",
+                        "thought_level",
+                    ],
                 ),
                 mode: text_param(
                     params,
@@ -80,13 +96,20 @@ impl ProtocolConfig {
                         "agentMode",
                         "conversationMode",
                     ],
-                ),
-                runtime_agent: text_param(params, &["runtimeAgent", "customAgent"]),
+                )
+                .filter(|mode| {
+                    governed_run.is_none()
+                        || matches!(mode.as_str(), "normal" | "default" | "plan" | "ask")
+                }),
+                runtime_agent: text_param(params, &["runtimeAgent", "customAgent"])
+                    .filter(|_| governed_run.is_none()),
                 // A turn grant selects allow_once on matching ACP requests;
                 // it must not configure a persistent session-wide permission.
                 allow_all: allow_all.filter(|_| params["approvalScope"] != "turn"),
+                model_selected_at_launch: false,
             },
             allow_all_authorized: allow_all == Some(true),
+            governed_run,
             mcp_servers: Vec::new(),
         })
     }

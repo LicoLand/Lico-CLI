@@ -504,3 +504,6 @@ mod live_control;
 
 #[path = "tests_response_privacy.rs"]
 mod response_privacy;
+
+#[path = "tests_native_interaction_steer.rs"]
+mod native_interaction_steer;

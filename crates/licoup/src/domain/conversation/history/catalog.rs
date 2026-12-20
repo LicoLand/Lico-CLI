@@ -510,16 +510,14 @@ fn deepseek_catalog(roots: &[HistoryRoot], cutoff: SystemTime, catalog: &mut Ses
             if candidate.modified_at < cutoff {
                 continue;
             }
-            let Ok(log) =
-                licoup_agent_deepseek::session_store::read_session_header(&candidate.path)
-            else {
+            let Ok(header) = acop_dsh::read_session_header(&candidate.path) else {
                 catalog.skipped.push(json!({
                     "path": candidate.path.to_string_lossy(),
                     "reason": "catalog_source_header_unreadable"
                 }));
                 continue;
             };
-            let native_session_id = if log.header.id.trim().is_empty() {
+            let native_session_id = if header.id.trim().is_empty() {
                 candidate
                     .path
                     .parent()
@@ -528,7 +526,7 @@ fn deepseek_catalog(roots: &[HistoryRoot], cutoff: SystemTime, catalog: &mut Ses
                     .unwrap_or_default()
                     .to_string()
             } else {
-                log.header.id
+                header.id
             };
             if native_session_id.trim().is_empty() {
                 catalog.skipped.push(json!({
@@ -537,15 +535,12 @@ fn deepseek_catalog(roots: &[HistoryRoot], cutoff: SystemTime, catalog: &mut Ses
                 }));
                 continue;
             }
-            let created_at = log
-                .header_row
-                .get("createdAt")
-                .and_then(Value::as_u64)
+            let created_at = header
+                .created_at_ms
                 .map(|millis| UNIX_EPOCH + std::time::Duration::from_millis(millis));
-            let working_directory = log
-                .header_row
-                .get("cwd")
-                .and_then(Value::as_str)
+            let working_directory = header
+                .cwd
+                .as_deref()
                 .and_then(super::project_workspace::bounded_project_workspace);
             catalog.sessions.push(CatalogSession {
                 native_session_id,

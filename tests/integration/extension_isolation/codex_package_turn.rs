@@ -1,6 +1,7 @@
-//! Exercise package ownership, installed program resolution and pre-launch
-//! validation through the production extension host. The installed adapter
-//! runs on real pipes, but no vendor executable is installed or started.
+//! Exercise package ownership, installed program resolution, pre-launch
+//! validation through the production extension host (`org.licoland.adapter.lico-agent`),
+//! and verify that all 13 duplicate third-party `licoup-agent-<vendor>` crates
+//! stay retired in favor of upstream `A4AA` / `ACOP` / `AHE`.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -16,14 +17,26 @@ use licoup_extension_contracts::manifest::PermissionRequest;
 use licoup_extension_contracts::wire;
 use serde_json::{Value, json};
 
-/// The package identity the synthetic archive declares.
-const PACKAGE_ID: &str = "org.licoland.adapter.codex";
+const PACKAGE_ID: &str = "org.licoland.adapter.lico-agent";
 const PACKAGE_VERSION: &str = "0.14.0";
-
-/// The capability the package's `agent-execution` profile serves.
 const CAPABILITY: &str = "agent-execution.v1";
 
-/// The repository root, from this crate's manifest directory.
+const RETIRED_VENDOR_CRATES: &[&str] = &[
+    "licoup-agent-antigravity",
+    "licoup-agent-claude-code",
+    "licoup-agent-codex",
+    "licoup-agent-copilot",
+    "licoup-agent-deepseek",
+    "licoup-agent-devin",
+    "licoup-agent-factory",
+    "licoup-agent-hermes",
+    "licoup-agent-kilo",
+    "licoup-agent-kimi",
+    "licoup-agent-openclaw",
+    "licoup-agent-opencode",
+    "licoup-agent-pi",
+];
+
 fn repository_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
@@ -32,7 +45,6 @@ fn repository_root() -> PathBuf {
         .expect("the repository root is reachable from the crate")
 }
 
-/// Every Rust source under one repository-relative root.
 fn rust_sources(relative_root: &str) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut pending = vec![repository_root().join(relative_root)];
@@ -54,11 +66,10 @@ fn rust_sources(relative_root: &str) -> Vec<PathBuf> {
 }
 
 #[test]
-fn the_client_keeps_no_codex_app_server_and_no_plugin_repository_route() {
-    let kernel = repository_root().join("crates/licoup/src");
+fn third_party_vendor_adapter_crates_stay_retired_while_lico_agent_serves_extension_host() {
+    let root = repository_root();
+    let kernel = root.join("crates/licoup/src");
 
-    // The module is gone as a module: no file, no directory, no declaration and
-    // no path into one. A comment saying otherwise would not satisfy this.
     assert!(
         !kernel.join("platform/codex_app_server.rs").exists(),
         "the kernel must not keep a Codex app-server module"
@@ -67,11 +78,15 @@ fn the_client_keeps_no_codex_app_server_and_no_plugin_repository_route() {
         !kernel.join("platform/codex_app_server").exists(),
         "the kernel must not keep a Codex app-server module directory"
     );
+    for retired in RETIRED_VENDOR_CRATES {
+        assert!(
+            !root.join("crates").join(retired).exists(),
+            "retired third-party adapter crate {retired} must not exist in crates/"
+        );
+    }
+
     let sources = rust_sources("crates/licoup/src");
-    assert!(
-        !sources.is_empty(),
-        "the kernel sources must be readable for this claim to mean anything"
-    );
+    assert!(!sources.is_empty());
     for path in &sources {
         let text = std::fs::read_to_string(path).expect("a Rust source is readable UTF-8");
         assert!(
@@ -91,17 +106,10 @@ fn the_client_keeps_no_codex_app_server_and_no_plugin_repository_route() {
         );
     }
 
-    // The package owns what the kernel no longer has: one driver module and the
-    // program an extension host starts.
-    let app_server = std::fs::read_to_string(
-        repository_root().join("crates/licoup-agent-codex/src/app_server.rs"),
-    )
-    .expect("the package's app-server module is readable");
-    assert!(app_server.contains("pub mod driver;"));
     let program = std::fs::read_to_string(
-        repository_root().join("crates/licoup-agent-codex/src/bin/lico-agent-codex.rs"),
+        root.join("crates/licoup-agent-lico-agent/src/bin/lico-agent-lico-agent.rs"),
     )
-    .expect("the package program is readable");
+    .expect("the first-party package program is readable");
     for verb in [
         "extension.initialize",
         "extension.ready",
@@ -112,47 +120,48 @@ fn the_client_keeps_no_codex_app_server_and_no_plugin_repository_route() {
     ] {
         assert!(
             program.contains(verb),
-            "the package program must serve the extension host's {verb} verb"
+            "the first-party package program must serve the extension host's {verb} verb"
         );
     }
 }
 
-/// The compiled Codex package program, beside the target directory this test
-/// was built into.
 fn package_program() -> PathBuf {
+    let binary_name = format!("lico-agent-lico-agent{}", std::env::consts::EXE_SUFFIX);
     let mut candidates = Vec::new();
     if let Ok(current) = std::env::current_exe()
         && let Some(directory) = current.parent().and_then(Path::parent)
     {
-        candidates
-            .push(directory.join(format!("lico-agent-codex{}", std::env::consts::EXE_SUFFIX)));
+        candidates.push(directory.join(&binary_name));
     }
     candidates.push(
         repository_root()
             .join("build/crates/licoup/target/debug")
-            .join(format!("lico-agent-codex{}", std::env::consts::EXE_SUFFIX)),
+            .join(&binary_name),
     );
     if let Some(target) = std::env::var_os("CARGO_TARGET_DIR") {
-        candidates.push(
-            PathBuf::from(target)
-                .join("debug")
-                .join(format!("lico-agent-codex{}", std::env::consts::EXE_SUFFIX)),
-        );
+        candidates.push(PathBuf::from(target).join("debug").join(&binary_name));
     }
+    if let Some(found) = candidates.iter().find(|candidate| candidate.is_file()) {
+        return found.clone();
+    }
+    let status = TestCommand::new("cargo")
+        .current_dir(repository_root())
+        .args([
+            "build",
+            "-p",
+            "licoup-agent-lico-agent",
+            "--bin",
+            "lico-agent-lico-agent",
+        ])
+        .status()
+        .expect("cargo build lico-agent-lico-agent");
+    assert!(status.success(), "building lico-agent-lico-agent failed");
     candidates
         .into_iter()
         .find(|candidate| candidate.is_file())
-        .unwrap_or_else(|| {
-            panic!(
-                "the Codex package program is not built; \
-                 run `cargo test -p licoup-agent-codex` first, because the \
-                 extension host starts the program the manifest declares and \
-                 never a stand-in"
-            )
-        })
+        .expect("built lico-agent-lico-agent binary exists")
 }
 
-/// One temporary managed root holding one imported package archive.
 struct Fixture {
     root: PathBuf,
 }
@@ -164,7 +173,7 @@ impl Fixture {
             .map(|duration| duration.as_nanos())
             .unwrap_or_default();
         let root = std::env::temp_dir().join(format!(
-            "licoup-codex-package-turn-{tag}-{}-{nanos:x}",
+            "licoup-lico-agent-package-turn-{tag}-{}-{nanos:x}",
             std::process::id()
         ));
         std::fs::create_dir_all(&root).expect("managed root");
@@ -184,9 +193,6 @@ impl Drop for Fixture {
 
 fn archive(files: &[(&str, Vec<u8>)]) -> Vec<u8> {
     let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    // A published artifact travels deflated; an uncompressed Linux debug
-    // binary exceeds the 8 MiB archive ceiling while the same program
-    // compresses well under it.
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
     for (name, content) in files {
@@ -196,11 +202,6 @@ fn archive(files: &[(&str, Vec<u8>)]) -> Vec<u8> {
     writer.finish().expect("finish archive").into_inner()
 }
 
-/// The manifest of the package an install would stage into the managed root.
-///
-/// It is the shape the committed package declares: one `agent-execution`
-/// profile, a process runtime whose entry is the package's own program, and the
-/// capability that profile serves.
 fn manifest_json() -> Vec<u8> {
     let client = running_client_version().expect("the binary declares a product version");
     let next_major = client
@@ -213,13 +214,13 @@ fn manifest_json() -> Vec<u8> {
         "schema": wire::MANIFEST,
         "id": PACKAGE_ID,
         "version": PACKAGE_VERSION,
-        "displayName": "Codex adapter",
+        "displayName": "Lico Agent adapter",
         "hostProtocol": { "major": 1, "minimumMinor": 0 },
         "compatibility": { "clientVersions": [format!(">={client}, <{next_major}")] },
         "profiles": [
             { "id": "agent-execution", "major": 1, "capabilities": [CAPABILITY] }
         ],
-        "runtime": { "mode": "process", "entry": "bin/lico-agent-codex" },
+        "runtime": { "mode": "process", "entry": "bin/lico-agent-lico-agent" },
         "activation": "on-demand",
         "requires": [],
         "optionalRequires": [],
@@ -230,15 +231,13 @@ fn manifest_json() -> Vec<u8> {
     .into_bytes()
 }
 
-/// The program bytes the way a published package carries them: a debug
-/// profile build embeds its debuginfo (37 MiB on Linux vs 3.4 MiB on macOS,
-/// where symbols live in the .dSYM), so it is stripped of debug sections first
-/// — the artifact stays inside the real archive ceiling on every host.
 fn packaged_program_bytes(program: &Path) -> Vec<u8> {
     #[cfg(unix)]
     {
-        let stripped =
-            std::env::temp_dir().join(format!("lico-agent-codex-strip-{}", std::process::id()));
+        let stripped = std::env::temp_dir().join(format!(
+            "lico-agent-lico-agent-strip-{}",
+            std::process::id()
+        ));
         std::fs::copy(program, &stripped).expect("strip staging is writable");
         let ok = std::process::Command::new("strip")
             .arg(&stripped)
@@ -256,12 +255,14 @@ fn packaged_program_bytes(program: &Path) -> Vec<u8> {
     }
 }
 
-/// Import the compiled package program as an installed package archive.
 fn install_package(fixture: &Fixture) -> PathBuf {
     let program = package_program();
     let bytes = archive(&[
         ("manifest.json", manifest_json()),
-        ("bin/lico-agent-codex", packaged_program_bytes(&program)),
+        (
+            "bin/lico-agent-lico-agent",
+            packaged_program_bytes(&program),
+        ),
     ]);
     let store = PackageStore::open(fixture.root()).expect("package store");
     store
@@ -278,10 +279,7 @@ fn install_package(fixture: &Fixture) -> PathBuf {
         .expect("local import");
     let entry = store
         .installed_path(PACKAGE_ID, PACKAGE_VERSION)
-        .join("bin/lico-agent-codex");
-    // A release stages an executable; an archive carries no mode, so this test
-    // states the one the package declares rather than weakening the host's
-    // "only a real program is a program" rule.
+        .join("bin/lico-agent-lico-agent");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -292,14 +290,12 @@ fn install_package(fixture: &Fixture) -> PathBuf {
 }
 
 #[test]
-fn installed_codex_adapter_reports_invalid_configuration_before_launch() {
+fn installed_lico_agent_adapter_reports_invalid_configuration_before_launch() {
     let fixture = Fixture::new("turn");
     install_package(&fixture);
     let runtime = ExtensionRuntime::open(fixture.root(), IsolationMode::TrustedLocal)
         .expect("the composed runtime opens over the package store root");
 
-    // The entry the host resolves is the package's own program, inside the
-    // installed bytes — not a path this test supplied.
     let program = runtime
         .programs()
         .program_for(
@@ -314,14 +310,14 @@ fn installed_codex_adapter_reports_invalid_configuration_before_launch() {
             .executable
             .file_name()
             .and_then(|name| name.to_str()),
-        Some("lico-agent-codex"),
+        Some("lico-agent-lico-agent"),
         "the extension host starts the package's declared entry"
     );
 
     let request = json!({
         "executable": fixture.root().join("absent"),
         "prompt": "test turn",
-        "params": {"sandbox": "invalid-preset"},
+        "params": {"privateInstructions": "unsupported-channel"},
     });
     let report = runtime
         .serve_agent_execution(
@@ -339,11 +335,12 @@ fn installed_codex_adapter_reports_invalid_configuration_before_launch() {
     );
     let payload = &report["outcome"]["payload"];
     assert_eq!(payload["outcome"], "failed", "{report}");
-    assert_eq!(payload["code"], "codex_invalid_sandbox", "{report}");
-    assert_eq!(payload["stage"], "thread/configure", "{report}");
+    assert_eq!(
+        payload["code"], "lico_agent_private_instructions_unsupported",
+        "{report}"
+    );
+    assert_eq!(payload["stage"], "params/privateInstructions", "{report}");
 
-    // The package program really is a process the carrier accounts for, not an
-    // in-process stand-in: the instance has a pid and its own writable root.
     let facts = runtime
         .carrier()
         .facts(report["instanceId"].as_str().expect("instance id"))
@@ -353,10 +350,8 @@ fn installed_codex_adapter_reports_invalid_configuration_before_launch() {
     assert!(runtime.programs().instance_root("instance-1").is_dir());
 }
 
-/// The refusal an uninstalled package produces, so an absent install is a fact
-/// about the store rather than a claim about the program above.
 #[test]
-fn a_codex_package_that_is_not_installed_produces_no_turn() {
+fn an_uninstalled_adapter_package_produces_no_turn() {
     let fixture = Fixture::new("absent");
     let runtime = ExtensionRuntime::open(fixture.root(), IsolationMode::TrustedLocal)
         .expect("the composed runtime opens over an empty root");
@@ -371,7 +366,6 @@ fn a_codex_package_that_is_not_installed_produces_no_turn() {
     assert!(runtime.catalog().is_empty());
 }
 
-/// The package program itself, asked for its description without a host.
 #[test]
 fn the_package_program_describes_itself_without_a_host() {
     let output = TestCommand::new(package_program())
@@ -382,6 +376,6 @@ fn the_package_program_describes_itself_without_a_host() {
     let described: Value =
         serde_json::from_slice(&output.stdout).expect("the description is one JSON document");
     assert_eq!(described["packageId"], PACKAGE_ID);
-    assert_eq!(described["adapterId"], "codex");
-    assert_eq!(described["format"], "codex.app-server.v1");
+    assert_eq!(described["adapterId"], "lico-agent");
+    assert_eq!(described["format"], "lico-agent.rpc-stdio-jsonl.v1");
 }

@@ -1,0 +1,322 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://licoland.com/schemas/extensions/page-resource.schema.json",
+  "title": "LicoUp versioned declarative plugin page resource",
+  "description": "One bounded pure-data document behind the `licoup.ui.page-resource.v1` resource-view capability. It carries a top-level status banner, summary key-value cards, structured tables, progress steps, isolated plugin settings fields, and opaque action triggers. It is pure data: there is no script, widget tree, RPC handle, or secret.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "pluginId", "generation", "title"],
+  "properties": {
+    "schema": {
+      "const": "licoup.ui.page-resource.v1"
+    },
+    "pluginId": {
+      "$ref": "#/$defs/namespacedName"
+    },
+    "generation": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "title": {
+      "$ref": "#/$defs/title"
+    },
+    "badgeCount": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "banner": {
+      "$ref": "#/$defs/banner"
+    },
+    "sections": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "$ref": "#/$defs/section"
+      }
+    },
+    "actions": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "$ref": "#/$defs/action"
+      }
+    }
+  },
+  "$defs": {
+    "namespacedName": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(?:[.-][a-z0-9]+)+(?:[./-][A-Za-z0-9_-]+)*$",
+      "maxLength": 160
+    },
+    "token": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "label": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160
+    },
+    "detail": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 600
+    },
+    "tone": {
+      "type": "string",
+      "enum": ["neutral", "info", "success", "warning", "danger"]
+    },
+    "actionStyle": {
+      "type": "string",
+      "enum": ["primary", "secondary", "danger"]
+    },
+    "action": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label"],
+      "properties": {
+        "id": { "$ref": "#/$defs/token" },
+        "label": { "$ref": "#/$defs/label" },
+        "style": { "$ref": "#/$defs/actionStyle" },
+        "disabled": { "type": "boolean" },
+        "targetId": { "$ref": "#/$defs/token" }
+      }
+    },
+    "banner": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title"],
+      "properties": {
+        "tone": { "$ref": "#/$defs/tone" },
+        "title": { "$ref": "#/$defs/title" },
+        "detail": { "$ref": "#/$defs/detail" },
+        "actions": {
+          "type": "array",
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/action" }
+        }
+      }
+    },
+    "summaryItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label", "value"],
+      "properties": {
+        "label": { "$ref": "#/$defs/label" },
+        "value": { "type": "string", "maxLength": 600 },
+        "tone": { "$ref": "#/$defs/tone" }
+      }
+    },
+    "badge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label"],
+      "properties": {
+        "label": { "$ref": "#/$defs/label" },
+        "tone": { "$ref": "#/$defs/tone" }
+      }
+    },
+    "tableColumn": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "label"],
+      "properties": {
+        "key": { "$ref": "#/$defs/token" },
+        "label": { "$ref": "#/$defs/label" }
+      }
+    },
+    "tableRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "cells"],
+      "properties": {
+        "id": { "$ref": "#/$defs/token" },
+        "cells": {
+          "type": "object",
+          "maxProperties": 16,
+          "additionalProperties": {
+            "type": "string",
+            "maxLength": 600
+          }
+        },
+        "badge": { "$ref": "#/$defs/badge" },
+        "detail": { "$ref": "#/$defs/detail" },
+        "actions": {
+          "type": "array",
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/action" }
+        }
+      }
+    },
+    "progressStep": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label", "status"],
+      "properties": {
+        "id": { "$ref": "#/$defs/token" },
+        "label": { "$ref": "#/$defs/label" },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "running", "succeeded", "failed", "skipped", "blocked", "cancelled"]
+        },
+        "detail": { "$ref": "#/$defs/detail" }
+      }
+    },
+    "selectOption": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value", "label"],
+      "properties": {
+        "value": { "$ref": "#/$defs/token" },
+        "label": { "$ref": "#/$defs/label" }
+      }
+    },
+    "settingField": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label", "type"],
+      "properties": {
+        "id": { "$ref": "#/$defs/token" },
+        "label": { "$ref": "#/$defs/label" },
+        "type": {
+          "type": "string",
+          "enum": ["boolean", "text", "number", "select"]
+        },
+        "value": {
+          "type": ["boolean", "string", "number", "null"],
+          "maxLength": 600
+        },
+        "options": {
+          "type": "array",
+          "maxItems": 64,
+          "items": { "$ref": "#/$defs/selectOption" }
+        },
+        "description": { "$ref": "#/$defs/detail" },
+        "disabled": { "type": "boolean" },
+        "actionId": { "$ref": "#/$defs/token" }
+      }
+    },
+    "summarySection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "id", "title"],
+      "properties": {
+        "kind": { "const": "summary" },
+        "id": { "$ref": "#/$defs/token" },
+        "title": { "$ref": "#/$defs/title" },
+        "items": {
+          "type": "array",
+          "maxItems": 128,
+          "items": { "$ref": "#/$defs/summaryItem" }
+        },
+        "actions": {
+          "type": "array",
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/action" }
+        }
+      }
+    },
+    "tableSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "id", "title", "columns"],
+      "properties": {
+        "kind": { "const": "table" },
+        "id": { "$ref": "#/$defs/token" },
+        "title": { "$ref": "#/$defs/title" },
+        "columns": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/tableColumn" }
+        },
+        "rows": {
+          "type": "array",
+          "maxItems": 200,
+          "items": { "$ref": "#/$defs/tableRow" }
+        },
+        "emptyLabel": { "$ref": "#/$defs/label" },
+        "actions": {
+          "type": "array",
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/action" }
+        }
+      }
+    },
+    "progressSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "id", "title", "steps"],
+      "properties": {
+        "kind": { "const": "progress" },
+        "id": { "$ref": "#/$defs/token" },
+        "title": { "$ref": "#/$defs/title" },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": { "$ref": "#/$defs/progressStep" }
+        },
+        "actions": {
+          "type": "array",
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/action" }
+        }
+      }
+    },
+    "settingsSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "id", "title", "fields"],
+      "properties": {
+        "kind": { "const": "settings" },
+        "id": { "$ref": "#/$defs/token" },
+        "title": { "$ref": "#/$defs/title" },
+        "description": { "$ref": "#/$defs/detail" },
+        "fields": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": { "$ref": "#/$defs/settingField" }
+        },
+        "submitActionId": { "$ref": "#/$defs/token" },
+        "actions": {
+          "type": "array",
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/action" }
+        }
+      }
+    },
+    "actionsSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "id", "title", "actions"],
+      "properties": {
+        "kind": { "const": "actions" },
+        "id": { "$ref": "#/$defs/token" },
+        "title": { "$ref": "#/$defs/title" },
+        "actions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/action" }
+        }
+      }
+    },
+    "section": {
+      "oneOf": [
+        { "$ref": "#/$defs/summarySection" },
+        { "$ref": "#/$defs/tableSection" },
+        { "$ref": "#/$defs/progressSection" },
+        { "$ref": "#/$defs/settingsSection" },
+        { "$ref": "#/$defs/actionsSection" }
+      ]
+    }
+  }
+}

@@ -26,29 +26,79 @@ where
     // Structured native UI replies use the already trusted, live-turn-scoped
     // steer RPC. They never become prompt text: the callback token and exact
     // structured response resolve one parked transport generation directly.
-    if operation == "steer"
-        && let Some(token) = params
-            .get("adapterCallbackTokenRef")
-            .and_then(Value::as_str)
-        && let Some(response) = params.get("interactionResponse").cloned()
-    {
-        let session_id = params
-            .get("sessionId")
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| anyhow::anyhow!("native_interaction_session_id_missing"))?;
-        let turn_id = params
-            .get("turnId")
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| anyhow::anyhow!("native_interaction_turn_id_missing"))?;
-        let resolved = licoup::platform::resolve_scoped_native_agent_interaction(
+    // A malformed, stale or replayed reply is a structured JSON-RPC error on
+    // the same connection; it never tears down the frame loop.
+    if operation == "steer" && is_native_interaction_steer(&params) {
+        fn native_interaction_rejection<W: Write + Send + 'static>(
+            writer: &Arc<StdioRpcWriter<W>>,
+            lane: StdioRpcFrameLane,
+            request_id: &str,
+            workflow_id: &str,
+            code: &str,
+        ) -> Result<()> {
+            write_stdio_rpc_terminal_error(
+                writer.lane_target(lane),
+                request_id,
+                workflow_id,
+                1,
+                &stdio_rpc_client_error(code),
+            )?;
+            Ok(())
+        }
+        fn native_identity<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
+            params
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        }
+        let Some(token) = native_identity(&params, "adapterCallbackTokenRef") else {
+            return native_interaction_rejection(
+                writer,
+                lane,
+                request_id,
+                workflow_id,
+                "native_interaction_token_missing",
+            );
+        };
+        let Some(response) = params.get("interactionResponse").cloned() else {
+            return native_interaction_rejection(
+                writer,
+                lane,
+                request_id,
+                workflow_id,
+                "native_interaction_response_missing",
+            );
+        };
+        let Some(session_id) = native_identity(&params, "sessionId") else {
+            return native_interaction_rejection(
+                writer,
+                lane,
+                request_id,
+                workflow_id,
+                "native_interaction_session_id_missing",
+            );
+        };
+        let Some(turn_id) = native_identity(&params, "turnId") else {
+            return native_interaction_rejection(
+                writer,
+                lane,
+                request_id,
+                workflow_id,
+                "native_interaction_turn_id_missing",
+            );
+        };
+        let resolved = match licoup::platform::resolve_scoped_native_agent_interaction(
             token,
             Some(session_id),
             Some(turn_id),
             response,
-        )
-        .map_err(anyhow::Error::msg)?;
+        ) {
+            Ok(resolved) => resolved,
+            Err(code) => {
+                return native_interaction_rejection(writer, lane, request_id, workflow_id, code);
+            }
+        };
         write_stdio_rpc_terminal_success(
             writer.lane_target(lane),
             request_id,

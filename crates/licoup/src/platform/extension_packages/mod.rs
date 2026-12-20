@@ -117,9 +117,9 @@ pub use licoup_extension_contracts::deployment::{
 pub use mount_plan::{
     HOST_ACTIONS, HOST_RESOURCE_VIEW_FORMATS, MAX_MOUNT_PLAN_BYTES, MOUNT_PLAN_FORMAT,
     MOUNT_PLAN_RECORD, MOUNT_PLAN_VERSION, MountDecision, PlannedContribution, PublishedGeneration,
-    ResourceMountPlan, SERVED_PROFILES, mount_plan_path, plan_generation_mount,
-    plan_generation_mount_with_actions, plan_published_generations, publish_mount_plan,
-    read_published_mount_plan, system_default_name,
+    ResourceMountPlan, SERVED_PROFILES, mount_plan_path, plan_contributions_mount,
+    plan_generation_mount, plan_generation_mount_with_actions, plan_published_generations,
+    publish_mount_plan, read_published_mount_plan, system_default_name,
 };
 pub use release_index::{
     IndexedConverter, IndexedPackage, IndexedPayload, MAX_INDEX_BYTES, MAX_INDEX_PACKAGES,

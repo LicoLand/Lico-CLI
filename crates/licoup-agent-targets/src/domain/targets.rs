@@ -80,7 +80,7 @@ pub fn conversation_targets_with_models(
                 &params,
             );
             lookup["enableAgentCliModelLookup"] =
-                Value::Bool(refresh_models && matches!(def.id, "opencode" | "devin"));
+                Value::Bool(refresh_models && matches!(def.id, "opencode" | "devin" | "factory"));
             let config = scan_merge::model_config_path(
                 def.id,
                 candidate.config_path.as_deref().map(std::path::Path::new),
@@ -102,6 +102,16 @@ pub fn scan_targets_with_params(port: &AgentTargetPort, params: &Value) -> Resul
 
 pub fn available_runtime_executable(port: &AgentTargetPort, target: &str) -> Option<PathBuf> {
     runtime_binding::available_runtime_executable(port, target)
+}
+
+/// The executable of one declared runtime source; missing or stale bindings
+/// fall back to the default highest-priority healthy source.
+pub fn available_runtime_executable_for_source(
+    port: &AgentTargetPort,
+    target: &str,
+    source_id: &str,
+) -> Option<PathBuf> {
+    runtime_binding::available_runtime_executable_for_source(port, target, source_id)
 }
 
 /// The local executable a user saved for one Agent, read from the portable

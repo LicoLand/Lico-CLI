@@ -1815,6 +1815,189 @@ fn build_command_table() -> CommandTable {
             "Run one agent-execution call through the extension host composed over a managed root",
     });
     table.register_command(CommandSpec {
+        source_module: "extension_host.rs",
+        handler_name: "handle_ui_catalog",
+        path: &["extension-host", "ui-catalog"],
+        required_positionals: &[RequiredArgumentSpec {
+            name: "data-root",
+            kind: RequiredArgumentKind::Text,
+        }],
+        options: &[],
+        constraints: &[],
+        cardinality: CommandCardinality::Exact,
+        handler: extension_host::handle_ui_catalog,
+        help: "List installed and enabled declarative UI and host-bridge plugins",
+    });
+    table.register_command(CommandSpec {
+        source_module: "extension_host.rs",
+        handler_name: "handle_ui_open",
+        path: &["extension-host", "ui-open"],
+        required_positionals: &[
+            RequiredArgumentSpec {
+                name: "data-root",
+                kind: RequiredArgumentKind::Text,
+            },
+            RequiredArgumentSpec {
+                name: "package-id",
+                kind: RequiredArgumentKind::Text,
+            },
+        ],
+        options: &[
+            OptionSpec {
+                name: "version",
+                arity: OptionArity::Value,
+                repeatable: false,
+                value_kind: RequiredArgumentKind::Text,
+                required: false,
+            },
+            OptionSpec {
+                name: "mode",
+                arity: OptionArity::Value,
+                repeatable: false,
+                value_kind: RequiredArgumentKind::Text,
+                required: false,
+            },
+        ],
+        constraints: &[],
+        cardinality: CommandCardinality::Options,
+        handler: extension_host::handle_ui_open,
+        help: "Open or refresh a plugin's declarative UI page via C14 host-bridge",
+    });
+    table.register_command(CommandSpec {
+        source_module: "extension_host.rs",
+        handler_name: "handle_ui_action",
+        path: &["extension-host", "ui-action"],
+        required_positionals: &[
+            RequiredArgumentSpec {
+                name: "data-root",
+                kind: RequiredArgumentKind::Text,
+            },
+            RequiredArgumentSpec {
+                name: "package-id",
+                kind: RequiredArgumentKind::Text,
+            },
+        ],
+        options: &[
+            OptionSpec {
+                name: "action",
+                arity: OptionArity::Value,
+                repeatable: false,
+                value_kind: RequiredArgumentKind::Text,
+                required: true,
+            },
+            OptionSpec {
+                name: "target-id",
+                arity: OptionArity::Value,
+                repeatable: false,
+                value_kind: RequiredArgumentKind::Text,
+                required: false,
+            },
+            OptionSpec {
+                name: "payload",
+                arity: OptionArity::Value,
+                repeatable: false,
+                value_kind: RequiredArgumentKind::Json,
+                required: false,
+            },
+            OptionSpec {
+                name: "version",
+                arity: OptionArity::Value,
+                repeatable: false,
+                value_kind: RequiredArgumentKind::Text,
+                required: false,
+            },
+            OptionSpec {
+                name: "mode",
+                arity: OptionArity::Value,
+                repeatable: false,
+                value_kind: RequiredArgumentKind::Text,
+                required: false,
+            },
+        ],
+        constraints: &[],
+        cardinality: CommandCardinality::Options,
+        handler: extension_host::handle_ui_action,
+        help: "Dispatch a UI action to a C14 host-bridge plugin and service host callbacks",
+    });
+    table.register_command(CommandSpec {
+        source_module: "extension_host.rs",
+        handler_name: "handle_permission_decide",
+        path: &["extension-host", "permission-decide"],
+        required_positionals: &[
+            RequiredArgumentSpec {
+                name: "data-root",
+                kind: RequiredArgumentKind::Text,
+            },
+            RequiredArgumentSpec {
+                name: "package-id",
+                kind: RequiredArgumentKind::Text,
+            },
+        ],
+        options: &[
+            OptionSpec {
+                name: "capability",
+                arity: OptionArity::Value,
+                repeatable: false,
+                value_kind: RequiredArgumentKind::Text,
+                required: true,
+            },
+            OptionSpec {
+                name: "decision",
+                arity: OptionArity::Value,
+                repeatable: false,
+                value_kind: RequiredArgumentKind::Text,
+                required: true,
+            },
+        ],
+        constraints: &[],
+        cardinality: CommandCardinality::Options,
+        handler: extension_host::handle_permission_decide,
+        help: "Record a user permission decision for a plugin capability",
+    });
+    table.register_command(CommandSpec {
+        source_module: "extension_host.rs",
+        handler_name: "handle_collaboration_runs",
+        path: &["extension-host", "collaboration-runs"],
+        required_positionals: &[RequiredArgumentSpec {
+            name: "data-root",
+            kind: RequiredArgumentKind::Text,
+        }],
+        options: &[
+            OptionSpec {
+                name: "conversation-id",
+                arity: OptionArity::Value,
+                repeatable: false,
+                value_kind: RequiredArgumentKind::Text,
+                required: false,
+            },
+            OptionSpec {
+                name: "run-id",
+                arity: OptionArity::Value,
+                repeatable: false,
+                value_kind: RequiredArgumentKind::Text,
+                required: false,
+            },
+            OptionSpec {
+                name: "revision",
+                arity: OptionArity::Value,
+                repeatable: false,
+                value_kind: RequiredArgumentKind::Text,
+                required: false,
+            },
+            OptionSpec {
+                name: "command",
+                arity: OptionArity::Value,
+                repeatable: false,
+                value_kind: RequiredArgumentKind::Json,
+                required: false,
+            },
+        ],
+        constraints: &[],
+        cardinality: CommandCardinality::Options,
+        handler: extension_host::handle_collaboration_runs,
+        help: "Query or command persisted plugin collaboration run snapshots",
+    });
+    table.register_command(CommandSpec {
         source_module: "package.rs",
         handler_name: "handle_catalog",
         path: &["package", "catalog"],

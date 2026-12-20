@@ -19,6 +19,7 @@ fn direct_turn_params_carry_image_attachment_references() {
         is_assistant: false,
         preferred_model: None,
         preferred_reasoning_effort: None,
+        preferred_source_id: None,
         preferred_permission_mode: None,
         preferred_instructions: None,
         preferred_context_window: None,
@@ -27,7 +28,7 @@ fn direct_turn_params_carry_image_attachment_references() {
         working_directory: None,
     };
     assert!(
-        direct_turn_params(&context)
+        direct_turn_params(&context, None)
             .unwrap()
             .get("attachments")
             .is_none()
@@ -42,7 +43,7 @@ fn direct_turn_params_carry_image_attachment_references() {
             byte_size: 12,
         },
     }];
-    let params = direct_turn_params(&context).unwrap();
+    let params = direct_turn_params(&context, None).unwrap();
     assert_eq!(
         params["attachments"],
         json!([{
@@ -71,6 +72,7 @@ fn assistant_boundary_continuation_keeps_guidance_private_and_user_text_exact() 
         is_assistant: true,
         preferred_model: None,
         preferred_reasoning_effort: None,
+        preferred_source_id: None,
         preferred_permission_mode: None,
         preferred_instructions: None,
         preferred_context_window: None,
@@ -79,7 +81,7 @@ fn assistant_boundary_continuation_keeps_guidance_private_and_user_text_exact() 
         working_directory: None,
     };
 
-    let params = direct_turn_params(&context).unwrap();
+    let params = direct_turn_params(&context, None).unwrap();
     let text = params["text"].as_str().unwrap();
     assert_eq!(text, "exact user-authored text");
     let instructions = context.private_instructions().unwrap();
@@ -88,7 +90,7 @@ fn assistant_boundary_continuation_keeps_guidance_private_and_user_text_exact() 
 
     let mut ordinary = context;
     ordinary.is_assistant = false;
-    let ordinary_params = direct_turn_params(&ordinary).unwrap();
+    let ordinary_params = direct_turn_params(&ordinary, None).unwrap();
     assert_eq!(
         ordinary_params["text"].as_str().unwrap(),
         "exact user-authored text"
@@ -113,6 +115,7 @@ fn direct_turn_params_pass_profile_reasoning_effort() {
         is_assistant: false,
         preferred_model: Some("opus-5".to_owned()),
         preferred_reasoning_effort: Some("xhigh".to_owned()),
+        preferred_source_id: None,
         preferred_permission_mode: None,
         preferred_instructions: None,
         preferred_context_window: None,
@@ -120,18 +123,20 @@ fn direct_turn_params_pass_profile_reasoning_effort() {
         runtime_conversation_path: None,
         working_directory: None,
     };
-    let params = direct_turn_params(&context).unwrap();
+    let params = direct_turn_params(&context, None).unwrap();
     assert_eq!(params["model"], "opus-5");
     assert_eq!(params["reasoningEffort"], "xhigh");
     assert_eq!(params["timeoutMs"], 0);
     assert!(params.get("timeoutUnbounded").is_none());
+    assert!(params.get("sourceId").is_none());
 
     let empty = DirectTurnExecutionContext {
         preferred_model: None,
         preferred_reasoning_effort: None,
+        preferred_source_id: None,
         ..context
     };
-    let empty_params = direct_turn_params(&empty).unwrap();
+    let empty_params = direct_turn_params(&empty, None).unwrap();
     assert!(empty_params.get("reasoningEffort").is_none());
 }
 
@@ -192,7 +197,7 @@ fn boundary_dispatch_keeps_one_off_settings_separate_from_saved_profile() {
             .claim_next_pending_direct_turn(&id, &seat)
             .unwrap()
             .unwrap();
-        let params = runtime.resolve_dispatch_params(&direct_turn_params(&context).unwrap());
+        let params = runtime.resolve_dispatch_params(&direct_turn_params(&context, None).unwrap());
         assert_eq!(params["model"], expected_model);
         assert_eq!(
             params.get("reasoningEffort").and_then(Value::as_str),

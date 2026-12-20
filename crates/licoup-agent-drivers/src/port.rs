@@ -5,9 +5,8 @@
 //! Agent's protocol. Everything it needs *from* one Agent arrives through
 //! [`AgentProtocolRegistration`] — how that Agent's protocol adapter is built,
 //! how its driver is executed and which inventory id lane control addresses it
-//! by — and the composition above this crate supplies those implementations:
-//! `licoup` today, `licoup-agent-codex` and `licoup-agent-pi` once
-//! those crates exist.
+//! by — and the composition above this crate (`licoup`, composing `a4aa` wire
+//! protocols) supplies those implementations.
 //!
 //! The seam also reaches the host's own conversation lane on the steer and
 //! cancel paths. That reach is not any Agent's protocol either, so it arrives

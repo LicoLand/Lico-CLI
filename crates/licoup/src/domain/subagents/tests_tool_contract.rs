@@ -167,6 +167,7 @@ fn caller_effect_scope_is_exact_membership_and_conversation_bound() {
         conversation_id: Some("conversation:one".into()),
         membership_id: Some("membership:caller".into()),
         parent_dispatch_id: None,
+        prism_run_lineage: None,
         authenticated: true,
     };
     assert_eq!(

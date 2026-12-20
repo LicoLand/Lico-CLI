@@ -146,6 +146,7 @@ pub(super) fn archive_continuity_children(
             if !seen.insert(child_id.clone()) {
                 continue;
             }
+            prism::refuse_active(connection, &child_id)?;
             let changed = connection.execute(
                 "UPDATE conversations
                  SET archived=1, revision=revision+1, updated_at=?2
@@ -229,6 +230,7 @@ pub(super) fn refuse_in_flight_group_work(
     connection: &impl CountedSqlite,
     conversation_id: &str,
 ) -> StoreResult<()> {
+    prism::refuse_active(connection, conversation_id)?;
     let blocked: bool = connection.query_row(
         &format!(
             "SELECT EXISTS(
@@ -510,6 +512,12 @@ pub(super) fn delete_conversation_events(
     connection: &impl CountedSqlite,
     conversation_id: &str,
 ) -> StoreResult<()> {
+    if table_exists(connection, "prism_runs")? {
+        connection.execute(
+            "DELETE FROM prism_runs WHERE conversation_id=?1",
+            [conversation_id],
+        )?;
+    }
     connection.execute(
         "DELETE FROM event_search WHERE conversation_id=?1",
         params![conversation_id],

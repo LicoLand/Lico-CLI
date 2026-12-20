@@ -1,13 +1,17 @@
 use super::{ConversationStore, EventKind, EventPartKind, optional_str, part, required_str};
 use anyhow::{Result, anyhow, ensure};
-use licoup_foundation::platform::{
-    paths::portable_data_dir, process_supervisor::configure_untrusted_agent_command,
-};
+use licoup_foundation::platform::paths::{portable_data_dir, portable_data_dir_read_only};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::fs::{self, File};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+
+mod snapshot;
+#[cfg(test)]
+mod tests;
+mod verification;
+pub(super) use verification::{verify, verify_stop};
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,13 +23,27 @@ pub(super) struct Sandbox {
     source_directory: PathBuf,
     worktree_root: PathBuf,
     pub(super) working_directory: String,
-    baseline_commit: String,
+    pub(super) baseline_commit: String,
     allowed_paths: Vec<String>,
     promoted: bool,
     #[serde(default)]
-    verified_tree: Option<String>,
+    pub(super) verified_tree: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    required_profile: Option<String>,
+    #[serde(skip)]
+    profile: Option<verification::Profile>,
     #[serde(skip)]
     lock: Option<File>,
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        // A concurrent fork can retain the open file description until exec.
+        // Release our advisory lease before closing the owning descriptor.
+        if let Some(lock) = self.lock.take() {
+            let _ = lock.unlock();
+        }
+    }
 }
 
 fn git(cwd: &Path) -> Command {
@@ -140,8 +158,11 @@ fn root_dir() -> Result<PathBuf> {
 }
 
 fn save(manifest: &Sandbox) -> Result<()> {
-    let dir = root_dir()?.join(&manifest.sandbox_id);
-    let tmp = tempfile::NamedTempFile::new_in(&dir)?;
+    let dir = manifest
+        .worktree_root
+        .parent()
+        .ok_or_else(|| anyhow!("sandbox_worktree_missing"))?;
+    let tmp = tempfile::NamedTempFile::new_in(dir)?;
     serde_json::to_writer(&tmp, manifest)?;
     tmp.persist(dir.join("manifest.json"))?;
     Ok(())
@@ -152,10 +173,14 @@ fn load(id: &str, exclusive: bool) -> Result<Sandbox> {
         uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.simple().to_string() == id),
         "invalid_sandbox_id"
     );
-    let dir = root_dir()?.join(id);
+    let root = portable_data_dir_read_only()?
+        .canonicalize()?
+        .join("sandboxes");
+    ensure!(!root.is_symlink(), "sandbox_unsafe_symlink");
+    let dir = root.join(id);
     let path = dir.join("manifest.json");
     ensure!(
-        !dir.is_symlink() && !path.is_symlink(),
+        !dir.is_symlink() && !path.is_symlink() && !dir.join("lock").is_symlink(),
         "sandbox_unsafe_symlink"
     );
     let lock = if exclusive {
@@ -246,7 +271,7 @@ fn scoped(object: &Map<String, Value>) -> Result<Sandbox> {
 }
 
 pub(super) fn for_summon(object: &Map<String, Value>) -> Result<Sandbox> {
-    let manifest = scoped(object)?;
+    let mut manifest = scoped(object)?;
     ensure!(!manifest.promoted, "sandbox_already_promoted");
     let cwd = Path::new(&manifest.working_directory);
     ensure!(
@@ -255,6 +280,7 @@ pub(super) fn for_summon(object: &Map<String, Value>) -> Result<Sandbox> {
             && unsafe_links(&manifest.worktree_root)?.is_empty(),
         "sandbox_unsafe_symlink"
     );
+    verification::bind(&mut manifest, optional_str(object, "verifyProfile"))?;
     Ok(manifest)
 }
 
@@ -324,6 +350,8 @@ pub(in super::super) fn handle_sandbox_prepare(object: &Map<String, Value>) -> R
             allowed_paths,
             promoted: false,
             verified_tree: None,
+            required_profile: None,
+            profile: None,
             lock: None,
         };
         save(&manifest)?;
@@ -355,28 +383,23 @@ impl Inspection {
         let promotable = !manifest.promoted
             && self.violations.is_empty()
             && !self.changed.is_empty()
-            && manifest
-                .verified_tree
-                .as_ref()
-                .is_none_or(|tree| tree == &self.snapshot);
+            && manifest.permits(&self.snapshot);
         json!({"sandboxId":manifest.sandbox_id,"specialist":manifest.specialist,"workingDirectory":manifest.working_directory,
             "changedFiles":self.changed,"diffStat":self.stat,"scopeViolations":self.violations,"patch":String::from_utf8_lossy(&self.patch),
             "promotable":promotable,"promoted":manifest.promoted})
     }
 }
 
-fn inspection(manifest: &Sandbox) -> Result<Inspection> {
+fn inspection(manifest: &Sandbox, mode: snapshot::Mode) -> Result<Inspection> {
     let root = &manifest.worktree_root;
     let mut violations = unsafe_links(root)?;
-    let snapshot = snapshot_tree(
-        root,
-        root.parent()
-            .ok_or_else(|| anyhow!("sandbox_worktree_missing"))?,
-    )?;
+    let private = snapshot::Snapshot::capture(manifest, mode)?;
+    let snapshot = &private.tree;
     // The scope check and binary patch must describe the same immutable tree,
     // including both paths of any rename and filenames containing newlines.
     let diff = |options: &[&str]| {
-        run(git(root)
+        run(private
+            .git()
             .args([
                 "diff",
                 "--no-ext-diff",
@@ -386,7 +409,7 @@ fn inspection(manifest: &Sandbox) -> Result<Inspection> {
                 "--dst-prefix=b/",
             ])
             .args(options)
-            .args([&manifest.baseline_commit, &snapshot])
+            .args([&manifest.baseline_commit, snapshot])
             .arg("--"))
     };
     let names = diff(&["--name-only", "-z"])?;
@@ -428,79 +451,19 @@ fn inspection(manifest: &Sandbox) -> Result<Inspection> {
     })
 }
 
-pub(super) fn inspect(manifest: &Sandbox) -> Result<Value> {
-    Ok(inspection(manifest)?.project(manifest))
+pub(super) fn inspect_lease(manifest: &Sandbox) -> Result<Value> {
+    Ok(inspection(manifest, snapshot::Mode::Observe)?.project(manifest))
 }
 
-fn verification_args(object: &Map<String, Value>) -> Result<Option<Vec<String>>> {
-    let args = object.get("verifyArgs");
-    let command = object.get("verifyCommand");
-    if args.is_none() && command.is_none() {
-        return Ok(None);
-    }
-    let mut argv: Vec<String> = match (command, args) {
-        (Some(Value::String(program)), _) => vec![program.to_owned()],
-        (Some(Value::Array(_)), None) | (None, Some(_)) => Vec::new(),
-        _ => return Err(anyhow!("invalid_verify_command")),
-    };
-    let values = args.or_else(|| command.filter(|c| c.is_array()));
-    if let Some(values) = values {
-        argv.extend(
-            serde_json::from_value::<Vec<String>>(values.clone())
-                .map_err(|_| anyhow!("invalid_verify_command"))?,
-        );
-    }
-    let program = argv
-        .first()
-        .ok_or_else(|| anyhow!("invalid_verify_command"))?;
+pub(super) fn inspect(request: &Value) -> Result<Value> {
+    let object = request
+        .as_object()
+        .ok_or_else(|| anyhow!("invalid_request"))?;
     ensure!(
-        !program.trim().is_empty()
-            && !program.contains(char::is_whitespace)
-            && !argv.iter().any(|arg| arg.contains('\0')),
+        !object.contains_key("verifyCommand") && !object.contains_key("verifyArgs"),
         "invalid_verify_command"
     );
-    Ok(Some(argv))
-}
-
-pub(in super::super) fn handle_sandbox_inspect(object: &Map<String, Value>) -> Result<Value> {
-    let mut manifest = scoped(object)?;
-    let Some(args) = verification_args(object)? else {
-        return inspect(&manifest);
-    };
-    let cwd = Path::new(&manifest.working_directory);
-    ensure!(
-        cwd.canonicalize()? == cwd && unsafe_links(&manifest.worktree_root)?.is_empty(),
-        "sandbox_unsafe_symlink"
-    );
-    manifest.verified_tree = Some(String::new());
-    save(&manifest)?;
-    let mut cmd = Command::new(&args[0]);
-    configure_untrusted_agent_command(&mut cmd);
-    let outcome = cmd
-        .args(&args[1..])
-        .current_dir(cwd)
-        .env("LICOUP_HOME", portable_data_dir()?)
-        .output();
-    let (exit_code, ok, output) = match outcome {
-        Ok(out) => (
-            out.status.code(),
-            out.status.success(),
-            String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned(),
-        ),
-        Err(_) => (
-            None,
-            false,
-            "Verification command could not be started.".to_owned(),
-        ),
-    };
-    let report = inspection(&manifest)?;
-    if ok {
-        manifest.verified_tree = Some(report.snapshot.clone());
-        save(&manifest)?;
-    }
-    let mut result = report.project(&manifest);
-    result["verification"] = json!({"exitCode":exit_code,"ok":ok,"output":output});
-    Ok(result)
+    inspect_lease(&scoped(object)?)
 }
 
 pub(in super::super) fn handle_sandbox_promote(
@@ -514,17 +477,27 @@ pub(in super::super) fn handle_sandbox_promote(
     if let Some(id) = conversation {
         store.get(id)?;
     }
-    let report = inspection(&manifest)?;
+    if manifest.required_profile.is_some() {
+        ensure!(
+            manifest
+                .verified_tree
+                .as_deref()
+                .is_some_and(|tree| !tree.is_empty()),
+            "sandbox_verify_required"
+        );
+    }
+    let report = inspection(&manifest, snapshot::Mode::Effect)?;
+    if manifest.required_profile.is_some() && !manifest.permits(&report.snapshot) {
+        manifest.invalidate()?;
+        return Err(anyhow!("sandbox_verify_required"));
+    }
     ensure!(report.violations.is_empty(), "sandbox_scope_violation");
     ensure!(
         !report.changed.is_empty() && !report.patch.is_empty(),
         "sandbox_empty_diff"
     );
     ensure!(
-        manifest
-            .verified_tree
-            .as_ref()
-            .is_none_or(|tree| tree == &report.snapshot),
+        manifest.permits(&report.snapshot),
         "sandbox_verification_failed"
     );
     ensure!(

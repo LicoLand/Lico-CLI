@@ -15,6 +15,11 @@ use licoup_extension_contracts::agent::{AgentEventKind, CancelOutcome, UsageSupp
 use licoup_extension_contracts::deployment::{
     CapabilityAvailability, PackageLifecycle, PackageSource,
 };
+use licoup_extension_contracts::host_bridge::{
+    MAX_PAGE_ACTIONS, MAX_PAGE_COLUMNS, MAX_PAGE_FIELDS, MAX_PAGE_ITEMS, MAX_PAGE_OPTIONS,
+    MAX_PAGE_ROWS, MAX_PAGE_SECTIONS, MAX_PAGE_STEPS, PageActionStyle, PageSettingFieldType,
+    PageStepStatus, PageTone,
+};
 use licoup_extension_contracts::manifest::{
     ConverterKind, FrozenEndpoints, MAX_CONVERTER_ENTRY_BYTES, MAX_FONT_FAMILY_BYTES,
     MAX_FORMAT_BYTES, MAX_HOST_ACTIONS, MAX_LOCALE_TAG_BYTES, MAX_RANGE_BYTES,
@@ -26,6 +31,7 @@ use licoup_extension_contracts::profile::ExtensionProfile;
 use licoup_extension_contracts::provider::COMPATIBLE_DIALECTS;
 use licoup_extension_contracts::ui::{
     ContributionKind, FieldType, GRAPH_RESOURCE_V1, HOST_PRIMITIVES, MAX_CONTRIBUTION_ID_BYTES,
+    PAGE_RESOURCE_V1,
 };
 use licoup_extension_contracts::usage::{Quality, Temporality, UsageOperation};
 use licoup_extension_contracts::wire;
@@ -37,6 +43,7 @@ const PROVIDER: &str = include_str!("../../../schemas/extensions/provider.schema
 const USAGE: &str = include_str!("../../../schemas/extensions/usage.schema.json");
 const UI: &str = include_str!("../../../schemas/extensions/ui.schema.json");
 const GRAPH_RESOURCE: &str = include_str!("../../../schemas/extensions/graph-resource.schema.json");
+const PAGE_RESOURCE: &str = include_str!("../../../schemas/extensions/page-resource.schema.json");
 const DEPLOYMENT: &str = include_str!("../../../schemas/extensions/deployment.schema.json");
 /// The committed release fixture the release tool packages and signs.
 const RELEASE_FIXTURE_MANIFEST: &str = include_str!(
@@ -247,6 +254,88 @@ fn closed_enumerations_match_the_crate() {
                 .get(forbidden)
                 .is_none(),
             "a graph node has no place for {forbidden}"
+        );
+    }
+
+    let page: Value = serde_json::from_str(PAGE_RESOURCE).expect("page-resource");
+    assert_eq!(
+        page["properties"]["schema"]["const"], PAGE_RESOURCE_V1,
+        "the page document publishes the capability identifier this crate recognises"
+    );
+    assert_eq!(page["additionalProperties"], false);
+    assert_eq!(
+        page["properties"]["sections"]["maxItems"],
+        MAX_PAGE_SECTIONS
+    );
+    assert_eq!(page["properties"]["actions"]["maxItems"], MAX_PAGE_ACTIONS);
+    assert_eq!(
+        page["$defs"]["summarySection"]["properties"]["items"]["maxItems"],
+        MAX_PAGE_ITEMS
+    );
+    assert_eq!(
+        page["$defs"]["tableSection"]["properties"]["columns"]["maxItems"],
+        MAX_PAGE_COLUMNS
+    );
+    assert_eq!(
+        page["$defs"]["tableSection"]["properties"]["rows"]["maxItems"],
+        MAX_PAGE_ROWS
+    );
+    assert_eq!(
+        page["$defs"]["progressSection"]["properties"]["steps"]["maxItems"],
+        MAX_PAGE_STEPS
+    );
+    assert_eq!(
+        page["$defs"]["settingsSection"]["properties"]["fields"]["maxItems"],
+        MAX_PAGE_FIELDS
+    );
+    assert_eq!(
+        page["$defs"]["settingField"]["properties"]["options"]["maxItems"],
+        MAX_PAGE_OPTIONS
+    );
+    assert_eq!(
+        page["$defs"]["tone"]["enum"],
+        json!([
+            wire_of(&PageTone::Neutral),
+            wire_of(&PageTone::Info),
+            wire_of(&PageTone::Success),
+            wire_of(&PageTone::Warning),
+            wire_of(&PageTone::Danger),
+        ])
+    );
+    assert_eq!(
+        page["$defs"]["actionStyle"]["enum"],
+        json!([
+            wire_of(&PageActionStyle::Primary),
+            wire_of(&PageActionStyle::Secondary),
+            wire_of(&PageActionStyle::Danger),
+        ])
+    );
+    assert_eq!(
+        page["$defs"]["progressStep"]["properties"]["status"]["enum"],
+        json!([
+            wire_of(&PageStepStatus::Pending),
+            wire_of(&PageStepStatus::Running),
+            wire_of(&PageStepStatus::Succeeded),
+            wire_of(&PageStepStatus::Failed),
+            wire_of(&PageStepStatus::Skipped),
+            wire_of(&PageStepStatus::Blocked),
+            wire_of(&PageStepStatus::Cancelled),
+        ])
+    );
+    assert_eq!(
+        page["$defs"]["settingField"]["properties"]["type"]["enum"],
+        json!([
+            wire_of(&PageSettingFieldType::Boolean),
+            wire_of(&PageSettingFieldType::Text),
+            wire_of(&PageSettingFieldType::Number),
+            wire_of(&PageSettingFieldType::Select),
+        ])
+    );
+    let page_text = serde_json::to_string(&page).expect("serialize");
+    for forbidden in ["code", "script", "widget", "handler", "dart", "secret-ref"] {
+        assert!(
+            !page_text.contains(&format!("\"{forbidden}\"")),
+            "a page document has no place for {forbidden}"
         );
     }
 

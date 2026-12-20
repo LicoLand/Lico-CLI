@@ -9,7 +9,7 @@ use super::policy;
 // here at its former path. What stays in this module is the client's half: the
 // service state paths it resolves and the projection of its own state document
 // onto that model.
-pub use licoup_agent_openclaw::gateway::GatewayEndpoint;
+pub use a4aa_open_claw::gateway::GatewayEndpoint;
 
 #[derive(Clone, Debug)]
 pub(super) struct GatewayPaths {

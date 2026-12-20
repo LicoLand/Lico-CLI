@@ -1,10 +1,8 @@
 //! Host history validation and approval routing for the Claude Code package.
 
-use licoup_agent_adapter_sdk::adapters::NativeLineParser;
-use licoup_agent_claude_code::protocol::parser::{
-    ClaudeCodeParser, ClaudeEffect, permission_response,
+use a4aa_claude::stream_json::{
+    ClaudeCodeParser, ClaudeEffect, DriverConfig, LaunchIdentity, permission_response,
 };
-use licoup_agent_claude_code::protocol::{DriverConfig, LaunchIdentity};
 use licoup_agent_drivers::acp_session_transport::{
     register_park_and_inbox, resolve_interaction_approval,
 };

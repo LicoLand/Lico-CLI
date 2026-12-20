@@ -1,13 +1,8 @@
-//! The client's SSE ingress and byte record, driven by the package's watcher.
-//!
-//! These are host-owned claims: the client owns the engine that frames the
-//! stream and the diagnostic record the frames are filed in, and this tree owns
-//! the test that binds both to the adapter package's own classification
-//! (`licoup_agent_opencode::driver::watch_session_events`).
+//! The client's SSE ingress and byte record, driven by the OpenAgent serve watcher.
 
-use licoup_agent_opencode::driver::{ServeStreamFailure, watch_session_events};
-
-use crate::platform::opencode_host;
+use crate::platform::vendor_runtime::serve_openagent::{
+    ServeStreamFailure, opencode::watch_session_events,
+};
 
 #[test]
 fn watcher_captures_complete_target_tool_frame_before_text_projection() {
@@ -15,10 +10,7 @@ fn watcher_captures_complete_target_tool_frame_before_text_projection() {
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex, atomic::AtomicBool, mpsc};
-    // The port is answered by this client's own engine, exactly as composition
-    // installs it. Installation is first-wins per process, so a repeat in this
-    // test binary is refused rather than fatal.
-    let _ = licoup_agent_opencode::port::serve::install(opencode_host::serve_port());
+
     let target = ": trace\r\nid: opaque-frame\r\nevent: tool.updated\r\ndata: {\"type\":\"tool.updated\",\"properties\":{\"sessionID\":\"target\",\"arguments\":{\"path\":\"synthetic\"},\"result\":{\"unknown\":[1,2]}}}\r\n\r\n";
     let other = "data: {\"type\":\"tool.updated\",\"properties\":{\"sessionID\":\"other\",\"result\":\"excluded\"}}\n\n";
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

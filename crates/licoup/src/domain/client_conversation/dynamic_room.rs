@@ -1,28 +1,136 @@
 use super::{
-    ConversationStore, EventKind, EventPartKind, MembershipStatus, NewEventPart, Principal,
-    PrincipalKind, ProfileIntentUpdate,
+    ConversationStore, EventPartKind, MembershipStatus, NewEventPart, Principal, PrincipalKind,
+    ProfileIntentUpdate,
 };
 use anyhow::{Result, anyhow};
 use serde_json::{Map, Value, json};
+mod approval;
+use super::EventKind;
 mod sandbox;
 pub(super) use sandbox::reconcile_sandboxes;
 
+use anyhow::ensure;
+use licoup_application::room::{RoomCapability, RoomOperation};
+use licoup_conversation::{PrismActor, SectionPatch};
+use std::sync::Arc;
+pub(super) mod runs;
+
 pub(super) fn execute(
-    operation: licoup_application::room::RoomOperation,
     store: &ConversationStore,
-    object: &Map<String, Value>,
+    mut request: Value,
+    runtime: Option<&Arc<dyn runs::PrismRuntime>>,
 ) -> Result<Value> {
-    use licoup_application::room::RoomOperation::*;
+    use RoomOperation::*;
+    let actor = if request["action"] == "conversation.room.mcp" {
+        ensure!(
+            runtime.is_some(),
+            "persistent_conversation_transport_required"
+        );
+        ensure!(
+            request.as_object().is_some_and(|o| o.len() == 3),
+            "invalid_request"
+        );
+        let scope = request["caller"]
+            .as_object()
+            .ok_or_else(|| anyhow!("prism_scope_denied"))?;
+        ensure!(
+            scope.keys().all(|k| matches!(
+                k.as_str(),
+                "providerId" | "conversationId" | "membershipId" | "prismRunLineage"
+            )),
+            "prism_scope_denied"
+        );
+        let room = required_str(scope, "conversationId")?;
+        ensure!(
+            request["request"]["conversationId"] == room,
+            "prism_scope_denied"
+        );
+        let actor = PrismActor::Member {
+            membership: required_str(scope, "membershipId")?.to_owned(),
+            provider: required_str(scope, "providerId")?.to_owned(),
+            lineage_digest: scope
+                .get("prismRunLineage")
+                .map(|_| required_str(scope, "prismRunLineage").map(runs::digest))
+                .transpose()?,
+        };
+        request = request["request"].take();
+        actor
+    } else {
+        if request["action"] == Inspect.capability().action
+            && (request.get("verifyCommand").is_some() || request.get("verifyArgs").is_some())
+        {
+            request["action"] = json!(Verify.capability().action);
+        }
+        PrismActor::Owner
+    };
+    let object = request
+        .as_object()
+        .ok_or_else(|| anyhow!("invalid_request"))?;
+    let capability = RoomCapability::by_action(required_str(object, "action")?)
+        .ok_or_else(|| anyhow!("invalid_request"))?;
+    ensure!(capability.accepts(object, true), "invalid_request");
+    let operation = capability.operation;
+    let mut author = None;
+    let mut delegated = None;
+    if let PrismActor::Member {
+        membership,
+        provider,
+        lineage_digest,
+    } = &actor
+    {
+        let room = required_str(object, "conversationId")?;
+        if operation == BlackboardRead && lineage_digest.is_none() {
+            ensure!(
+                store
+                    .get(room)?
+                    .memberships
+                    .iter()
+                    .any(|m| m.id == *membership
+                        && m.status == MembershipStatus::Active
+                        && m.principal.agent_id.as_ref() == Some(provider)),
+                "prism_scope_denied"
+            );
+        } else {
+            let (member, parent) = store.prism_actor_scope(room, &actor)?;
+            author = Some(member);
+            delegated = parent;
+            if delegated.is_some() {
+                ensure!(
+                    matches!(
+                        operation,
+                        Summon | RunStatus | BlackboardPatch | ContextSearch | ContextSlice
+                    ),
+                    "prism_scope_denied"
+                );
+            }
+        }
+    }
     match operation {
         Roster => handle_room_roster(object),
-        Summon => handle_room_summon(store, object),
+        Summon => runs::summon(store, object, &actor, runtime, |params| match runtime {
+            Some(rt) => rt.send(params),
+            None => crate::agent_port::send(params),
+        }),
+        RunStatus | ContextSearch | ContextSlice => runs::read(store, operation, object, &actor),
         Prepare => sandbox::handle_sandbox_prepare(object),
-        Inspect => sandbox::handle_sandbox_inspect(object),
+        Inspect => sandbox::inspect(&request),
+        Verify => sandbox::verify(&request),
         Promote => sandbox::handle_sandbox_promote(store, object),
         Discard => sandbox::handle_sandbox_discard(object),
         BlackboardRead => Ok(serde_json::to_value(
             store.room_blackboard(required_str(object, "conversationId")?)?,
         )?),
+        BlackboardPatch => {
+            let mut patch = object.clone();
+            patch.remove("action");
+            let mut patch: SectionPatch = serde_json::from_value(Value::Object(patch))?;
+            patch.author_membership_id = author;
+            patch.delegated_run_id = delegated;
+            let board = store.patch_room_blackboard(&patch)?;
+            let mut result = serde_json::to_value(board)?;
+            result["ok"] = json!(true);
+            Ok(result)
+        }
         BlackboardWrite => {
             let content = if object.get("clear") == Some(&Value::Bool(true)) {
                 ""
@@ -36,7 +144,9 @@ pub(super) fn execute(
                 required_str(object, "conversationId")?,
                 content,
                 object.get("expectedRevision").and_then(Value::as_u64),
-                optional_str(object, "authorMembershipId"),
+                author
+                    .as_deref()
+                    .or_else(|| optional_str(object, "authorMembershipId")),
             )?;
             let mut value = serde_json::to_value(board)?;
             value["ok"] = json!(true);
@@ -125,7 +235,12 @@ pub(super) fn post_targets(raw: Option<&Value>) -> Result<Vec<(Principal, Profil
             if object.iter().any(|(key, value)| {
                 !matches!(
                     key.as_str(),
-                    "agentId" | "displayName" | "model" | "reasoningEffort" | "posture"
+                    "agentId"
+                        | "displayName"
+                        | "model"
+                        | "reasoningEffort"
+                        | "sourceId"
+                        | "posture"
                 ) || !(value.is_string() || value.is_null())
                     || value.as_str().is_some_and(|s| s.contains('\0'))
             }) || optional_str(object, "posture").is_some_and(|posture| posture != "speech")
@@ -142,6 +257,7 @@ pub(super) fn post_targets(raw: Option<&Value>) -> Result<Vec<(Principal, Profil
                     preferred_model: optional_str(object, "model").map(str::to_owned),
                     preferred_reasoning_effort: optional_str(object, "reasoningEffort")
                         .map(str::to_owned),
+                    preferred_source_id: optional_str(object, "sourceId").map(str::to_owned),
                     ..Default::default()
                 },
             ))
@@ -341,284 +457,13 @@ fn apply_turn_policy(
     }
 }
 
-fn handle_room_summon(store: &ConversationStore, object: &Map<String, Value>) -> Result<Value> {
-    summon_with(store, object, crate::agent_port::send)
-}
-
+#[cfg(test)]
 fn summon_with(
     store: &ConversationStore,
     object: &Map<String, Value>,
     send: impl FnOnce(&Value) -> Result<Value, crate::platform::runtime_adapters::RuntimeAdapterError>,
 ) -> Result<Value> {
-    let conversation_id = required_str(object, "conversationId")?;
-    let agent_id = required_str(object, "agentId")?;
-    let prompt = required_str(object, "prompt")?;
-    let model = optional_str(object, "model");
-    let reasoning_effort = optional_str(object, "reasoningEffort");
-    let posture = SummonPosture::parse(optional_str(object, "posture"))?;
-    let sandbox_id = optional_str(object, "sandboxId");
-    let read_only = object
-        .get("readOnly")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let dry_run = object
-        .get("dryRun")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-
-    let fresh = object.get("freshSession") == Some(&Value::Bool(true));
-    let read_only_mode = read_only.then_some(if agent_id.eq_ignore_ascii_case("codex") {
-        "native"
-    } else {
-        "advisory"
-    });
-    let source_event_ids: Vec<String> = object
-        .get("sourceEventIds")
-        .map(|v| serde_json::from_value(v.clone()))
-        .transpose()
-        .map_err(|_| anyhow!("invalid_request"))?
-        .unwrap_or_default();
-    let assembled_prompt =
-        assemble_context_packet(store, conversation_id, &source_event_ids, prompt)?;
-    let assembled_prompt = if read_only_mode == Some("advisory") {
-        format!("{READ_ONLY_BOUNDARY}\n\n{assembled_prompt}")
-    } else {
-        assembled_prompt
-    };
-    let sandbox = sandbox_id
-        .map(|_| sandbox::for_summon(object))
-        .transpose()?;
-    let effective_cwd = sandbox
-        .as_ref()
-        .map(|manifest| manifest.working_directory.as_str())
-        .or_else(|| optional_str(object, "workingDirectory"));
-    if effective_cwd.is_some_and(|cwd| !std::path::Path::new(cwd).is_absolute()) {
-        return Err(anyhow!("invalid_working_directory"));
-    }
-    let display_label = optional_str(object, "displayName")
-        .map(str::to_owned)
-        .unwrap_or_else(|| default_display_name(agent_id));
-    let membership_id = store.admit_specialist(
-        conversation_id,
-        None,
-        principal(agent_id, &display_label),
-        &ProfileIntentUpdate::default(),
-        None,
-    )?;
-    let summon_id = format!("summon:{}", uuid::Uuid::new_v4().simple());
-    let summon_meta = json!({
-        "kind": "dynamic-room.summon",
-        "summonId": summon_id,
-        "agentId": agent_id,
-        "displayName": display_label,
-        "membershipId": membership_id,
-        "model": model,
-        "posture": posture.as_str(),
-        "sandboxId": sandbox_id,
-        "sourceEventIds": source_event_ids,
-    });
-
-    let mut notice = vec![part(EventPartKind::Metadata, summon_meta.to_string())];
-    if posture != SummonPosture::Backstage {
-        let action = if posture == SummonPosture::Speech {
-            "speak"
-        } else {
-            "work on a task"
-        };
-        notice.push(part(
-            EventPartKind::Text,
-            format!("The assistant invited {display_label} to {action}."),
-        ));
-    }
-    store.append_event(
-        conversation_id,
-        None,
-        EventKind::Availability,
-        &notice,
-        Some("dynamic-room.summon"),
-        Some(&summon_id),
-        true,
-    )?;
-
-    // Never resume a writable session inside a read-only or isolated turn.
-    let prior_session_id = if sandbox_id.is_none() && !read_only && !dry_run && !fresh {
-        store
-            .private_runtime_binding(conversation_id, &membership_id)?
-            .filter(|binding| binding.working_directory.as_deref() == effective_cwd)
-            .map(|binding| binding.runtime_session_id)
-            .filter(|id| !id.is_empty())
-    } else {
-        None
-    };
-    let mut escalation = None;
-    let (ok, output_text, returned_session_id, failure) = if dry_run {
-        (
-            true,
-            format!(
-                "[dry-run:{}:{posture_str}] received {} bytes",
-                agent_id,
-                assembled_prompt.len(),
-                posture_str = posture.as_str()
-            ),
-            None,
-            None,
-        )
-    } else {
-        let mut params = json!({
-            "agent": agent_id,
-            "agentId": agent_id,
-            "text": assembled_prompt,
-        });
-        if let Some(m) = model {
-            params["model"] = json!(m);
-        }
-        if let Some(effort) = reasoning_effort {
-            params["reasoningEffort"] = json!(effort);
-        }
-        if let Some(cwd) = effective_cwd {
-            params["workingDirectory"] = json!(cwd);
-            params["cwd"] = json!(cwd);
-        }
-        if let Some(sid) = prior_session_id.as_deref().filter(|s| !s.is_empty()) {
-            params["sessionId"] = json!(sid);
-        }
-        apply_turn_policy(&mut params, agent_id, object, read_only);
-        match send(&params) {
-            Ok(response) => {
-                escalation = specialist_escalation(agent_id, &response);
-                let turn_ok = response.get("ok").and_then(Value::as_bool).unwrap_or(false);
-                let text = response
-                    .get("output")
-                    .or_else(|| response.get("reply"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
-                let next_sid = response
-                    .get("sessionId")
-                    .and_then(Value::as_str)
-                    .or_else(|| response.pointer("/error/sessionId").and_then(Value::as_str))
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned);
-                let text = if escalation.is_some()
-                    && serde_json::from_str::<Value>(&text)
-                        .ok()
-                        .is_some_and(|value| value.get("escalation").is_some())
-                {
-                    escalation
-                        .as_ref()
-                        .and_then(|value| value["reason"].as_str())
-                        .unwrap_or_default()
-                        .to_owned()
-                } else {
-                    text
-                };
-                let failure = (!turn_ok).then(|| summon_failure_from_response(&response));
-                (turn_ok, text, next_sid, failure)
-            }
-            Err(_) => (
-                false,
-                String::new(),
-                None,
-                Some(json!({
-                    "code": "summon_dispatch_rejected",
-                    "stage": "room/summon/dispatch",
-                    "message": "The specialist could not be started.",
-                })),
-            ),
-        }
-    };
-
-    if ok
-        && escalation.is_none()
-        && sandbox_id.is_none()
-        && !read_only
-        && let Some(session) = returned_session_id.as_deref()
-    {
-        store.set_subagent_binding(
-            conversation_id,
-            &membership_id,
-            Some(session),
-            effective_cwd,
-        )?;
-    }
-    let inspection = sandbox.as_ref().map(sandbox::inspect).transpose();
-    let (sandbox_inspection, failure) = match inspection {
-        Ok(value) => (value, failure),
-        Err(_) => (
-            None,
-            failure.or_else(|| Some(json!({"code":"sandbox_inspection_failed"}))),
-        ),
-    };
-    let escalation = escalation.or_else(|| scope_escalation(agent_id, sandbox_inspection.as_ref()));
-    let ok = ok && failure.is_none() && escalation.is_none();
-    let changed = sandbox_inspection.as_ref().map(|v| &v["changedFiles"]);
-    let stat = sandbox_inspection.as_ref().map(|v| &v["diffStat"]);
-    let mut turn_meta = json!({
-        "kind": "dynamic-room.specialist-turn",
-        "summonId": summon_id,
-        "agentId": agent_id,
-        "displayName": display_label,
-        "membershipId": membership_id,
-        "model": model,
-        "posture": posture.as_str(),
-        "sandboxId": sandbox_id,
-        "ok": ok,
-        "failure": failure,
-        "escalation": escalation,
-        "changedFiles":changed.cloned().unwrap_or_else(||json!([])),
-        "diffStat":stat.and_then(Value::as_str).unwrap_or_default(),
-    });
-
-    if let Some(mode) = read_only_mode {
-        turn_meta["readOnlyMode"] = json!(mode);
-    }
-    let mut parts = vec![part(EventPartKind::Metadata, turn_meta.to_string())];
-    let (kind, cause) = match posture {
-        SummonPosture::Backstage => (EventKind::Availability, "dynamic-room.backstage"),
-        SummonPosture::Workcard | SummonPosture::Speech => {
-            let visible_text = if output_text.trim().is_empty() {
-                if ok {
-                    format!("{display_label} completed the task.")
-                } else {
-                    format!("{display_label} could not complete the task.")
-                }
-            } else {
-                output_text.clone()
-            };
-            parts.push(part(EventPartKind::Text, visible_text));
-            if let Some(failure) = failure.as_ref() {
-                parts.push(part(EventPartKind::Diagnostic, failure.to_string()));
-            }
-            (EventKind::Message, "dynamic-room.turn")
-        }
-    };
-    let recorded_event = store.append_event(
-        conversation_id,
-        Some(&membership_id),
-        kind,
-        &parts,
-        Some(cause),
-        Some(&summon_id),
-        true,
-    )?;
-
-    Ok(json!({
-        "ok": ok,
-        "conversationId": conversation_id,
-        "membershipId": membership_id,
-        "agentId": agent_id,
-        "model": model,
-        "posture": posture.as_str(),
-        "eventId": recorded_event.id,
-        "readOnlyMode":read_only_mode,
-        "summonId": summon_id,
-        "output": output_text,
-        "failure": failure,
-        "escalation": escalation,
-        "sessionId": returned_session_id.or(prior_session_id),
-        "sandbox": sandbox_inspection,
-    }))
+    runs::summon(store, object, &PrismActor::Owner, None, send)
 }
 
 /// Provider diagnostics are not assistant content. Keep a short first sentence,
@@ -763,13 +608,9 @@ pub(super) fn format_blackboard_context(
     store: &ConversationStore,
     conversation_id: &str,
 ) -> Result<Option<String>> {
-    let board = store.room_blackboard(conversation_id)?;
-    Ok((!board.content.trim().is_empty()).then(|| {
-        format!(
-            "[Room Shared Blackboard — revision {}]\n{}\n[End Room Shared Blackboard]",
-            board.revision, board.content
-        )
-    }))
+    store
+        .room_blackboard(conversation_id)?
+        .format_blackboard_context()
 }
 
 fn assemble_context_packet(
@@ -779,6 +620,14 @@ fn assemble_context_packet(
     instruction: &str,
 ) -> Result<String> {
     let mut packet = String::new();
+    if let Some(anchor) = store
+        .governance()
+        .ok()
+        .and_then(|gov| gov.format_anchor_context(conversation_id).ok().flatten())
+    {
+        packet.push_str(&anchor);
+        packet.push_str("\n\n");
+    }
     if let Some(board) = format_blackboard_context(store, conversation_id)? {
         packet.push_str(&board);
         packet.push_str("\n\n");
@@ -843,6 +692,223 @@ fn optional_str<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a str
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
+}
+
+pub(super) fn execute_room_telos(
+    store: &ConversationStore,
+    action: &str,
+    object: &Map<String, Value>,
+) -> Result<Value> {
+    use licoup_conversation::governance::{
+        AdvanceEpochRequest, ConditionInput, CreateTriadRequest, EvidenceRef, PatchWorkingRequest,
+        RecordEvidenceRequest, RewindRequest, TelosTrajectoryObservationSource,
+    };
+    use std::collections::BTreeMap;
+
+    let conversation_id = required_str(object, "conversationId")?;
+    let _ = store.get(conversation_id)?;
+    let gov = store.governance()?;
+    let telos_id = optional_str(object, "telosId").unwrap_or(conversation_id);
+
+    let parse_conditions = |raw: Option<&Value>| -> Result<Vec<ConditionInput>> {
+        let items = raw
+            .and_then(Value::as_array)
+            .ok_or_else(|| anyhow!("invalid_request"))?;
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            let obj = item.as_object().ok_or_else(|| anyhow!("invalid_request"))?;
+            let cid = obj
+                .get("conditionId")
+                .or_else(|| obj.get("condition_id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow!("invalid_request"))?;
+            let desc = obj
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow!("invalid_request"))?;
+            out.push(ConditionInput {
+                condition_id: cid.to_owned(),
+                description: desc.to_owned(),
+            });
+        }
+        Ok(out)
+    };
+
+    match action {
+        "conversation.room.telos.init" => {
+            let invariants = match object.get("invariants") {
+                Some(v) => serde_json::from_value::<Vec<String>>(v.clone())
+                    .map_err(|_| anyhow!("invalid_request"))?,
+                None => Vec::new(),
+            };
+            let triad = gov.create_triad(CreateTriadRequest {
+                telos_id: telos_id.to_owned(),
+                origin_summary: required_str(object, "originSummary")?.to_owned(),
+                baseline_ref: optional_str(object, "baselineRef").map(str::to_owned),
+                invariants,
+                objective: required_str(object, "objective")?.to_owned(),
+                conditions: parse_conditions(object.get("conditions"))?,
+                initial_focus: optional_str(object, "initialFocus").map(str::to_owned),
+                max_working_slots: object
+                    .get("maxWorkingSlots")
+                    .and_then(Value::as_u64)
+                    .map(|n| n as usize),
+            })?;
+            Ok(json!({ "ok": true, "triad": triad }))
+        }
+        "conversation.room.telos.read" => {
+            let triad = gov.get_triad(telos_id)?;
+            let anchor = gov.export_anchor(telos_id)?;
+            Ok(json!({
+                "ok": true,
+                "conversationId": conversation_id,
+                "telosId": telos_id,
+                "triad": triad,
+                "anchor": anchor,
+            }))
+        }
+        "conversation.room.telos.patch" => {
+            let mut put_slots = BTreeMap::new();
+            if let Some(map) = object.get("putSlots").and_then(Value::as_object) {
+                for (k, v) in map {
+                    let text = v.as_str().ok_or_else(|| anyhow!("invalid_request"))?;
+                    put_slots.insert(k.clone(), text.to_owned());
+                }
+            }
+            let drop_slots = match object.get("dropSlots") {
+                Some(v) => serde_json::from_value::<Vec<String>>(v.clone())
+                    .map_err(|_| anyhow!("invalid_request"))?,
+                None => Vec::new(),
+            };
+            let set_blocker = if object.get("clearBlocker") == Some(&Value::Bool(true)) {
+                Some(None)
+            } else {
+                optional_str(object, "blocker").map(|b| Some(b.to_owned()))
+            };
+            let triad = gov.patch_working(PatchWorkingRequest {
+                telos_id: telos_id.to_owned(),
+                focus: optional_str(object, "focus").map(str::to_owned),
+                set_blocker,
+                put_slots,
+                drop_slots,
+            })?;
+            Ok(json!({ "ok": true, "triad": triad }))
+        }
+        "conversation.room.telos.evidence" => {
+            let condition_id = required_str(object, "conditionId")?;
+            let mut verification = None;
+            let (evidence_ref, evidence_digest) =
+                if let Some(cmd) = optional_str(object, "verifyCommand") {
+                    let head = required_str(object, "headSha")?;
+                    let res = optional_str(object, "verifyResult").unwrap_or("pass");
+                    let out =
+                        gov.record_verification(telos_id, cmd, head, res, Some(conversation_id))?;
+                    let art = out
+                        .artifact
+                        .clone()
+                        .ok_or_else(|| anyhow!("aor_close_refused:verify_evidence_unbound"))?;
+                    let sha = out.sha256.clone();
+                    verification = Some(out);
+                    (art, sha)
+                } else {
+                    (
+                        required_str(object, "evidenceRef")?.to_owned(),
+                        optional_str(object, "evidenceDigest").map(str::to_owned),
+                    )
+                };
+            let triad = gov.record_evidence(RecordEvidenceRequest {
+                telos_id: telos_id.to_owned(),
+                condition_id: condition_id.to_owned(),
+                evidence_ref,
+                evidence_digest,
+            })?;
+            Ok(json!({
+                "ok": true,
+                "triad": triad,
+                "verification": verification,
+            }))
+        }
+        "conversation.room.telos.rewind" => {
+            let triad = gov.rewind_to_origin(RewindRequest {
+                telos_id: telos_id.to_owned(),
+                reason: required_str(object, "reason")?.to_owned(),
+                clear_condition_evidence: object
+                    .get("clearConditionEvidence")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            })?;
+            Ok(json!({ "ok": true, "triad": triad }))
+        }
+        "conversation.room.telos.advance" => {
+            let new_invariants = match object.get("newInvariants") {
+                Some(v) => Some(
+                    serde_json::from_value::<Vec<String>>(v.clone())
+                        .map_err(|_| anyhow!("invalid_request"))?,
+                ),
+                None => None,
+            };
+            let replace_conditions = match object.get("replaceConditions") {
+                Some(v) => Some(parse_conditions(Some(v))?),
+                None => None,
+            };
+            let carry_slot_keys = match object.get("carrySlotKeys") {
+                Some(v) => serde_json::from_value::<Vec<String>>(v.clone())
+                    .map_err(|_| anyhow!("invalid_request"))?,
+                None => Vec::new(),
+            };
+            let triad = gov.advance_epoch(AdvanceEpochRequest {
+                telos_id: telos_id.to_owned(),
+                new_origin_summary: required_str(object, "newOriginSummary")?.to_owned(),
+                new_baseline_ref: optional_str(object, "newBaselineRef").map(str::to_owned),
+                new_invariants,
+                updated_objective: optional_str(object, "updatedObjective").map(str::to_owned),
+                replace_conditions,
+                carry_slot_keys,
+            })?;
+            Ok(json!({ "ok": true, "triad": triad }))
+        }
+        "conversation.room.telos.close" => {
+            let explicit_ev = optional_str(object, "verifyArtifact").map(|art| {
+                EvidenceRef::new(
+                    art.to_owned(),
+                    optional_str(object, "verifySha256").map(str::to_owned),
+                )
+            });
+            let head_sha = optional_str(object, "headSha");
+            let regressed = object
+                .get("baselineRegressed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let triad = gov.try_close_governed_triad(
+                telos_id,
+                explicit_ev.as_ref(),
+                head_sha,
+                regressed,
+                Some(conversation_id),
+            )?;
+            Ok(json!({ "ok": true, "triad": triad }))
+        }
+        "conversation.room.telos.project" => {
+            let trace_id = optional_str(object, "traceId").or(Some(conversation_id));
+            let limit = object
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(64);
+            let projection = gov.project_telos_trajectory(telos_id, trace_id, limit)?;
+            Ok(json!({
+                "ok": true,
+                "conversationId": conversation_id,
+                "telosId": telos_id,
+                "projection": projection,
+            }))
+        }
+        _ => Err(anyhow!("unsupported_action")),
+    }
 }
 
 #[cfg(test)]

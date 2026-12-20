@@ -489,12 +489,12 @@ pub(super) fn direct_turn_execution_context(
     connection: &impl CountedSqlite,
     turn_id: &str,
 ) -> StoreResult<DirectTurnExecutionContext> {
-    let mut context: DirectTurnExecutionContext = connection.query_row(
+    let (mut context, wake) = connection.query_row(
         "SELECT t.id, t.conversation_id, t.source_event_id, t.membership_id,
                 t.state, t.ordinal, p.agent_id,
-                (SELECT ep.content FROM event_parts ep
+                CASE WHEN w.turn_id IS NULL THEN (SELECT ep.content FROM event_parts ep
                  WHERE ep.event_id=t.source_event_id AND ep.kind='text'
-                 ORDER BY ep.ordinal ASC LIMIT 1),
+                 ORDER BY ep.ordinal ASC LIMIT 1) END,
                 rb.runtime_session_id, rb.runtime_conversation_path,
                 rb.working_directory, fp.preferred_model,
                 fp.preferred_reasoning_effort,
@@ -502,8 +502,10 @@ pub(super) fn direct_turn_execution_context(
                        WHERE c.id=t.conversation_id
                          AND c.assistant_membership_id=t.membership_id),
                 fp.preferred_permission_mode, fp.preferred_instructions,
-                fp.preferred_context_window
+                fp.preferred_context_window, fp.preferred_source_id,
+                w.turn_id IS NOT NULL
          FROM direct_turns t
+         LEFT JOIN prism_wakes w ON w.turn_id=t.id
          JOIN memberships m ON m.id=t.membership_id
             AND m.conversation_id=t.conversation_id AND m.status='active'
          JOIN principals p ON p.id=m.principal_id
@@ -515,34 +517,41 @@ pub(super) fn direct_turn_execution_context(
          WHERE t.id=?1",
         params![turn_id],
         |row| {
-            Ok(DirectTurnExecutionContext {
-                turn: DirectTurn {
-                    id: row.get(0)?,
-                    conversation_id: row.get(1)?,
-                    source_event_id: row.get(2)?,
-                    membership_id: row.get(3)?,
-                    state: decode(row.get(4)?)?,
-                    ordinal: row.get(5)?,
+            Ok((
+                DirectTurnExecutionContext {
+                    turn: DirectTurn {
+                        id: row.get(0)?,
+                        conversation_id: row.get(1)?,
+                        source_event_id: row.get(2)?,
+                        membership_id: row.get(3)?,
+                        state: decode(row.get(4)?)?,
+                        ordinal: row.get(5)?,
+                    },
+                    agent_id: row.get(6)?,
+                    // An image-only source Event has no text part: the subquery
+                    // yields NULL and the turn dispatches on its attachments.
+                    source_content: row.get::<_, Option<String>>(7)?.unwrap_or_default(),
+                    source_attachments: Vec::new(),
+                    is_assistant: row.get(13)?,
+                    runtime_session_id: row.get(8)?,
+                    runtime_conversation_path: row.get(9)?,
+                    working_directory: row.get(10)?,
+                    preferred_model: row.get(11)?,
+                    preferred_reasoning_effort: row.get(12)?,
+                    preferred_source_id: row.get(17)?,
+                    preferred_permission_mode: row.get(14)?,
+                    preferred_instructions: row.get(15)?,
+                    preferred_context_window: row
+                        .get::<_, Option<i64>>(16)?
+                        .and_then(|value| u64::try_from(value).ok()),
                 },
-                agent_id: row.get(6)?,
-                // An image-only source Event has no text part: the subquery
-                // yields NULL and the turn dispatches on its attachments.
-                source_content: row.get::<_, Option<String>>(7)?.unwrap_or_default(),
-                source_attachments: Vec::new(),
-                is_assistant: row.get(13)?,
-                runtime_session_id: row.get(8)?,
-                runtime_conversation_path: row.get(9)?,
-                working_directory: row.get(10)?,
-                preferred_model: row.get(11)?,
-                preferred_reasoning_effort: row.get(12)?,
-                preferred_permission_mode: row.get(14)?,
-                preferred_instructions: row.get(15)?,
-                preferred_context_window: row
-                    .get::<_, Option<i64>>(16)?
-                    .and_then(|value| u64::try_from(value).ok()),
-            })
+                row.get::<_, bool>(18)?,
+            ))
         },
     )?;
+    if wake {
+        return Ok(context);
+    }
     context.source_attachments =
         image_attachments_for_event(connection, &context.turn.source_event_id)?;
     // Immediate dispatch and boundary continuations claim the same immutable
@@ -567,6 +576,10 @@ pub(super) fn direct_turn_execution_context(
             context.preferred_model = Some(model);
         }
         context.preferred_reasoning_effort = selected("reasoningEffort");
+        // The summon's own runtime-source choice outranks the profile's.
+        if selected("sourceId").is_some() {
+            context.preferred_source_id = selected("sourceId");
+        }
     }
     Ok(context)
 }

@@ -3,6 +3,7 @@ use super::errors::ProtocolFailure;
 use licoup_agent_targets::platform::virtual_machine::SshRuntimeConnection;
 use licoup_agent_targets::platform::virtual_machine::is_absolute_acp_working_directory;
 use licoup_foundation::platform::process_supervisor::SupervisedChild;
+use licoup_foundation::platform::process_supervisor::launch_context::McpLaunchScope;
 use serde_json::Value;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -108,6 +109,7 @@ pub struct LaunchSpec {
     pub driver: AcpSessionDriverSpec,
     pub cwd: PathBuf,
     pub runtime_connection: Option<SshRuntimeConnection>,
+    pub(super) caller_scope: McpLaunchScope,
 }
 
 impl LaunchSpec {
@@ -117,6 +119,7 @@ impl LaunchSpec {
             driver,
             cwd: cwd.to_path_buf(),
             runtime_connection: None,
+            caller_scope: McpLaunchScope::default(),
         }
     }
 
@@ -130,15 +133,20 @@ impl LaunchSpec {
 
     pub fn spawn(&self) -> io::Result<SupervisedChild> {
         let mut command = match &self.runtime_connection {
-            Some(connection) => connection
-                .launch_acp_command(self.driver.runtime_id)
-                .map_err(io::Error::other)?,
+            Some(connection) => {
+                let mut command = connection
+                    .launch_acp_command(self.driver.runtime_id)
+                    .map_err(io::Error::other)?;
+                McpLaunchScope::default().apply(&mut command);
+                command
+            }
             None => {
                 let mut command = Command::new(&self.executable);
                 licoup_agent_targets::platform::user_shell_environment::apply_to_command(
                     &mut command,
                 );
                 command.args(self.driver.launch_args).current_dir(&self.cwd);
+                self.caller_scope.apply_local(&mut command)?;
                 command
             }
         };

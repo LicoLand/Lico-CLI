@@ -232,6 +232,11 @@ pub(crate) fn execute_actor(
     let fingerprint =
         actor_fingerprint(&binding.value_id, &binding.model, &binding.reasoning_effort)?;
     permit.consume(command, authorization_digest, &fingerprint)?;
+    if licoup_a4aa_bridge::profile_custody::parse_virtual_selector(&binding.value_id).is_none()
+        && crate::domain::provider_quota::depleted_window_for_agent(&binding.value_id).is_some()
+    {
+        return Err(anyhow!("strategy_actor_quota_exhausted"));
+    }
     let prompt = command
         .input
         .get("prompt")

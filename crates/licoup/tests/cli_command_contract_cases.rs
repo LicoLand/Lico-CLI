@@ -26,7 +26,7 @@ const MAX_CLI_ARGUMENT_BYTES: usize = 2 * 1024 * 1024;
 // re-derived from `build_command_table` whenever a route lands. The
 // cross-device entry's five routes and the project family's routes are part of
 // the registry and were missing from this authority before them.
-const AUTHORITATIVE_ROUTE_COUNT: usize = 186;
+const AUTHORITATIVE_ROUTE_COUNT: usize = 191;
 /// The  catalog also carries the three process-mode lanes the binary
 /// serves before command admission (, ,
 /// ).
@@ -2116,6 +2116,51 @@ fn route_authorities() -> Vec<RouteAuthority> {
         constraints: &[],
     });
     routes.push(RouteAuthority {
+        module: "extension_host.rs",
+        handler: "handle_ui_catalog",
+        path: "extension-host ui-catalog",
+        required: &[("data-root", Text)],
+        cardinality: Exact,
+        options: options_for_route("extension-host ui-catalog"),
+        constraints: &[],
+    });
+    routes.push(RouteAuthority {
+        module: "extension_host.rs",
+        handler: "handle_ui_open",
+        path: "extension-host ui-open",
+        required: &[("data-root", Text), ("package-id", Text)],
+        cardinality: Options,
+        options: options_for_route("extension-host ui-open"),
+        constraints: &[],
+    });
+    routes.push(RouteAuthority {
+        module: "extension_host.rs",
+        handler: "handle_ui_action",
+        path: "extension-host ui-action",
+        required: &[("data-root", Text), ("package-id", Text)],
+        cardinality: Options,
+        options: options_for_route("extension-host ui-action"),
+        constraints: &[],
+    });
+    routes.push(RouteAuthority {
+        module: "extension_host.rs",
+        handler: "handle_permission_decide",
+        path: "extension-host permission-decide",
+        required: &[("data-root", Text), ("package-id", Text)],
+        cardinality: Options,
+        options: options_for_route("extension-host permission-decide"),
+        constraints: &[],
+    });
+    routes.push(RouteAuthority {
+        module: "extension_host.rs",
+        handler: "handle_collaboration_runs",
+        path: "extension-host collaboration-runs",
+        required: &[("data-root", Text)],
+        cardinality: Options,
+        options: options_for_route("extension-host collaboration-runs"),
+        constraints: &[],
+    });
+    routes.push(RouteAuthority {
         module: "package.rs",
         handler: "handle_catalog",
         path: "package catalog",
@@ -3189,6 +3234,28 @@ fn options_for_route(path: &str) -> Vec<OptionAuthority> {
             value_option("capability", Text, false),
             value_option("mode", Text, false),
             value_option("request", Json, false),
+        ],
+        "extension-host ui-catalog" => &[],
+        "extension-host ui-open" => &[
+            value_option("version", Text, false),
+            value_option("mode", Text, false),
+        ],
+        "extension-host ui-action" => &[
+            value_option("action", Text, true),
+            value_option("target-id", Text, false),
+            value_option("payload", Json, false),
+            value_option("version", Text, false),
+            value_option("mode", Text, false),
+        ],
+        "extension-host permission-decide" => &[
+            value_option("capability", Text, true),
+            value_option("decision", Text, true),
+        ],
+        "extension-host collaboration-runs" => &[
+            value_option("conversation-id", Text, false),
+            value_option("run-id", Text, false),
+            value_option("revision", Text, false),
+            value_option("command", Json, false),
         ],
         "package catalog"
         | "package enable"

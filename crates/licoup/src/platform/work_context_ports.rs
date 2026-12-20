@@ -10,8 +10,7 @@
 //! What it answers the port with, and where each answer travels next:
 //!
 //! * the Codex and Pi protocol adapters and their driver executions, in
-//!   [`adapter`], which move to `licoup-agent-codex` and `licoup-agent-pi` when
-//!   those crates exist;
+//!   [`adapter`], backed by `crate::platform::vendor_runtime::{codex, pi}`;
 //! * this host's own conversation lane, reached through
 //!   [`crate::agent_port::dispatch`] and the Agent inventory port
 //!   [`crate::target_port::agent_target_port`] composes, neither of

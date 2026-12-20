@@ -141,6 +141,11 @@ fn cache_record(
     {
         extension.insert("modelCatalog".to_string(), catalog);
     }
+    if !candidate.available_sources.is_empty()
+        && let Ok(sources) = serde_json::to_value(&candidate.available_sources)
+    {
+        extension.insert("availableSources".to_string(), sources);
+    }
     Some(TargetRouteRecord {
         schema_version: CACHE_SCHEMA.to_string(),
         target: candidate.target.clone(),
@@ -343,6 +348,7 @@ mod tests {
                 "models": [{ "name": "gemini-3" }],
                 "diagnostics": []
             })),
+            available_sources: Vec::new(),
         }
     }
 

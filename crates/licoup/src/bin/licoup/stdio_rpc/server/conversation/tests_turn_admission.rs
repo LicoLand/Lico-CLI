@@ -183,6 +183,113 @@ fn live_turn_lookup_tracks_active_memberships() {
 }
 
 #[test]
+fn prism_wake_waits_for_abandonment_and_dispatches_only_identifiers_once() {
+    use licoup_conversation::{NewEventPart, PrismActor, PrismAdmission, PrismTerminal};
+
+    let runtime = runtime(DEFAULT_TURN_CACHE_BYTES);
+    let store = &runtime.inner.store;
+    store.ensure_continuity_migrated().unwrap();
+    let fixture = subagent_fixture(store);
+    let room = &fixture.conversation_id;
+    let assistant = &fixture.caller_membership;
+    let conversation = store.get(room).unwrap();
+    let owner = conversation
+        .memberships
+        .iter()
+        .find(|member| member.principal.kind == PrincipalKind::Human)
+        .unwrap();
+    store
+        .set_conversation_assistant(room, &owner.id, conversation.revision, Some(assistant))
+        .unwrap();
+    let params = json!({
+        "agent":"caller-agent", "conversationId":room, "membershipId":assistant, "text":"busy"
+    });
+    let busy = runtime.open_turn(&params).unwrap();
+    let settlements = Arc::new(AtomicUsize::new(0));
+    let observed = settlements.clone();
+    runtime.set_settlement_hook(move |_, _| {
+        observed.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    });
+    assert!(runtime.open_admitted_turn(&params).is_err());
+    let worker = conversation
+        .memberships
+        .iter()
+        .find(|member| member.id == fixture.target_membership)
+        .unwrap();
+    let start = store
+        .admit_prism_run(&PrismAdmission {
+            room,
+            actor: &PrismActor::Owner,
+            principal: worker.principal.clone(),
+            request_id: None,
+            request_hash: "hash",
+            mode: "async",
+            dry_run: false,
+            posture: "speech",
+            sandbox: None,
+            source_ids: &[],
+            budget: 1,
+            reserve_binding: false,
+            lineage_digest: "digest",
+            notice: json!({}),
+            invitation: None,
+            contract: json!({}),
+            capabilities: json!({}),
+        })
+        .unwrap();
+    let event = store
+        .settle_prism_run(&PrismTerminal {
+            run_id: &start.receipt.run_id,
+            state: "completed",
+            failure_code: None,
+            parts: &[NewEventPart {
+                id: String::new(),
+                kind: EventPartKind::Text,
+                content: "not the wake".into(),
+            }],
+            private_result: Some("not the wake either"),
+            session: None,
+            turn: None,
+            rotate: None,
+        })
+        .unwrap()
+        .unwrap();
+    let count_before = store.get(room).unwrap().event_count;
+    runtime.kick_prism_wakes(room, assistant, None);
+    assert_eq!(store.get(room).unwrap().event_count, count_before);
+    runtime.abandon_turn(&busy);
+    assert_eq!(store.get(room).unwrap().event_count, count_before + 1);
+    runtime.kick_prism_wakes(room, assistant, None);
+    assert!(runtime.drain_admitted_turns(Duration::from_secs(5)));
+    runtime.recover_prism_wakes(None).unwrap();
+    let direct = store
+        .direct_turn_for_source(room, &event, assistant)
+        .unwrap()
+        .unwrap();
+    let request = store
+        .with_continuity_unit_of_work(|unit| {
+            Ok(unit.query_row(
+                "SELECT request_payload FROM conversation_dispatches WHERE id=?1",
+                [&direct.id],
+                |row| row.get::<_, String>(0),
+            )?)
+        })
+        .unwrap();
+    let request: Value = serde_json::from_str(&request).unwrap();
+    let notice: Value = serde_json::from_str(request["text"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        notice,
+        json!({"runId":start.receipt.run_id,"state":"completed","eventId":event})
+    );
+    assert_eq!(request["membershipId"], *assistant);
+    assert_eq!(request["causationId"], event);
+    assert!(request.get("attachments").is_none() && request.get("continuityKind").is_none());
+    assert_eq!(store.get(room).unwrap().event_count, count_before + 1);
+    assert_eq!(settlements.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn assistant_wake_skips_memberships_with_a_live_turn() {
     let runtime = runtime(64);
     let store = runtime.inner.store.clone();

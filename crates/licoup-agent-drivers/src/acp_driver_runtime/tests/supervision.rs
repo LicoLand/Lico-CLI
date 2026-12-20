@@ -27,6 +27,44 @@ fn launch_autonomy_is_not_a_reasoning_setting() {
 }
 
 #[test]
+fn launch_binds_lineage_only_to_the_requested_child_environment() {
+    use licoup_foundation::platform::paths::set_portable_data_dir_override;
+    use std::ffi::OsStr;
+    let cwd = absolute_test_cwd();
+    let launch = LaunchSpec::new("test-agent", AcpDriverSpec::new("test-acp", &["acp"]), &cwd);
+    let root = cwd.join("synthetic-root");
+    let mut command = std::process::Command::new("fixture");
+    command.env("PRISM_RUN_LINEAGE", "stale");
+    let previous = set_portable_data_dir_override(Some(root.clone()));
+    let scoped = launch.configure(
+        &mut command,
+        &json!({
+            "agentId":"fixture","conversationId":"room:1","membershipId":"seat:1",
+            "prismRunLineage":"opaque:1"
+        }),
+    );
+    set_portable_data_dir_override(previous);
+    scoped.unwrap();
+    assert!(command.get_envs().any(|(key, value)| {
+        key == "PRISM_RUN_LINEAGE" && value == Some(OsStr::new("opaque:1"))
+    }));
+    assert!(
+        command
+            .get_envs()
+            .any(|(key, value)| key == "LICOUP_HOME" && value == Some(root.as_os_str()))
+    );
+    assert_eq!(command.get_args().collect::<Vec<_>>(), [OsStr::new("acp")]);
+    let mut probe = std::process::Command::new("fixture");
+    probe.env("PRISM_RUN_LINEAGE", "stale");
+    launch.configure(&mut probe, &Value::Null).unwrap();
+    assert!(
+        !probe
+            .get_envs()
+            .any(|(key, value)| key == "PRISM_RUN_LINEAGE" && value.is_some())
+    );
+}
+
+#[test]
 fn launch_arguments_are_fixed_and_do_not_contain_prompt_or_path() {
     let cwd = absolute_test_cwd();
     let driver = AcpDriverSpec::new("test-acp", &["acp"]);
@@ -61,6 +99,7 @@ fn launch_bound_settings_are_removed_from_acp_and_reported_as_effective() {
         mode: None,
         runtime_agent: None,
         allow_all: Some(true),
+        model_selected_at_launch: false,
     };
     let launch = LaunchSpec::for_execution("test-agent", driver, &cwd, &mut requested).unwrap();
 
@@ -70,6 +109,7 @@ fn launch_bound_settings_are_removed_from_acp_and_reported_as_effective() {
     );
     assert_eq!(launch.reasoning_effort.as_deref(), Some("max"));
     assert_eq!(requested.model, None);
+    assert!(requested.model_selected_at_launch);
     assert_eq!(requested.reasoning_effort, None);
     assert_eq!(requested.allow_all, None);
     let mut effective = super::super::model::EffectiveSettings::default();
@@ -93,6 +133,7 @@ fn launch_bound_reasoning_effort_fails_closed_outside_allowlist() {
         mode: None,
         runtime_agent: None,
         allow_all: None,
+        model_selected_at_launch: false,
     };
     let failure = LaunchSpec::for_execution("test-agent", driver, &cwd, &mut requested)
         .expect_err("unsupported effort must fail closed");

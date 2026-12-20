@@ -6,6 +6,7 @@ use super::model::{AcpDriverSpec, CapabilityProbe, PROCESS_POLL_INTERVAL, RunRes
 use super::params::{ProtocolConfig, timestamp};
 use super::protocol::{AcpProtocol, ProtocolEffect, ProtocolOutcome, ProtocolPhase};
 use super::supervision::LaunchSpec;
+use crate::acp_session_transport::governance::Approvals;
 use licoup_foundation::platform::process_supervisor::{
     BoundedStdinWriter, SupervisedChild, TransportFinishFailure, finish_protocol_transport,
 };
@@ -27,6 +28,9 @@ pub trait ProtocolLoopTransport {
     fn write(&mut self, message: &Value) -> io::Result<()>;
     fn recv_timeout(&mut self, timeout: Duration) -> Result<TransportEvent, RecvTimeoutError>;
     fn now(&self) -> Instant;
+    fn cancelled(&self) -> bool {
+        false
+    }
     fn sync_control(&mut self, _session_id: Option<&str>) -> io::Result<()> {
         Ok(())
     }
@@ -55,6 +59,10 @@ impl ProtocolLoopTransport for StdioProtocolLoopTransport<'_> {
 
     fn now(&self) -> Instant {
         Instant::now()
+    }
+
+    fn cancelled(&self) -> bool {
+        self.active_control.cancelled
     }
 
     fn sync_control(&mut self, session_id: Option<&str>) -> io::Result<()> {
@@ -379,6 +387,7 @@ pub fn run_protocol_loop<T: ProtocolLoopTransport>(
     Option<i32>,
     bool,
 ) {
+    let mut approvals = Approvals::default();
     loop {
         if transport
             .sync_control(protocol.session_id.as_deref())
@@ -403,7 +412,13 @@ pub fn run_protocol_loop<T: ProtocolLoopTransport>(
         }
         let now = transport.now();
         if hard_deadline.is_some_and(|deadline| now >= deadline) {
+            let _ = approvals.drain(true, |message| transport.write(message));
             return protocol_timeout(protocol);
+        }
+        match approvals.drain(transport.cancelled(), |message| transport.write(message)) {
+            Ok(true) => protocol.interaction_failure = Some(interaction_failure(protocol)),
+            Ok(false) => {}
+            Err(_) => return (None, Some(write_failure(protocol)), None, false),
         }
         let wait = hard_deadline
             .map(|deadline| deadline.saturating_duration_since(now))
@@ -412,13 +427,20 @@ pub fn run_protocol_loop<T: ProtocolLoopTransport>(
         let received = transport.recv_timeout(wait);
         let observed_at = transport.now();
         if hard_deadline.is_some_and(|deadline| observed_at >= deadline) {
+            let _ = approvals.drain(true, |message| transport.write(message));
             return protocol_timeout(protocol);
         }
         match received {
             Ok(TransportEvent::Frame(line)) => {
                 let phase_before = protocol.phase;
                 let parsed = protocol.handle_frame(&line);
-                if let Some(result) = apply_protocol_effects(transport, protocol, parsed.effects) {
+                if let Some(result) = apply_protocol_effects(
+                    transport,
+                    protocol,
+                    parsed.effects,
+                    &line,
+                    &mut approvals,
+                ) {
                     return result;
                 }
                 if phase_before != ProtocolPhase::AwaitPrompt
@@ -489,8 +511,10 @@ pub fn run_protocol_loop<T: ProtocolLoopTransport>(
 #[allow(clippy::type_complexity)]
 fn apply_protocol_effects<T: ProtocolLoopTransport>(
     transport: &mut T,
-    protocol: &AcpProtocol,
+    protocol: &mut AcpProtocol,
     effects: Vec<ProtocolEffect>,
+    frame: &[u8],
+    approvals: &mut Approvals,
 ) -> Option<(
     Option<ProtocolOutcome>,
     Option<ProtocolFailure>,
@@ -499,18 +523,30 @@ fn apply_protocol_effects<T: ProtocolLoopTransport>(
 )> {
     for effect in effects {
         match effect {
+            ProtocolEffect::AwaitExternalApproval { request } => {
+                if let Some(denial) = approvals.submit(
+                    protocol.config.governed_run.as_deref().unwrap_or_default(),
+                    &protocol.turn_id,
+                    protocol.session_id.as_deref().unwrap_or_default(),
+                    request,
+                    frame,
+                    transport.cancelled(),
+                ) {
+                    protocol.interaction_failure = Some(interaction_failure(protocol));
+                    if transport.write(&denial).is_err() {
+                        return Some((None, Some(write_failure(protocol)), None, false));
+                    }
+                }
+            }
             ProtocolEffect::Send(message) => {
                 if transport.write(&message).is_err() {
-                    let failure = ProtocolFailure::new(
-                        "acp_protocol_write_failed",
-                        "The ACP agent stopped accepting protocol messages.",
-                        "protocol/write",
-                    )
-                    .with_session(protocol.session_id.as_deref());
-                    return Some((None, Some(failure), None, false));
+                    return Some((None, Some(write_failure(protocol)), None, false));
                 }
             }
             ProtocolEffect::Complete(outcome) => {
+                if approvals.is_pending() {
+                    return Some((None, Some(interaction_failure(protocol)), None, false));
+                }
                 return Some((Some(*outcome), None, None, false));
             }
             ProtocolEffect::Fail(failure) => {
@@ -519,6 +555,19 @@ fn apply_protocol_effects<T: ProtocolLoopTransport>(
         }
     }
     None
+}
+
+fn interaction_failure(protocol: &AcpProtocol) -> ProtocolFailure {
+    ProtocolFailure::user_interaction("session/request_permission", protocol.session_id.as_deref())
+}
+
+fn write_failure(protocol: &AcpProtocol) -> ProtocolFailure {
+    ProtocolFailure::new(
+        "acp_protocol_write_failed",
+        "The ACP agent stopped accepting protocol messages.",
+        "protocol/write",
+    )
+    .with_session(protocol.session_id.as_deref())
 }
 
 fn protocol_timeout(

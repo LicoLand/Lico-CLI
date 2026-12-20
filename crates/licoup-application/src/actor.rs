@@ -46,6 +46,9 @@ pub enum ActorClaim {
         membership_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent_dispatch_id: Option<String>,
+        /// Opaque lookup reference. Only the conversation host can verify the live run.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prism_run_lineage: Option<String>,
     },
 }
 
@@ -66,6 +69,7 @@ impl ActorClaim {
             conversation_id: Some(conversation_id.into()),
             membership_id: Some(membership_id.into()),
             parent_dispatch_id: None,
+            prism_run_lineage: None,
         }
     }
 
@@ -115,6 +119,7 @@ impl ActorClaim {
                 conversation_id,
                 membership_id,
                 parent_dispatch_id,
+                prism_run_lineage,
             } => {
                 if !valid_provider_id(provider_id) {
                     return Err(ActorClaimError::ProviderInvalid);
@@ -127,6 +132,18 @@ impl ActorClaim {
                 }
                 if let Some(dispatch_id) = parent_dispatch_id {
                     validate_identifier(dispatch_id, ActorClaimError::ParentDispatchInvalid)?;
+                }
+                if let Some(lineage) = prism_run_lineage {
+                    validate_identifier(lineage, ActorClaimError::PrismScopeInvalid)?;
+                    if conversation_id.is_none()
+                        || membership_id.is_none()
+                        || !lineage.bytes().all(|byte| {
+                            byte.is_ascii_alphanumeric()
+                                || matches!(byte, b':' | b'.' | b'_' | b'-')
+                        })
+                    {
+                        return Err(ActorClaimError::PrismScopeInvalid);
+                    }
                 }
                 Ok(())
             }
@@ -157,6 +174,7 @@ pub enum ActorClaimError {
     ConversationInvalid,
     MembershipInvalid,
     ParentDispatchInvalid,
+    PrismScopeInvalid,
 }
 
 impl ActorClaimError {
@@ -167,6 +185,7 @@ impl ActorClaimError {
             Self::ConversationInvalid => "actor_conversation_invalid",
             Self::MembershipInvalid => "actor_membership_invalid",
             Self::ParentDispatchInvalid => "actor_parent_dispatch_invalid",
+            Self::PrismScopeInvalid => "prism_scope_denied",
         }
     }
 

@@ -120,6 +120,7 @@ fn client_caller_context(
         conversation_id: Some(conversation_id.to_owned()),
         membership_id: Some(caller_membership_id.to_owned()),
         parent_dispatch_id: None,
+        prism_run_lineage: None,
         authenticated: true,
     })
 }
@@ -158,6 +159,7 @@ pub struct CallerContext {
     pub conversation_id: Option<String>,
     pub membership_id: Option<String>,
     pub parent_dispatch_id: Option<String>,
+    pub prism_run_lineage: Option<String>,
     pub authenticated: bool,
 }
 
@@ -721,6 +723,10 @@ impl SubagentApplication {
             return self
                 .conversation
                 .room(context.caller, descriptor.operation, arguments);
+        }
+        // Legacy delegation cannot account for a Prism run's remaining allowance.
+        if context.caller.prism_run_lineage.is_some() {
+            return Err(permanent("prism_scope_denied", "conversation/authorize"));
         }
         match name {
             "lico_assistant_profiles" => self

@@ -26,7 +26,6 @@ pub(crate) mod mcp_approval_plan_store;
 pub(crate) mod mcp_streamable_http;
 mod native_agent_parser;
 pub(crate) mod openclaw_host;
-pub(crate) mod opencode_host;
 pub mod process_sandbox;
 pub(crate) mod provider_mcp_registration;
 pub(crate) mod remote_acp_history;
@@ -34,6 +33,7 @@ pub mod stop_control;
 pub(crate) mod strategy_runtime;
 pub(crate) mod user_presence;
 pub mod user_shell_environment;
+pub mod vendor_runtime;
 pub(crate) mod virtual_machine;
 pub mod work_context_ports;
 
@@ -67,50 +67,6 @@ pub use turn_event_emit::{
     StreamSinkGuard, clear_stream_sink, emit_agent_message_chunk, emit_agent_message_completed,
     emit_agent_processing, emit_turn_event, install_stdout_ndjson_sink, install_stream_sink,
 };
-
-/// This host's answer for the Antigravity adapter package's turn-event port.
-///
-/// The package owns *what* one Antigravity turn emits; this host owns *where* it
-/// goes, because the host owns the consumer. The answer is this host's own
-/// emitters rather than a second sink, so an Antigravity event and a Claude Code
-/// event reach the same reader through the same path. The package emits no tool
-/// failure of its own, so it declares no such sink.
-pub(crate) fn antigravity_turn_event_port()
--> licoup_agent_antigravity::port::turn_event::TurnEventPort {
-    licoup_agent_antigravity::port::turn_event::TurnEventPort {
-        emit_turn_event,
-        emit_agent_message_chunk,
-        emit_agent_message_completed,
-        emit_agent_processing,
-    }
-}
-
-/// This host's answer for the Codex adapter package's turn-event port.
-///
-/// The package owns *what* one Codex turn emits; this host owns *where* it goes,
-/// because the host owns the consumer. The answer is this host's own emitter
-/// rather than a second sink, so a Codex event and a Claude Code event reach the same
-/// reader through the same path.
-pub(crate) fn codex_turn_event_port() -> licoup_agent_codex::port::turn_event::TurnEventPort {
-    licoup_agent_codex::port::turn_event::TurnEventPort {
-        emit: emit_turn_event,
-    }
-}
-
-/// This host's answer for the Pi adapter package's turn-event port.
-///
-/// The package owns *what* one Pi turn emits; this host owns *where* it goes,
-/// because the host owns the consumer. The answer is this host's own emitters
-/// rather than a second sink, so a Pi event and a Claude Code event reach the same
-/// reader through the same path.
-pub(crate) fn pi_turn_event_port() -> licoup_agent_pi::port::turn_event::TurnEventPort {
-    licoup_agent_pi::port::turn_event::TurnEventPort {
-        emit_turn_event,
-        emit_agent_message_chunk,
-        emit_agent_message_completed,
-        emit_agent_processing,
-    }
-}
 
 /// The environment one Codex app-server child is launched with.
 ///

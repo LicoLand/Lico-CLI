@@ -1,7 +1,0 @@
-{
-  "schema": "licoup.ui-contribution.v1",
-  "id": "org.licoland.adapter.devin/adapter-status",
-  "kind": "command",
-  "title": "Devin adapter status",
-  "actionRef": "org.licoland.adapter.devin/adapter/status"
-}

@@ -28,8 +28,8 @@ pub(super) fn ensure_membership_profile_default(
            preferred_capabilities, skill_references, preferred_model,
            preferred_reasoning_effort, preferred_environment,
            preferred_permission_mode, preferred_instructions,
-           preferred_context_window, updated_at
-         ) VALUES (?1, 0, 'member', '[]', '[]', '[]', NULL, NULL, NULL, NULL, NULL, NULL, ?2)",
+           preferred_context_window, preferred_source_id, updated_at
+         ) VALUES (?1, 0, 'member', '[]', '[]', '[]', NULL, NULL, NULL, NULL, NULL, NULL, NULL, ?2)",
         params![membership_id, now],
     )?;
     Ok(())
@@ -50,6 +50,7 @@ pub(super) fn profile_intent_from_row(row: &Row<'_>) -> rusqlite::Result<Profile
         preferred_context_window: row
             .get::<_, Option<i64>>(11)?
             .and_then(|value| u64::try_from(value).ok()),
+        preferred_source_id: row.get(12)?,
         updated_at_unix_ms: row.get(8)?,
     })
 }
@@ -111,7 +112,7 @@ pub(super) fn set_profile_responsibility(
          preferred_capabilities, skill_references, preferred_model,
          preferred_reasoning_effort, preferred_environment, updated_at,
          preferred_permission_mode, preferred_instructions,
-         preferred_context_window
+         preferred_context_window, preferred_source_id
          FROM membership_profiles WHERE membership_id=?1",
         params![membership_id],
         profile_intent_from_row,

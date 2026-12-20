@@ -58,3 +58,45 @@ fn model_normalization_rejects_untrusted_names_and_canonicalizes_known_families(
     assert!(sanitize_model_name("$MODEL_FROM_ENV").is_none());
     assert!(sanitize_model_name("model-with-api_key").is_none());
 }
+
+#[test]
+fn timestamp_metadata_still_rejects_but_uppercase_t_model_ids_survive() {
+    // A real ISO timestamp keeps its cache-metadata rejection.
+    assert!(sanitize_model_name("2026-08-05T13:00:00.334386Z").is_none());
+    assert!(sanitize_model_name("20261205T13:00:00Z").is_none());
+    // Uppercase-`T` model ids are not timestamps, with or without the
+    // `custom:` selector colon.
+    assert_eq!(
+        sanitize_model_name("custom:ChatGPT-5").as_deref(),
+        Some("custom:ChatGPT-5")
+    );
+    assert_eq!(
+        sanitize_model_name("custom:TeamModel").as_deref(),
+        Some("custom:TeamModel")
+    );
+    assert_eq!(
+        sanitize_model_name("GPT-Turbo").as_deref(),
+        Some("GPT-Turbo")
+    );
+    // Factory's user custom selectors stay intact end to end.
+    assert_eq!(
+        sanitize_model_name("custom:opencode-go-deepseek-v4-1-flash-fast").as_deref(),
+        Some("custom:opencode-go-deepseek-v4-1-flash-fast")
+    );
+}
+
+#[test]
+fn provider_labels_keep_factory_groups_native() {
+    assert_eq!(
+        provider_label_from_provider_id("factory").as_deref(),
+        Some("Factory")
+    );
+    assert_eq!(
+        provider_label_from_provider_id("generic-chat-completion-api").as_deref(),
+        Some("Custom")
+    );
+    assert_eq!(
+        provider_label_from_provider_id("openai").as_deref(),
+        Some("OpenAI")
+    );
+}

@@ -1,7 +1,0 @@
-{
-  "schema": "licoup.ui-contribution.v1",
-  "id": "org.licoland.adapter.hermes/adapter-status",
-  "kind": "command",
-  "title": "Hermes Agent adapter status",
-  "actionRef": "org.licoland.adapter.hermes/adapter/status"
-}

@@ -450,6 +450,22 @@ fn spawn_host() -> Result<()> {
     if let Some(client_pid) = configured_client_pid() {
         command.env(CLIENT_PID_ENV, client_pid.to_string());
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Detach the singleton host from the caller's controlling terminal so
+        // descendant process groups (such as login-shell environment probes)
+        // cannot be stopped with SIGTTIN/SIGTTOU.
+        // SAFETY: `setsid` is async-signal-safe and runs before `exec`.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
     command
         .spawn()
         .map(|_| ())
@@ -569,6 +585,13 @@ pub(super) fn serve_host() -> Result<()> {
     };
     write_host_generation()?;
     let root = licoup_foundation::platform::paths::portable_data_dir()?;
+    let _prism_hook = match super::prism_hook::PrismHookServer::bind(&root) {
+        Ok(server) => Some(server),
+        Err(_) => {
+            eprintln!("Prism hook callback channel unavailable; continuing without Prism hooks.");
+            None
+        }
+    };
     // The persistent Conversation host and Gateway must admit the same
     // evidence-bound adapters. The Gateway persists hot reloads in this
     // standard overlay; load it before any runtime profile is resolved so a
@@ -589,6 +612,7 @@ pub(super) fn serve_host() -> Result<()> {
 
 fn open_conversation(root: &Path) -> Result<(ConversationService, PersistentConversationRuntime)> {
     let service = ConversationService::open(root)?;
+    service.store().recover_prism_runs()?;
     let runtime = PersistentConversationRuntime::new(service.store().clone());
     let service = super::stdio_rpc::bind_conversation_runtime(service, &runtime, None);
     {
@@ -601,6 +625,7 @@ fn open_conversation(root: &Path) -> Result<(ConversationService, PersistentConv
         });
     }
     // The optional MCP package activates on demand, not when this host opens.
+    runtime.recover_prism_wakes(Some(root.to_owned()))?;
     Ok((service, runtime))
 }
 

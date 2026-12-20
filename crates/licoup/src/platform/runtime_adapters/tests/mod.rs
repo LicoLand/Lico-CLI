@@ -10,6 +10,8 @@ mod pi_turn_events;
 mod probe;
 mod protocol_selector;
 mod registry;
+#[cfg(unix)]
+mod runtime_profile_alignment;
 
 /// Compose this host for the suites below.
 ///

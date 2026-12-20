@@ -9,7 +9,7 @@ use super::super::registry::{
     runtime_driver_profile,
 };
 use super::super::{PACKAGED_RUNTIME_ADAPTER_IDS, RuntimeAdapter};
-use licoup_agent_opencode::driver as opencode_driver;
+use crate::platform::vendor_runtime::serve_openagent::opencode as opencode_driver;
 use serde_json::{Value, json};
 
 fn fact(facts: &[CapabilityFact], name: &str) -> CapabilityFact {

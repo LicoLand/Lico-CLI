@@ -11,7 +11,10 @@ use balance_detector::{
     AccountBinding, BalanceFact, BoundBalance, QuotaWindow as BalanceWindow,
     self_asserted_account_field,
 };
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
 use super::contract::{QuotaFetchError, QuotaProvider, QuotaWindow};
 
@@ -121,4 +124,103 @@ fn exact_decimal(value: f64) -> String {
     } else {
         trimmed.to_owned()
     }
+}
+
+/// Non-transient subscription or budget window exhaustion derived from a
+/// host-bound [`balance_detector::BoundBalance`] (`balance_window_depleted`).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DepletedBalanceWindow {
+    pub agent_id: String,
+    pub provider_ref: String,
+    pub window: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_after_ms: Option<u64>,
+}
+
+impl DepletedBalanceWindow {
+    /// Non-mutating transparency payload surfaced in Mode 1 interactive 1:1 chat
+    /// so user-explicit model selection is never silently swapped.
+    pub fn transparent_notice_json(&self) -> Value {
+        json!({
+            "signal": "balance_window_depleted",
+            "agentId": self.agent_id,
+            "providerRef": self.provider_ref,
+            "window": self.window,
+            "resetsAt": self.resets_at,
+            "retryAfterMs": self.retry_after_ms,
+            "action": "transparent_notice_only",
+        })
+    }
+
+    pub fn to_bridge_fact(&self) -> licoup_a4aa_bridge::profile_custody::DepletedWindowFact {
+        licoup_a4aa_bridge::profile_custody::DepletedWindowFact {
+            agent_id: self.agent_id.clone(),
+            window: self.window.clone(),
+            resets_at: self.resets_at.clone(),
+            retry_after_ms: self.retry_after_ms,
+        }
+    }
+}
+
+/// Extract active `balance_window_depleted` facts from a [`BoundBalance`]
+/// evaluated against `now`. Windows whose `resets_at` has already elapsed are
+/// ignored so expired depletions never linger.
+pub fn depleted_windows_from_bound_balance(
+    agent_id: &str,
+    bound: &BoundBalance,
+    now: OffsetDateTime,
+    fallback_window_seconds: u64,
+) -> Vec<DepletedBalanceWindow> {
+    let mut out = Vec::new();
+    for fact in &bound.facts {
+        let BalanceFact::Quota {
+            window,
+            remaining_percent,
+            remaining_amount,
+            resets_at,
+            ..
+        } = fact
+        else {
+            continue;
+        };
+        let pct_depleted = remaining_percent
+            .as_deref()
+            .and_then(|s| s.parse::<f64>().ok())
+            .is_some_and(|v| v <= 0.0);
+        let amt_depleted = remaining_amount
+            .as_deref()
+            .and_then(|s| s.parse::<f64>().ok())
+            .is_some_and(|v| v <= 0.0);
+        if !pct_depleted && !amt_depleted {
+            continue;
+        }
+        let retry_after_ms = match resets_at.as_deref() {
+            Some(raw) => match OffsetDateTime::parse(raw, &Rfc3339) {
+                Ok(reset_ts) if reset_ts <= now => continue,
+                Ok(reset_ts) => {
+                    let millis = (reset_ts - now).whole_milliseconds().max(1_000);
+                    u64::try_from(millis).ok()
+                }
+                Err(_) => Some(fallback_window_seconds.max(60).saturating_mul(1_000)),
+            },
+            None => Some(fallback_window_seconds.max(60).saturating_mul(1_000)),
+        };
+        let window_label = match window {
+            BalanceWindow::Session => "session".to_owned(),
+            BalanceWindow::Weekly => "weekly".to_owned(),
+            BalanceWindow::Monthly => "monthly".to_owned(),
+            BalanceWindow::Custom(name) => name.clone(),
+        };
+        out.push(DepletedBalanceWindow {
+            agent_id: agent_id.to_owned(),
+            provider_ref: bound.binding.provider_ref.clone(),
+            window: window_label,
+            resets_at: resets_at.clone(),
+            retry_after_ms,
+        });
+    }
+    out
 }

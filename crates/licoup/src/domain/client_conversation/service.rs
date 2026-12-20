@@ -108,6 +108,7 @@ pub const DEFAULT_DIRECT_TURN_WORKERS: usize = 4;
 /// one-shot lane no observer can attach.
 #[derive(Clone, Default)]
 struct HostRuntimePorts {
+    prism: Option<Arc<dyn super::PrismRuntime>>,
     native_turn_sender: Option<Arc<NativeTurnSender>>,
     active_turns: Option<Arc<ActiveTurnsLookup>>,
     steer_turn: Option<Arc<TurnSteer>>,
@@ -329,6 +330,11 @@ impl ConversationService {
         &self.store
     }
 
+    pub fn with_prism_runtime(mut self, runtime: Arc<dyn super::PrismRuntime>) -> Self {
+        self.host.prism = Some(runtime);
+        self
+    }
+
     pub fn execute(&self, request: Value) -> Result<Value> {
         let result = self.execute_inner(request);
         self.notify_attendance();
@@ -343,11 +349,10 @@ impl ConversationService {
             .get("action")
             .and_then(Value::as_str)
             .ok_or_else(|| anyhow!("invalid_request"))?;
-        if let Some(capability) = licoup_application::room::RoomCapability::by_action(action) {
-            if !capability.accepts(object, true) {
-                return Err(anyhow!("invalid_request"));
-            }
-            return super::dynamic_room::execute(capability.operation, &self.store, object);
+        if action == "conversation.room.mcp"
+            || licoup_application::room::RoomCapability::by_action(action).is_some()
+        {
+            return super::dynamic_room::execute(&self.store, request, self.host.prism.as_ref());
         }
         ensure_allowed_fields(action, object)?;
         match action {
@@ -880,6 +885,16 @@ impl ConversationService {
                 super::dynamic_room::handle_subagent_binding_set(&self.store, object)
             }
             "conversation.room.capabilities" => Ok(licoup_application::room::catalog()),
+            "conversation.room.telos.init"
+            | "conversation.room.telos.read"
+            | "conversation.room.telos.patch"
+            | "conversation.room.telos.evidence"
+            | "conversation.room.telos.rewind"
+            | "conversation.room.telos.advance"
+            | "conversation.room.telos.close"
+            | "conversation.room.telos.project" => {
+                super::dynamic_room::execute_room_telos(&self.store, action, object)
+            }
             "apply-interpretation"
             | "correct-association"
             | "revise-agreement"
@@ -1208,7 +1223,7 @@ impl ConversationService {
                 && !mention_ids.iter().any(|existing| existing == id)
             {
                 mention_ids.push(id.to_owned());
-                if ["model", "reasoningEffort"]
+                if ["model", "reasoningEffort", "sourceId"]
                     .iter()
                     .any(|key| mention[*key].as_str().is_some_and(|s| !s.trim().is_empty()))
                 {
@@ -1819,6 +1834,9 @@ impl ConversationService {
             profile
                 .preferred_reasoning_effort
                 .clone_from(&context.preferred_reasoning_effort);
+            profile
+                .preferred_source_id
+                .clone_from(&context.preferred_source_id);
         }
         let native_role = profile.as_ref().and_then(|intent| {
             crate::domain::native_roles::role_from_skill_refs(&intent.skill_references)
@@ -1894,8 +1912,18 @@ impl ConversationService {
         if let (Some(field), Some(guidance)) = (delivery.field, delivery.guidance) {
             params[field] = json!(guidance);
         }
-        if let Some(role) = native_role.as_ref() {
+        if let Some(role) = native_role.as_ref()
+            && !crate::domain::native_roles::is_virtual_agent_reference(&role.id)
+        {
             params["runtimeAgent"] = json!(role.slug);
+        }
+        if let Some(source_id) = context
+            .preferred_source_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            params["sourceId"] = json!(source_id);
         }
         apply_admitted_runtime_fields(
             &mut params,
@@ -2341,6 +2369,70 @@ fn ensure_allowed_fields(action: &str, object: &serde_json::Map<String, Value>) 
             "workingDirectory",
         ],
         "conversation.room.capabilities" => &["action"],
+        "conversation.room.telos.init" => &[
+            "action",
+            "conversationId",
+            "telosId",
+            "originSummary",
+            "baselineRef",
+            "invariants",
+            "objective",
+            "conditions",
+            "initialFocus",
+            "maxWorkingSlots",
+        ],
+        "conversation.room.telos.read" => &["action", "conversationId", "telosId"],
+        "conversation.room.telos.patch" => &[
+            "action",
+            "conversationId",
+            "telosId",
+            "focus",
+            "blocker",
+            "clearBlocker",
+            "putSlots",
+            "dropSlots",
+        ],
+        "conversation.room.telos.evidence" => &[
+            "action",
+            "conversationId",
+            "telosId",
+            "conditionId",
+            "evidenceRef",
+            "evidenceDigest",
+            "verifyCommand",
+            "headSha",
+            "verifyResult",
+        ],
+        "conversation.room.telos.rewind" => &[
+            "action",
+            "conversationId",
+            "telosId",
+            "reason",
+            "clearConditionEvidence",
+        ],
+        "conversation.room.telos.advance" => &[
+            "action",
+            "conversationId",
+            "telosId",
+            "newOriginSummary",
+            "newBaselineRef",
+            "newInvariants",
+            "updatedObjective",
+            "replaceConditions",
+            "carrySlotKeys",
+        ],
+        "conversation.room.telos.close" => &[
+            "action",
+            "conversationId",
+            "telosId",
+            "verifyArtifact",
+            "verifySha256",
+            "headSha",
+            "baselineRegressed",
+        ],
+        "conversation.room.telos.project" => {
+            &["action", "conversationId", "telosId", "traceId", "limit"]
+        }
         "apply-interpretation" | "correct-association" | "propose-criterion-change" => {
             &["action", "conversationId", "proposal"]
         }

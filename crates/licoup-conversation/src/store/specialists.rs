@@ -162,7 +162,7 @@ impl ConversationStore {
     }
 }
 
-fn update_binding(
+pub(super) fn update_binding(
     tx: &Connection,
     conversation_id: &str,
     membership_id: &str,

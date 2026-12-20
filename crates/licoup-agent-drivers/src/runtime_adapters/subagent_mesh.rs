@@ -13,20 +13,10 @@ use std::sync::Arc;
 /// that it may later present through the thin MCP connector. Values are
 /// validated opaque identifiers and never persisted by this helper.
 pub fn apply_subagent_caller_context(command: &mut std::process::Command, params: &Value) {
-    for (key, env_key) in [
-        ("agentId", "LICOUP_MCP_CALLER_PROVIDER"),
-        ("conversationId", "LICOUP_MCP_CONVERSATION_ID"),
-        ("membershipId", "LICOUP_MCP_MEMBERSHIP_ID"),
-        ("parentDispatchId", "LICOUP_MCP_PARENT_DISPATCH_ID"),
-    ] {
-        if let Some(value) = params
-            .get(key)
-            .and_then(Value::as_str)
-            .filter(|value| valid_context_identifier(value))
-        {
-            command.env(env_key, value);
-        }
-    }
+    licoup_foundation::platform::process_supervisor::launch_context::McpLaunchScope::from_params(
+        params,
+    )
+    .apply(command);
 }
 
 /// Bind the portable data root so a provider-spawned MCP connector can locate
@@ -58,14 +48,6 @@ fn host_call(read_only: bool, method: &str, params: &Value) -> Result<Value, Str
 fn caller_config() -> Result<super::port::CallerConfigPort, AdapterFailure> {
     super::port::caller_config()
         .ok_or_else(|| registration_failure("caller_registration_plan_failed"))
-}
-
-fn valid_context_identifier(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 256
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'.' | b'_' | b'-'))
 }
 
 pub fn production_subagent_runtimes(
@@ -761,6 +743,44 @@ mod tests {
         assert_eq!(
             command_environment(&command, "LICOUP_MCP_PARENT_DISPATCH_ID"),
             None
+        );
+    }
+
+    #[test]
+    fn prism_lineage_needs_an_explicit_complete_launch_binding_and_never_carries_over() {
+        let mut command = std::process::Command::new("fixture");
+        command.env("UNRELATED", "keep");
+        let mut params = json!({
+            "agentId":"codex", "conversationId":"room:1", "membershipId":"seat:1",
+            "prismRunLineage":"opaque:1"
+        });
+        apply_subagent_caller_context(&mut command, &params);
+        assert_eq!(
+            command_environment(&command, "PRISM_RUN_LINEAGE").as_deref(),
+            Some("opaque:1")
+        );
+        for key in [
+            "agentId",
+            "conversationId",
+            "membershipId",
+            "prismRunLineage",
+        ] {
+            let mut incomplete = params.clone();
+            incomplete.as_object_mut().unwrap().remove(key);
+            command.env("PRISM_RUN_LINEAGE", "stale");
+            apply_subagent_caller_context(&mut command, &incomplete);
+            assert!(
+                command
+                    .get_envs()
+                    .any(|(key, value)| key == "PRISM_RUN_LINEAGE" && value.is_none())
+            );
+        }
+        params["prismRunLineage"] = json!("not\na reference");
+        apply_subagent_caller_context(&mut command, &params);
+        assert_eq!(command_environment(&command, "PRISM_RUN_LINEAGE"), None);
+        assert_eq!(
+            command_environment(&command, "UNRELATED").as_deref(),
+            Some("keep")
         );
     }
 

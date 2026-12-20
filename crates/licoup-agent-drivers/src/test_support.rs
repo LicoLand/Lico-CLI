@@ -177,9 +177,22 @@ fn client_request(message: &Value) -> Option<ProtocolClientRequest> {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .find(|option| option.get("kind").and_then(Value::as_str) == Some(ALLOW_ONCE_KIND))
+        .filter(|option| option.get("kind").and_then(Value::as_str) == Some(ALLOW_ONCE_KIND))
+        .try_fold(None, |found, option| {
+            found.is_none().then_some(Some(option))
+        })
+        .flatten()
         .and_then(|option| option.get("optionId"))
         .and_then(Value::as_str)
+        .filter(|id| {
+            params["options"].as_array().is_some_and(|options| {
+                options
+                    .iter()
+                    .filter(|option| option["optionId"].as_str() == Some(*id))
+                    .count()
+                    == 1
+            })
+        })
         .map(str::to_owned);
     Some(ProtocolClientRequest {
         id,
@@ -197,6 +210,10 @@ fn client_request(message: &Value) -> Option<ProtocolClientRequest> {
 /// Hermes states a permission question as its own frame rather than as a client
 /// request, which is why its reducer reads this member and the shared profile's
 /// does not.
+pub fn governed_permission(_: &str, message: &Value) -> Option<ProtocolPermissionRequest> {
+    permission_request(message)
+}
+
 fn permission_request(message: &Value) -> Option<ProtocolPermissionRequest> {
     let request = client_request(message)?;
     Some(ProtocolPermissionRequest {

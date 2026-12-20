@@ -40,6 +40,8 @@ pub(crate) struct PersistentConversationRuntime {
 
 struct PersistentConversationRuntimeInner {
     turns: Mutex<HashMap<String, Arc<PersistentTurn>>>,
+    member_admissions: Mutex<HashMap<String, Weak<Mutex<()>>>>,
+    prism_root: std::sync::OnceLock<PathBuf>,
     execution_observers: Mutex<HashMap<(String, String), Arc<execution::ExecutionObservation>>>,
     turns_changed: Condvar,
     clients: AtomicUsize,
@@ -90,6 +92,8 @@ struct PersistentTurnState {
     raw_capture_failed: bool,
     native_provenance_keys: BTreeSet<(String, String, String)>,
     terminal: Option<PersistentTerminal>,
+    continuation_dir: Option<PathBuf>,
+    prism_wake: bool,
     live_raw_text: String,
 }
 
@@ -184,6 +188,8 @@ impl PersistentConversationRuntime {
         let runtime = Self {
             inner: Arc::new(PersistentConversationRuntimeInner {
                 turns: Mutex::new(HashMap::new()),
+                member_admissions: Mutex::new(HashMap::new()),
+                prism_root: std::sync::OnceLock::new(),
                 execution_observers: Mutex::new(HashMap::new()),
                 turns_changed: Condvar::new(),
                 clients: AtomicUsize::new(0),
@@ -544,16 +550,11 @@ impl PersistentConversationRuntime {
 
 fn direct_turn_params(
     context: &licoup::domain::client_conversation::DirectTurnExecutionContext,
+    wake: Option<&Value>,
 ) -> std::result::Result<Value, &'static str> {
-    let delivery = licoup::platform::runtime_adapters::compose_generated_instruction_delivery(
-        &context.agent_id,
-        &context.source_content,
-        context.private_instructions(),
-    )?;
     let mut params = json!({
         "agentId": context.agent_id,
         "agent": context.agent_id,
-        "text": delivery.text,
         "streamEvents": true,
         // 0 means "use the writable policy default", not unbounded.
         "timeoutMs": 0,
@@ -562,16 +563,29 @@ fn direct_turn_params(
         "causationId": context.turn.source_event_id,
         "dispatchId": context.turn.id,
     });
-    if let (Some(field), Some(guidance)) = (delivery.field, delivery.guidance) {
-        params[field] = json!(guidance);
-    }
-    if context.is_assistant {
-        params["continuityKind"] = json!(CONTINUITY_KIND_USER_POSTED);
-    }
-    if !context.source_attachments.is_empty() {
-        params["attachments"] = licoup::domain::client_conversation::dispatch_attachments_param(
-            &context.source_attachments,
-        );
+    if let Some(notice) = wake {
+        if !context.is_assistant || notice["eventId"] != context.turn.source_event_id {
+            return Err("prism_scope_denied");
+        }
+        params["text"] = Value::String(notice.to_string());
+    } else {
+        let delivery = licoup::platform::runtime_adapters::compose_generated_instruction_delivery(
+            &context.agent_id,
+            &context.source_content,
+            context.private_instructions(),
+        )?;
+        params["text"] = json!(delivery.text);
+        if let (Some(field), Some(guidance)) = (delivery.field, delivery.guidance) {
+            params[field] = json!(guidance);
+        }
+        if context.is_assistant {
+            params["continuityKind"] = json!(CONTINUITY_KIND_USER_POSTED);
+        }
+        if !context.source_attachments.is_empty() {
+            params["attachments"] = licoup::domain::client_conversation::dispatch_attachments_param(
+                &context.source_attachments,
+            );
+        }
     }
     for (key, value) in [
         ("sessionId", context.runtime_session_id.as_deref()),
@@ -582,6 +596,7 @@ fn direct_turn_params(
             "reasoningEffort",
             context.preferred_reasoning_effort.as_deref(),
         ),
+        ("sourceId", context.preferred_source_id.as_deref()),
     ] {
         if let Some(value) = value.filter(|value| !value.is_empty()) {
             params[key] = json!(value);
@@ -629,6 +644,7 @@ where
     W: Write + Send + 'static,
 {
     let turn = runtime.begin(&params)?;
+    turn.state.lock().expect("turn state lock").continuation_dir = portable_data_dir.clone();
     if let Some(entry) = &cancellation {
         *entry
             .turn_handle
@@ -793,6 +809,14 @@ fn replay_turn<W: Write>(
             state = turn.changed.wait(state).expect("turn state lock");
         }
     }
+}
+
+/// A structured native interaction reply (Desktop `resolveInteraction` or an
+/// async Prism `pendingApprovals` answer) carries the callback identity
+/// instead of a persistent turn handle, because async Prism runs never live
+/// in `PersistentConversationRuntime`.
+pub(super) fn is_native_interaction_steer(params: &Value) -> bool {
+    params.get("adapterCallbackTokenRef").is_some() || params.get("interactionResponse").is_some()
 }
 
 #[cfg(test)]

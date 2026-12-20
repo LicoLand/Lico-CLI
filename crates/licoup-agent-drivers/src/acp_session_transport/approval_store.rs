@@ -1,4 +1,5 @@
 use super::errors::ProtocolFailure;
+use licoup_foundation::platform::native_agent_interaction::ParkedInteraction;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -20,10 +21,49 @@ pub fn register_park_and_inbox(
     requester_agent_id: &str,
     request_id: &Value,
     display_summary: &str,
-    option_id: Option<&str>,
+    _option_id: Option<&str>,
     requested_tools: &[String],
     decision_tx: std::sync::mpsc::SyncSender<bool>,
 ) -> Result<(), ProtocolFailure> {
+    let (route, payload) = park_and_inbox(
+        token,
+        session_id,
+        turn_id,
+        requester_agent_id,
+        request_id,
+        display_summary,
+        requested_tools,
+    )?;
+    std::thread::spawn(move || {
+        if let Ok(response) = route.response_rx.recv() {
+            let _ = decision_tx.send(
+                response
+                    .get("allow")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            );
+        }
+    });
+    licoup_foundation::platform::turn_event_emit::emit_turn_event(
+        "agent.approval.needed",
+        session_id,
+        turn_id,
+        payload,
+    );
+    Ok(())
+}
+
+/// A polling transport owns the receiver directly and publishes the returned
+/// private payload only after binding it to the host's live run.
+pub fn park_and_inbox(
+    token: &str,
+    session_id: &str,
+    turn_id: &str,
+    requester_agent_id: &str,
+    request_id: &Value,
+    display_summary: &str,
+    requested_tools: &[String],
+) -> Result<(ParkedInteraction, Value), ProtocolFailure> {
     let session_id = session_id.to_string();
     if session_id.trim().is_empty() || turn_id.trim().is_empty() {
         return Err(ProtocolFailure::user_interaction(
@@ -53,17 +93,6 @@ pub fn register_park_and_inbox(
             "server/request",
         )
     })?;
-    std::thread::spawn(move || {
-        if let Ok(response) = route.response_rx.recv() {
-            let _ = decision_tx.send(
-                response
-                    .get("allow")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-            );
-        }
-    });
-    let _ = option_id;
     // The native interaction remains pending until the user responds or the
     // live transport settles it. This far-future inbox timestamp is only a
     // schema field; it is not a route expiry or a turn timeout.
@@ -87,7 +116,11 @@ pub fn register_park_and_inbox(
         "requestedTools": requested_tools,
         "riskLevel": "local_effect",
     }));
-    if register.is_err() {
+    if !register.is_ok_and(|response| {
+        response["ok"] == true
+            && response["registered"] == true
+            && response["pendingOperationId"] == pending_operation_id
+    }) {
         // Inbox registration failure must not leave an unresolvable park.
         licoup_foundation::platform::native_agent_interaction::abandon(token);
         return Err(ProtocolFailure::new(
@@ -99,10 +132,8 @@ pub fn register_park_and_inbox(
     let _ = super::approval_port::evaluate_fanout(&json!({
         "pendingOperationId": pending_operation_id,
     }));
-    licoup_foundation::platform::turn_event_emit::emit_turn_event(
-        "agent.approval.needed",
-        &session_id,
-        turn_id,
+    Ok((
+        route,
         json!({
             "agentId": requester_agent_id,
             "adapterCallbackTokenRef": token,
@@ -115,8 +146,7 @@ pub fn register_park_and_inbox(
             "originEndpointId": "local-desktop",
             "trustedEndpointIds": ["local-desktop"],
         }),
-    );
-    Ok(())
+    ))
 }
 
 #[cfg(test)]

@@ -52,12 +52,15 @@ impl NativeRole {
     }
 
     pub fn profile_intent_update(&self) -> crate::domain::client_conversation::ProfileIntentUpdate {
+        let is_va = is_virtual_agent_reference(&self.id);
         crate::domain::client_conversation::ProfileIntentUpdate {
             skill_references: vec![self.id.clone()],
-            preferred_model: bounded_profile_field(self.preferred_model.as_deref()),
-            preferred_reasoning_effort: bounded_profile_field(
-                self.preferred_reasoning_effort.as_deref(),
-            ),
+            preferred_model: (!is_va)
+                .then(|| bounded_profile_field(self.preferred_model.as_deref()))
+                .flatten(),
+            preferred_reasoning_effort: (!is_va)
+                .then(|| bounded_profile_field(self.preferred_reasoning_effort.as_deref()))
+                .flatten(),
             ..crate::domain::client_conversation::ProfileIntentUpdate::default()
         }
     }
@@ -68,24 +71,64 @@ pub fn skill_reference(host_agent_id: &str, slug: &str) -> String {
 }
 
 pub fn parse_skill_reference(value: &str) -> Option<(&str, &str)> {
-    let rest = value.strip_prefix(SKILL_PREFIX)?;
-    rest.split_once('/')
-        .filter(|(host, slug)| !host.is_empty() && !slug.is_empty())
+    if let Some(rest) = value.strip_prefix(SKILL_PREFIX) {
+        return rest
+            .split_once('/')
+            .filter(|(host, slug)| !host.is_empty() && !slug.is_empty());
+    }
+    if let Some(rest) =
+        value.strip_prefix(licoup_a4aa_bridge::profile_custody::VIRTUAL_AGENT_PREFIX)
+    {
+        return rest
+            .split_once('/')
+            .filter(|(kind, slug)| matches!(*kind, "binding" | "profile") && !slug.is_empty());
+    }
+    None
+}
+
+pub fn is_virtual_agent_reference(value: &str) -> bool {
+    licoup_a4aa_bridge::profile_custody::parse_virtual_selector(value).is_some()
 }
 
 pub fn role_from_skill_refs(skill_references: &[String]) -> Option<NativeRole> {
-    skill_references
-        .iter()
-        .find_map(|item| item.starts_with(SKILL_PREFIX).then(|| find(item)).flatten())
+    skill_references.iter().find_map(|item| {
+        (item.starts_with(SKILL_PREFIX) || is_virtual_agent_reference(item))
+            .then(|| find(item))
+            .flatten()
+    })
 }
 
 pub fn list() -> Vec<NativeRole> {
-    #[cfg(test)]
-    {
-        test_roles().unwrap_or_default()
+    let mut roles = {
+        #[cfg(test)]
+        {
+            test_roles().unwrap_or_default()
+        }
+        #[cfg(not(test))]
+        {
+            discover_with(&HostRoots::from_environment())
+        }
+    };
+    if let Ok(va_root) = licoup_foundation::platform::paths::virtual_agent_home_read_only() {
+        let mut seen: BTreeSet<String> = roles.iter().map(|r| r.id.clone()).collect();
+        for discovered in licoup_a4aa_bridge::profile_custody::discover_virtual_roles(&va_root) {
+            if seen.insert(discovered.id.clone()) {
+                roles.push(NativeRole {
+                    id: discovered.id,
+                    host_agent_id: discovered.host_agent_id,
+                    slug: discovered.slug,
+                    name: discovered.name,
+                    // Sealed VA profile instructions remain inside the VA store and
+                    // are materialized at dispatch rather than copied into snapshots.
+                    instructions: String::new(),
+                    preferred_model: discovered.preferred_model,
+                    preferred_reasoning_effort: discovered.preferred_reasoning_effort,
+                });
+            }
+        }
+        roles.sort_by(|left, right| left.id.cmp(&right.id));
     }
-    #[cfg(not(test))]
-    discover_with(&HostRoots::from_environment())
+    roles
 }
 
 pub fn find(id: &str) -> Option<NativeRole> {

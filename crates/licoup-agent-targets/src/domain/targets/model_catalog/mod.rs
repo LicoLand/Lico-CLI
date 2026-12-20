@@ -50,7 +50,10 @@ use config::{
 use devin::{
     collect_devin_cli_model_catalog, devin_configured_default_model, devin_sessions_default_model,
 };
-use factory::collect_factory_model_catalog;
+use factory::{
+    collect_factory_cli_model_catalog, collect_factory_help_model_catalog,
+    collect_factory_model_catalog,
+};
 use history::collect_model_catalog_from_history;
 use kilo::{collect_kilo_code_model_catalog, remove_kilo_session_identities};
 use merge::{
@@ -296,6 +299,19 @@ pub(super) fn model_catalog_for_target(
             collect_factory_model_catalog(params, &mut entries, &mut sources, &mut diagnostics);
         if default_model.is_none() {
             default_model = configured_default;
+        }
+        // The native `droid.list_models` catalog is authoritative: it replaces
+        // every local row (settings, cache, config, history) because `droid`
+        // itself refuses models the installed account cannot use. Offline or
+        // disabled lookups keep those rows and fall back to `droid exec
+        // --help` for per-model reasoning efforts.
+        if collect_factory_cli_model_catalog(params, &mut entries, &mut sources, &mut diagnostics) {
+            authoritative_native_catalog = true;
+        } else if let Some(help_default) =
+            collect_factory_help_model_catalog(params, &mut entries, &mut sources, &mut diagnostics)
+            && default_model.is_none()
+        {
+            default_model = Some(help_default);
         }
     }
 

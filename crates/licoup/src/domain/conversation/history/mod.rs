@@ -58,6 +58,7 @@ mod kimi;
 mod lico_agent;
 mod message_projection;
 mod pi;
+pub(crate) mod prism;
 mod project_workspace;
 mod projection_cache;
 mod query;

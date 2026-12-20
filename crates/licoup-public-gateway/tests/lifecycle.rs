@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::PathBuf,
     process::{Child, Command, Stdio},
 };
@@ -22,7 +22,7 @@ impl Fixture {
     fn new() -> Self {
         let root =
             std::env::temp_dir().join(format!("licoup-mcp-contract-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&root).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
         let cli = root.join("fixture-cli");
         fs::write(&cli, r##"#!/usr/bin/env node
 const fs = require('node:fs');
@@ -42,6 +42,11 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
   if (request.params.args[1] === 'execute') {
     const call = JSON.parse(request.params.args[3]);
     result = {accepted:true,operation:call.name,state:fs.readFileSync(marker,'utf8')};
+    if (call.name === 'lico_prism_summon') {
+      result.bound = call.caller.providerId === 'fixture' && call.caller.conversationId === 'room:1'
+        && call.caller.membershipId === 'seat:1' && call.caller.prismRunLineage === 'opaque:1'
+        && !('prismRunLineage' in call.arguments);
+    }
     if (call.name === 'lico_subagents_list' && fs.existsSync(path.join(root,'hold-list'))) {
       fs.writeFileSync(path.join(root,'list-started'),'yes');
       const timer = setInterval(() => {
@@ -73,16 +78,20 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
         serde_json::from_slice(&output.stdout).unwrap()
     }
     fn connector(&self) -> Child {
-        Command::new(MCP)
+        self.connector_command().spawn().unwrap()
+    }
+    fn connector_command(&self) -> Command {
+        let mut command = Command::new(MCP);
+        command
             .args(["--caller", "fixture"])
             .env("HOME", &self.root)
             .env("XDG_CONFIG_HOME", self.root.join("xdg"))
             .env("LICOUP_HOME", &self.root)
+            .env_remove("PRISM_RUN_LINEAGE")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap()
+            .stderr(Stdio::null());
+        command
     }
 }
 impl Drop for Fixture {
@@ -119,7 +128,13 @@ fn gateway_registers_and_routes_the_complete_room_catalog() {
     )
     .unwrap();
     assert_eq!(fixture.lifecycle("start")["state"], "running");
-    let mut connector = fixture.connector();
+    let mut connector = fixture
+        .connector_command()
+        .env("LICOUP_MCP_CONVERSATION_ID", "room:1")
+        .env("LICOUP_MCP_MEMBERSHIP_ID", "seat:1")
+        .env("PRISM_RUN_LINEAGE", "opaque:1")
+        .spawn()
+        .unwrap();
     let mut input = connector.stdin.take().unwrap();
     let mut output = BufReader::new(connector.stdout.take().unwrap());
     exchange(
@@ -133,7 +148,8 @@ fn gateway_registers_and_routes_the_complete_room_catalog() {
         json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}),
     );
     let published = listed["result"]["tools"].as_array().unwrap();
-    assert_eq!(published.len(), 13);
+    assert_eq!(tools.len(), 13);
+    assert_eq!(published.len(), 5 + tools.len());
     for tool in tools {
         assert!(
             published
@@ -152,6 +168,24 @@ fn gateway_registers_and_routes_the_complete_room_catalog() {
         called["result"]["structuredContent"]["operation"],
         "lico_prism_summon"
     );
+    assert_eq!(called["result"]["structuredContent"]["bound"], true);
+    for arguments in [
+        json!({"sandboxId":"box:1","verifyArgs":["check"]}),
+        json!({"sandboxId":"box:1","verifyCommand":"check"}),
+        json!({"sandboxId":"box:1","prismRunLineage":"forged"}),
+    ] {
+        let rejected = exchange(
+            &mut input,
+            &mut output,
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{
+                "name":"lico_prism_sandbox_inspect","arguments":arguments
+            }}),
+        );
+        assert!(
+            rejected.get("error").is_some() || rejected["result"]["isError"] == true,
+            "{rejected}"
+        );
+    }
     drop(input);
     assert!(connector.wait().unwrap().success());
 }

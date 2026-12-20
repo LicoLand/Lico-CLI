@@ -1,12 +1,9 @@
-//! Host bridge for OpenCode CLI v2 (`opencode v2.x`).
-//!
-//! OpenCode v2 replaced the unauthenticated v1 loopback `/global/health` serve
-//! surface with an authenticated v2 server and a first-class `opencode run
-//! --format json` NDJSON execution lane. When the detected executable
-//! reports `opencode v2.*`, this module executes turns and capability probes
-//! against the v2 CLI directly while leaving v1 installations and the v1
-//! `licoup-agent-opencode` package corpus untouched.
+//! Host bridge for OpenCode CLI v2 (`opencode v2.x`), backed by `a4aa_opencode::cli_json`.
 
+use a4aa_opencode::cli_json::{
+    CliJsonTurn, build_run_args, capability_probe_document, is_automatic_permission,
+    is_v2_version_output,
+};
 use licoup_foundation::platform::process_supervisor::{
     SupervisedChild, configure_untrusted_agent_command, run_bounded_untrusted_agent_output,
 };
@@ -20,6 +17,7 @@ use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::platform::vendor_runtime::serve_openagent::opencode as opencode_v1;
 use licoup_agent_drivers::acp_driver_runtime::timestamp;
 use licoup_agent_drivers::runtime_adapters::adapter::RuntimeAdapter;
 use licoup_agent_drivers::runtime_adapters::model::NormalizedExecution;
@@ -27,9 +25,7 @@ use licoup_agent_drivers::runtime_adapters::normalization::normalize_acp;
 use licoup_agent_drivers::runtime_adapters::port::{
     AcpCapabilityFacts, AgentRun, DrivenRun, DriverEffectiveSettings, DriverFailureFacts,
 };
-use licoup_agent_opencode::driver as opencode_driver;
-use licoup_agent_opencode::parser as opencode_parser;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 pub(super) fn is_opencode_v2(executable: &str) -> bool {
     static CACHE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
@@ -46,11 +42,7 @@ pub(super) fn is_opencode_v2(executable: &str) -> bool {
     )
     .ok()
     .filter(|out| !out.timed_out && out.status.is_some_and(|s| s.success()))
-    .map(|out| {
-        let text = String::from_utf8_lossy(&out.stdout);
-        let trimmed = text.trim();
-        trimmed.starts_with("opencode v2.") || trimmed.starts_with("2.")
-    })
+    .map(|out| is_v2_version_output(&String::from_utf8_lossy(&out.stdout)))
     .unwrap_or(false);
     if let Ok(mut guard) = cache.lock() {
         guard.insert(executable.to_owned(), detected);
@@ -59,30 +51,14 @@ pub(super) fn is_opencode_v2(executable: &str) -> bool {
 }
 
 pub(super) fn probe_v2() -> Value {
-    json!({
-        "available": true,
-        "supported": true,
-        "protocolVersion": 2,
-        "newSession": true,
-        "loadSession": true,
-        "resumeSession": true,
-        "closeSession": false,
-        "listSessions": false,
-        "deleteSession": false,
-        "imagePrompts": false,
-        "audioPrompts": false,
-        "embeddedContext": true,
-        "structuredStream": true,
-        "errorCode": Value::Null,
-    })
+    capability_probe_document()
 }
 
 fn automatic(params: &Value) -> bool {
-    params["allowAll"] == true
-        || matches!(
-            params["permissionMode"].as_str(),
-            Some("auto" | "autonomous" | "bypass" | "workspace-write")
-        )
+    is_automatic_permission(
+        params["allowAll"] == true,
+        params["permissionMode"].as_str(),
+    )
 }
 
 pub(super) fn execute_v2(run: &AgentRun<'_>) -> NormalizedExecution {
@@ -107,18 +83,13 @@ pub(super) fn execute_v2(run: &AgentRun<'_>) -> NormalizedExecution {
 
     let mut cmd = Command::new(run.executable);
     configure_untrusted_agent_command(&mut cmd);
-    cmd.args(["run", "--format", "json"]);
     let allow_all = automatic(run.params);
-    if allow_all {
-        cmd.arg("--auto");
-    }
-    if let Some(m) = model.as_deref() {
-        cmd.args(["-m", m]);
-    }
     let prior_sid = run.session_id.trim();
-    if !prior_sid.is_empty() {
-        cmd.args(["-s", prior_sid]);
-    }
+    cmd.args(build_run_args(
+        allow_all,
+        model.as_deref(),
+        (!prior_sid.is_empty()).then_some(prior_sid),
+    ));
     if let Some(cwd) = run.cwd {
         cmd.current_dir(cwd).env("PWD", cwd);
     }
@@ -132,7 +103,7 @@ pub(super) fn execute_v2(run: &AgentRun<'_>) -> NormalizedExecution {
             "turn/spawn",
             started_at,
             None,
-            Turn::default(),
+            CliJsonTurn::default(),
         );
     };
     let deadline =
@@ -148,10 +119,7 @@ pub(super) fn execute_v2(run: &AgentRun<'_>) -> NormalizedExecution {
             }
         }
     });
-    let mut turn = Turn {
-        session: prior_sid.to_owned(),
-        ..Default::default()
-    };
+    let mut turn = CliJsonTurn::new(prior_sid);
     let mut timed_out = false;
     loop {
         let next = match deadline {
@@ -223,7 +191,7 @@ pub(super) fn execute_v2(run: &AgentRun<'_>) -> NormalizedExecution {
     let session_id = turn.session;
     let output = turn.output;
     let cwd_str = run.cwd.map(|p: &Path| p.to_string_lossy().into_owned());
-    let transitions = opencode_parser::completed_transitions(&output);
+    let transitions = opencode_v1::completed_transitions(&output);
 
     normalize_acp(
         RuntimeAdapter::OpenCode,
@@ -257,7 +225,7 @@ pub(super) fn execute_v2(run: &AgentRun<'_>) -> NormalizedExecution {
             stdout_truncated: false,
             stderr_truncated: false,
             started_at,
-            runtime_protocol: opencode_driver::RUNTIME_PROTOCOL,
+            runtime_protocol: opencode_v1::RUNTIME_PROTOCOL,
             driver_id: "opencode-serve",
         },
     )
@@ -265,23 +233,41 @@ pub(super) fn execute_v2(run: &AgentRun<'_>) -> NormalizedExecution {
 
 fn failed_v2(
     code: &str,
-    message: &str,
+    fallback_message: &str,
     stage: &'static str,
     started_at: String,
     status_code: Option<i32>,
-    turn: Turn,
+    turn: CliJsonTurn,
 ) -> NormalizedExecution {
-    let message = turn.error_message.as_deref().unwrap_or(message);
+    let message = if let Some(detail) = turn.raw_error_detail.as_deref() {
+        let category = turn.category.as_deref().unwrap_or("OpenCode");
+        let status_suffix = turn
+            .http_status
+            .map(|s| format!(" ({s})"))
+            .unwrap_or_default();
+        let summary = crate::domain::client_conversation::diagnostic_summary(detail).unwrap_or(
+            match turn.http_status {
+                Some(401) => "Authentication required.",
+                Some(403) => "Access denied.",
+                Some(429) => "Rate limit exceeded.",
+                _ => "Turn failed.",
+            },
+        );
+        format!("{category}{status_suffix}: {summary}")
+    } else {
+        turn.error_message
+            .unwrap_or_else(|| fallback_message.to_owned())
+    };
     let session = (!turn.session.is_empty()).then(|| turn.session.clone());
     let mut result = normalize_acp(
         RuntimeAdapter::OpenCode,
         DrivenRun {
             ok: false,
             output: turn.output,
-            transitions: opencode_parser::failure_transitions(code, stage, message),
+            transitions: opencode_v1::failure_transitions(code, stage, &message),
             error: Some(DriverFailureFacts {
                 code: code.to_owned(),
-                message: message.to_owned(),
+                message,
                 stage: stage.to_owned(),
                 component: turn.category,
                 retryable: turn.retryable,
@@ -303,7 +289,7 @@ fn failed_v2(
             stdout_truncated: false,
             stderr_truncated: false,
             started_at,
-            runtime_protocol: opencode_driver::RUNTIME_PROTOCOL,
+            runtime_protocol: opencode_v1::RUNTIME_PROTOCOL,
             driver_id: "opencode-serve",
         },
     );
@@ -313,103 +299,10 @@ fn failed_v2(
     result
 }
 
-#[derive(Default)]
-struct Turn {
-    session: String,
-    output: String,
-    error_message: Option<String>,
-    category: Option<String>,
-    retryable: Option<bool>,
-    retry_after_ms: Option<u64>,
-    http_status: Option<i32>,
-    failed: bool,
-    done: bool,
-}
-
-impl Turn {
-    fn consume<'a>(&mut self, frame: &'a Value) -> Option<&'a str> {
-        if let Some(session) = frame
-            .get("sessionID")
-            .or_else(|| frame.get("sessionId"))
-            .and_then(Value::as_str)
-            .filter(|s| {
-                !s.is_empty()
-                    && s.len() <= 256
-                    && s.bytes().all(|b| {
-                        b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':' | b'.')
-                    })
-            })
-        {
-            self.session = session.to_owned();
-        }
-        match frame["type"].as_str() {
-            Some("text") => {
-                let chunk = frame["part"]["text"].as_str()?;
-                self.output.push_str(chunk);
-                return Some(chunk);
-            }
-            Some("error") => {
-                self.failed = true;
-                let error = &frame["error"];
-                let status = error
-                    .get("status")
-                    .or_else(|| error.pointer("/data/statusCode"));
-                self.http_status = status
-                    .and_then(|v| {
-                        v.as_i64()
-                            .and_then(|s| i32::try_from(s).ok())
-                            .or_else(|| v.as_str()?.parse().ok())
-                    })
-                    .filter(|s| (100..=599).contains(s));
-                let category = error["type"]
-                    .as_str()
-                    .or_else(|| error["name"].as_str())
-                    .filter(|name| {
-                        name.len() <= 48
-                            && name.split('.').all(|part| {
-                                !part.is_empty()
-                                    && part.len() <= 24
-                                    && part.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_')
-                            })
-                    })
-                    .unwrap_or("OpenCode");
-                self.category = Some(category.to_owned());
-                self.retryable = error["isRetryable"]
-                    .as_bool()
-                    .or_else(|| error["data"]["isRetryable"].as_bool());
-                self.retry_after_ms = error["retryAfterMs"]
-                    .as_u64()
-                    .or_else(|| error["data"]["retryAfterMs"].as_u64());
-                let status = self
-                    .http_status
-                    .map(|s| format!(" ({s})"))
-                    .unwrap_or_default();
-                let detail = error["message"]
-                    .as_str()
-                    .or_else(|| error["data"]["message"].as_str())
-                    .and_then(crate::domain::client_conversation::diagnostic_summary)
-                    .unwrap_or(match self.http_status {
-                        Some(401) => "Authentication required.",
-                        Some(403) => "Access denied.",
-                        Some(429) => "Rate limit exceeded.",
-                        _ => "Turn failed.",
-                    });
-                self.error_message = Some(format!("{category}{status}: {detail}"));
-            }
-            Some("step_finish") => match frame["part"]["reason"].as_str() {
-                Some("tool-calls") | None => {}
-                Some("stop") => self.done = true,
-                _ => self.failed = true,
-            },
-            _ => {}
-        }
-        None
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn opencode_v2_propagates_http_error_identity_and_partial_reply() {
@@ -419,7 +312,7 @@ mod tests {
         }
         assert!(!automatic(&json!({"permissionMode":"ask"})));
         assert!(automatic(&json!({"allowAll":true})));
-        let mut turn = Turn::default();
+        let mut turn = CliJsonTurn::default();
         turn.consume(&json!({"type":"text","sessionID":"session-a","part":{"text":"partial"}}));
         turn.consume(&json!({"type":"error","error":{"type":"provider.auth","status":403,"message":"Subscription ended."}}));
         let result = failed_v2(
@@ -441,7 +334,7 @@ mod tests {
     #[test]
     fn opencode_v2_keeps_retry_hints_without_returning_private_details() {
         crate::agent_port::install();
-        let mut turn = Turn::default();
+        let mut turn = CliJsonTurn::default();
         turn.consume(&json!({"type":"error","error":{"name":"RateLimit","data":{"message":"Rate limited. Additional private details","statusCode":429,"retryAfterMs":123,"isRetryable":true}}}));
         let result = failed_v2(
             "opencode_v2_turn_failed",
@@ -459,7 +352,7 @@ mod tests {
 
     #[test]
     fn opencode_v2_ndjson_keeps_text_through_tools_and_reports_errors() {
-        let mut turn = Turn::default();
+        let mut turn = CliJsonTurn::default();
         for frame in [
             json!({"type":"text","sessionID":"fixture","part":{"text":"one "}}),
             json!({"type":"step_finish","part":{"reason":"tool-calls"}}),
@@ -472,7 +365,7 @@ mod tests {
         assert!(!turn.done && !turn.failed);
         turn.consume(&json!({"type":"step_finish","part":{"reason":"stop"}}));
         assert!(turn.done);
-        let mut failed = Turn::default();
+        let mut failed = CliJsonTurn::default();
         failed.consume(&json!({"type":"error","error":{"message":"fixture"}}));
         assert!(failed.failed && !failed.done);
     }

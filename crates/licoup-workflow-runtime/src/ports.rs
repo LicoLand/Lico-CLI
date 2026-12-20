@@ -806,6 +806,7 @@ mod tests {
             preferred_permission_mode: Some("caller-permission-mode".to_owned()),
             preferred_instructions: Some("caller-instructions".to_owned()),
             preferred_context_window: Some(128_000),
+            preferred_source_id: None,
             responsibility: ProfileResponsibility::Assistant,
             updated_at_unix_ms: 9,
         };

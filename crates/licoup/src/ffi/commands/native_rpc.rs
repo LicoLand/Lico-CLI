@@ -157,6 +157,11 @@ pub fn request_for_command(command: &AdmittedCommand) -> Result<Option<(Value, H
     let params = command
         .option_json("stdin-json")
         .ok_or_else(|| anyhow!("invalid_params"))?;
+    if command.path() == ["conversation", "execute"]
+        && super::client_conversation::requires_existing_host(params)
+    {
+        return Ok(None);
+    }
     Ok(Some((
         conversation_host_client::request_for_method(method, params)?,
         output,
@@ -249,5 +254,31 @@ mod tests {
         assert!(request_for_command(&admitted("unknown-private-method", "{}")).is_err());
         assert!(request_for_command(&admitted("execute", "{}")).is_err());
         assert!(request_for_command(&admitted("catalog.list", "[]")).is_err());
+    }
+
+    #[test]
+    fn governed_conversation_execute_stays_on_the_local_command_path() {
+        let command = |body: &str| {
+            admit_cli_command(
+                ["conversation", "execute", "--stdin-json", body]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+            )
+            .unwrap()
+        };
+        for governed in [
+            r#"{"action":"conversation.room.mcp"}"#,
+            r#"{"action":"conversation.room.summon","mode":"async"}"#,
+            r#"{"action":"conversation.room.summon","verifyProfile":"check"}"#,
+        ] {
+            assert!(request_for_command(&command(governed)).unwrap().is_none());
+        }
+        for ordinary in [
+            r#"{"action":"conversation.room.summon","mode":"await"}"#,
+            r#"{"action":"conversation.room.roster"}"#,
+        ] {
+            assert!(request_for_command(&command(ordinary)).unwrap().is_some());
+        }
     }
 }

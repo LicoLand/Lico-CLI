@@ -1,4 +1,4 @@
-schema_version = "licoup.agent-scan-paths.v2"
+schema_version = "licoup.agent-scan-paths.v3"
 
 # Automatic Agent discovery may probe only the paths listed here. The scanner
 # never walks PATH, personal library roots, photo/music libraries, or network
@@ -151,6 +151,32 @@ apps = [
   { oses = ["macos"], path = "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT" },
   { oses = ["macos"], path = "{home}/Applications/ChatGPT.app/Contents/MacOS/ChatGPT" },
 ]
+# Ordered runtime install channels (priority first; sub-tables come last so
+# the agent's own keys stay its own). A PATH `codex` shim that thin-wraps
+# into the ChatGPT.app bundle re-classifies into the desktop-app source
+# instead of minting a second, equivalent source.
+[[agents.sources]]
+id = "desktop-app"
+kind = "desktop-app"
+label = "Desktop App"
+binaries = ["codex"]
+binary_dirs = [
+  { oses = ["macos"], path = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS" },
+  { oses = ["macos"], path = "{home}/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS" },
+  { oses = ["macos"], path = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin" },
+  { oses = ["macos"], path = "{home}/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin" },
+]
+apps = [
+  { oses = ["macos"], path = "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT" },
+  { oses = ["macos"], path = "{home}/Applications/ChatGPT.app/Contents/MacOS/ChatGPT" },
+]
+
+[[agents.sources]]
+id = "cli"
+kind = "cli"
+label = "Codex CLI"
+path_binaries = ["codex"]
+binaries = ["codex"]
 
 [[agents]]
 id = "claude-code"
@@ -201,6 +227,15 @@ history = [
   { path = "{home}/.gemini/antigravity-ide", kind = "antigravity-bridge" },
   { path = "{home}/.gemini/antigravity-cli", kind = "antigravity-cli" },
 ]
+# One drivable channel: the standalone `agy` CLI. The desktop bundle ships
+# only IDE helpers and no lane-drivable CLI runtime, so it stays a
+# detection marker, not a declared runtime source.
+[[agents.sources]]
+id = "cli"
+kind = "cli"
+label = "AGY CLI"
+path_binaries = ["agy"]
+binaries = ["agy"]
 
 [[agents]]
 id = "copilot"
@@ -344,6 +379,30 @@ id = "deepseek-harness"
 history = [
   { path = "{home}/.dsh/sessions", kind = "deepseek-harness-session-store" },
 ]
+# The Electron desktop app bundles a full `dsh` CLI (an Electron-as-Node
+# shim) speaking the same protocol; the npm global install is its own
+# source — its PATH shim execs the node_modules entry, outside every
+# declared bundle.
+[[agents.sources]]
+id = "desktop-app"
+kind = "desktop-app"
+label = "Desktop App"
+binaries = ["dsh"]
+binary_dirs = [
+  { oses = ["macos"], path = "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin" },
+  { oses = ["macos"], path = "{home}/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin" },
+]
+apps = [
+  { oses = ["macos"], path = "/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness" },
+  { oses = ["macos"], path = "{home}/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness" },
+]
+
+[[agents.sources]]
+id = "cli"
+kind = "cli"
+label = "DSH CLI"
+path_binaries = ["dsh"]
+binaries = ["dsh"]
 
 [[agents]]
 id = "devin"
@@ -367,6 +426,12 @@ history = [
 
 [[agents]]
 id = "factory"
+binaries = [
+  # The desktop app bundles the current `droid`; a standalone install can
+  # lag releases behind it.
+  { oses = ["macos"], path = "/Applications/Factory.app/Contents/Resources/bin" },
+  { oses = ["macos"], path = "{home}/Applications/Factory.app/Contents/Resources/bin" },
+]
 apps = [
   { oses = ["macos"], path = "/Applications/Factory.app/Contents/MacOS/Factory" },
   { oses = ["macos"], path = "{home}/Applications/Factory.app/Contents/MacOS/Factory" },
@@ -377,3 +442,25 @@ detection = [
 history = [
   { path = "{home}/.factory/sessions", kind = "factory-session-store" },
 ]
+# The bundled `droid` and a standalone `~/.local/bin/droid` binary are
+# distinct installs: same name, different runtime, both offered.
+[[agents.sources]]
+id = "desktop-app"
+kind = "desktop-app"
+label = "Desktop App"
+binaries = ["droid"]
+binary_dirs = [
+  { oses = ["macos"], path = "/Applications/Factory.app/Contents/Resources/bin" },
+  { oses = ["macos"], path = "{home}/Applications/Factory.app/Contents/Resources/bin" },
+]
+apps = [
+  { oses = ["macos"], path = "/Applications/Factory.app/Contents/MacOS/Factory" },
+  { oses = ["macos"], path = "{home}/Applications/Factory.app/Contents/MacOS/Factory" },
+]
+
+[[agents.sources]]
+id = "cli"
+kind = "cli"
+label = "Droid CLI"
+path_binaries = ["droid", "factory"]
+binaries = ["droid"]

@@ -25,6 +25,7 @@ fn antigravity_context_environment() -> Value {
         "LICOUP_MCP_CONVERSATION_ID": "${LICOUP_MCP_CONVERSATION_ID}",
         "LICOUP_MCP_MEMBERSHIP_ID": "${LICOUP_MCP_MEMBERSHIP_ID}",
         "LICOUP_MCP_PARENT_DISPATCH_ID": "${LICOUP_MCP_PARENT_DISPATCH_ID}",
+        "PRISM_RUN_LINEAGE": "${PRISM_RUN_LINEAGE}",
     })
 }
 
@@ -458,6 +459,7 @@ fn codex_context_env_vars() -> toml::Value {
             "LICOUP_MCP_CONVERSATION_ID",
             "LICOUP_MCP_MEMBERSHIP_ID",
             "LICOUP_MCP_PARENT_DISPATCH_ID",
+            "PRISM_RUN_LINEAGE",
         ]
         .into_iter()
         .map(|name| toml::Value::String(name.to_owned()))

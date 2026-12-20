@@ -384,7 +384,7 @@
     },
     "publishedProfile": {
       "type": "string",
-      "enum": ["agent-execution", "model-provider", "usage-metric", "package-deployment", "declarative-ui"]
+      "enum": ["agent-execution", "model-provider", "usage-metric", "package-deployment", "declarative-ui", "host-bridge"]
     },
     "hostPrimitive": {
       "type": "string",

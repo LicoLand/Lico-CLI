@@ -402,11 +402,17 @@ impl ConversationStore {
                     preferences.validate().map_err(anyhow::Error::msg)?;
                     // Inline selections belong to the message, not the seat.
                     let id=Self::admit_specialist_in(&transaction,conversation_id,None,principal,&ProfileIntentUpdate::default(),None)?;
-                    mentions.push(serde_json::json!({
+                    // The source key appears only when bound: a mention without
+                    // a runtime-source choice keeps its exact record shape.
+                    let mut mention=serde_json::json!({
                         "membershipId":id,"agentId":principal.agent_id,"displayName":principal.display_name,
                         "model":preferences.preferred_model,"reasoningEffort":preferences.preferred_reasoning_effort,
                         "posture":"speech"
-                    }));
+                    });
+                    if let Some(source_id)=&preferences.preferred_source_id {
+                        mention["sourceId"]=serde_json::json!(source_id);
+                    }
+                    mentions.push(mention);
                 }
                 parts.push(NewEventPart {
                     id:String::new(),kind:EventPartKind::Metadata,
@@ -725,6 +731,13 @@ impl ConversationStore {
         self.with_connection(|connection| {
             let transaction =
                 connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM prism_wakes WHERE source_event_id=?1)",
+                [source_event_id],
+                |row| row.get::<_, bool>(0),
+            )? {
+                return Err(anyhow!("prism_scope_denied"));
+            }
             let turns = enqueue_mention_turns_in_transaction(
                 &transaction,
                 conversation_id,
@@ -770,6 +783,21 @@ impl ConversationStore {
         self.with_connection(|connection| {
             let transaction =
                 connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let target = transaction
+                .query_row(
+                    "SELECT conversation_id,membership_id FROM direct_turns
+                 WHERE id=?1 AND state='pending'
+                   AND NOT EXISTS (SELECT 1 FROM prism_wakes WHERE turn_id=?1)",
+                    [turn_id],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .optional()?;
+            let Some((room, member)) = target else {
+                return Ok(None);
+            };
+            if !prism_wakes::member_idle(&transaction, &room, &member, None)? {
+                return Ok(None);
+            }
             let changed = transaction.execute(
                 "UPDATE direct_turns SET state='claimed' WHERE id=?1 AND state='pending'",
                 params![turn_id],
@@ -796,12 +824,21 @@ impl ConversationStore {
         self.with_connection(|connection| {
             let transaction =
                 connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            prism_wakes::prepare_in(&transaction, conversation_id, membership_id)?;
+            if !prism_wakes::member_idle(&transaction, conversation_id, membership_id, None)? {
+                transaction.commit()?;
+                return Ok(None);
+            }
             let turn_id = transaction
                 .query_row(
                     "SELECT t.id FROM direct_turns t
                      JOIN events e ON e.id=t.source_event_id
+                     JOIN memberships m ON m.id=t.membership_id AND m.status='active'
+                     LEFT JOIN prism_wakes w ON w.source_event_id=t.source_event_id
                      WHERE t.conversation_id=?1 AND t.membership_id=?2
                        AND t.state='pending'
+                       AND (w.run_id IS NULL OR (w.turn_id=t.id AND w.status='assigned'
+                            AND w.assistant_id=t.membership_id AND w.conversation_id=t.conversation_id))
                      ORDER BY e.sequence ASC, t.ordinal ASC, t.id ASC LIMIT 1",
                     params![conversation_id, membership_id],
                     |row| row.get::<_, String>(0),

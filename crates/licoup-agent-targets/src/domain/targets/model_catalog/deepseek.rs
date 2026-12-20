@@ -1,21 +1,19 @@
-//! The DeepSeek Harness provider catalogue, owned by the DeepSeek adapter
-//! package.
+//! DeepSeek Harness model catalog discovery backed by `a4aa_dsh::models`.
 //!
-//! The advisory rows a default Harness installation starts from are the
-//! provider's own data, so they live in the package that carries this Agent
-//! (`licoup_agent_deepseek::model_catalog`) rather than beside the client's
-//! registry. What stays here is the *merge*: how one catalogue document becomes
-//! rows in this target's model registry, which is the client's business.
-//!
-//! Reading the catalogue is a read of data, not an execution: no Node runtime is
-//! started, nothing is resolved through the installed package tree, and no
-//! vendor library is loaded. The transcription declares the vendor generation it
-//! describes, so a reader can tell which build it follows rather than assuming
-//! it tracks whatever is installed.
+//! No hardcoded fallback model list is carried here: models come solely from
+//! live `dsh acp` `session/new` probes and on-disk `~/.dsh/profiles/*/cordis.patch.yml`
+//! / installed `dsh-llm-*` plugin declarations under the target home directory.
+//! An unconfigured host with no live `dsh` installation yields an empty catalog.
 
+use super::merge::merge_adapter_rows;
 use super::*;
+use a4aa::ModelCatalog;
+use a4aa_dsh::models::{collect_configured_models_in, collect_session_models};
+use std::time::Duration;
 
-pub(super) const SOURCE: &str = "deepseek-harness-installed-adapter";
+pub(super) const SOURCE: &str = "deepseek-harness-configured-routes";
+pub(super) const LIVE_SOURCE: &str = "deepseek-harness-acp:session-new";
+const DEFAULT_DSH_PROBE_TIMEOUT_MS: u64 = 10_000;
 
 pub(super) fn collect_installed_model_catalog(
     params: &Value,
@@ -23,23 +21,52 @@ pub(super) fn collect_installed_model_catalog(
     diagnostics: &mut Vec<Value>,
 ) -> bool {
     if !agent_cli_model_lookup_enabled(params) {
-        diagnostics.push(json!({"source":SOURCE,"status":"disabled"}));
+        diagnostics.push(json!({"source": SOURCE, "status": "disabled"}));
         return false;
     }
-    // The catalogue is this package's own declared data, so nothing has to be
-    // found on disk for it to be read. An installation whose provider replaced
-    // its advisory list keeps its own replacement; what is advertised here is
-    // what a default installation starts from.
-    let catalog = licoup_agent_deepseek::model_catalog::installed_catalog();
-    let mut installed = BTreeMap::new();
-    let mut sources = BTreeSet::new();
-    merge_model_catalog_value_into(&catalog, SOURCE, &mut installed, &mut sources, diagnostics);
-    if installed.is_empty() {
-        diagnostics.push(json!({"source":SOURCE,"status":"empty"}));
-        return false;
+
+    let mut added = 0usize;
+    if let Some(program) = param_string(params, "deepseekHarnessCliPath")
+        .map(PathBuf::from)
+        .or_else(|| find_binary(&["dsh"]))
+        && crate::domain::targets::scan_paths::discovered_agent_may_execute(&program, true)
+        && let Some(acp_spec) = a4aa_dsh::card()
+            .specs()
+            .into_iter()
+            .find(|candidate| matches!(candidate.lane, a4aa::LaneSpec::Acp { .. }))
+    {
+        let mut spec = acp_spec;
+        spec.command.program = program.to_string_lossy().into_owned();
+        spec.command.env = a4aa::EnvPolicy::InheritAll {
+            set: Default::default(),
+        };
+        let timeout = Duration::from_millis(
+            param_u64(params, "agentCliModelLookupTimeoutMs")
+                .unwrap_or(DEFAULT_DSH_PROBE_TIMEOUT_MS)
+                .clamp(100, 60_000),
+        );
+        let workdir = std::env::temp_dir().join("licoup-agent-probe");
+        if std::fs::create_dir_all(&workdir).is_ok()
+            && let a4aa::ModelProbe::Session(payload) = a4aa::probe_model_catalog_blocking(
+                spec,
+                &ModelCatalog::RpcMethod("session/new"),
+                &workdir,
+                timeout,
+            )
+        {
+            let rows = collect_session_models(&payload);
+            added += merge_adapter_rows(entries, rows, LIVE_SOURCE);
+        }
     }
-    for (key, entry) in installed {
-        entries.insert(key, entry);
+
+    if let Some(home) = home_dir_for_model_catalog(params) {
+        let configured = collect_configured_models_in(&home, None);
+        added += merge_adapter_rows(entries, configured, SOURCE);
+    }
+
+    if added == 0 {
+        diagnostics.push(json!({"source": SOURCE, "status": "empty"}));
+        return false;
     }
     true
 }

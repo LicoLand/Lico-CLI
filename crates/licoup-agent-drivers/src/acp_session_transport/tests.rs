@@ -3,6 +3,113 @@ use super::continuity::{SessionKey, TransportKey};
 use std::path::Path;
 
 #[test]
+fn governed_persistent_frames_require_exact_evidence_and_match_the_bound_session() {
+    use super::governance::{
+        ApprovalBroker, ApprovalError, ApprovalKey, PendingDecision, SafeApproval, with_broker,
+    };
+    use super::{ProtocolConfig, ProtocolEffect, ProtocolPhase, SessionProtocol};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    struct NoDispatch;
+    impl ApprovalBroker for NoDispatch {
+        fn submit(
+            &self,
+            _: &ApprovalKey,
+            _: SafeApproval,
+        ) -> Result<Box<dyn PendingDecision>, ApprovalError> {
+            panic!("reducer must emit effects without blocking on the broker")
+        }
+        fn abandon(&self, _: &ApprovalKey) {}
+    }
+
+    let config = ProtocolConfig::from_params(
+        &json!({}),
+        "prompt",
+        "",
+        Some(&std::env::current_dir().unwrap()),
+    )
+    .unwrap();
+    let mut protocol = SessionProtocol::new_ready(config, crate::test_support::HERMES_ACP);
+    protocol.phase = ProtocolPhase::AwaitPrompt;
+    protocol.session_id = Some("session".into());
+    protocol.governed_run = Some("run".into());
+    let frame = |session, options| {
+        serde_json::to_vec(&json!({
+            "jsonrpc":"2.0", "id":"question","method":"session/request_permission",
+            "params":{"sessionId":session,"options":options}
+        }))
+        .unwrap()
+    };
+    let once = json!([{"kind":"allow_once","optionId":"approved"}]);
+    let effects = protocol
+        .handle_frame(&frame("session", once.clone()))
+        .effects;
+    assert!(matches!(
+        &effects[0],
+        ProtocolEffect::AwaitExternalApproval {
+            option_id: None,
+            ..
+        }
+    ));
+    with_broker(
+        "run",
+        Arc::new(NoDispatch),
+        Some(crate::test_support::governed_permission),
+        || {
+            let effects = protocol
+                .handle_frame(&frame("session", once.clone()))
+                .effects;
+            assert!(
+                matches!(&effects[0], ProtocolEffect::AwaitExternalApproval { option_id: Some(id), .. } if id == "approved")
+            );
+            for options in [
+                json!([{"kind":"allow_always","optionId":"allow"}]),
+                json!([{"kind":"allow_once","optionId":"same"},{"kind":"allow_always","optionId":"same"}]),
+                json!([{"kind":"allow_once","optionId":"a"},{"kind":"allow_once","optionId":"b"}]),
+            ] {
+                let effects = protocol.handle_frame(&frame("session", options)).effects;
+                assert!(matches!(
+                    &effects[0],
+                    ProtocolEffect::AwaitExternalApproval {
+                        option_id: None,
+                        ..
+                    }
+                ));
+            }
+            let effects = protocol.handle_frame(&frame("other", once)).effects;
+            assert!(
+                matches!(&effects[0], ProtocolEffect::Send(msg) if msg["result"]["outcome"]["outcome"] == "cancelled")
+            );
+        },
+    );
+}
+
+#[test]
+fn scoped_transports_never_reuse_another_turn_or_membership() {
+    use licoup_foundation::platform::process_supervisor::launch_context::McpLaunchScope;
+    use serde_json::json;
+    let driver = AcpSessionDriverSpec::new("vendor-acp", &["acp"]);
+    let key = |scope, turn: &str| {
+        TransportKey::new(driver, "fixture", Path::new("/workspace")).with_scope(scope, turn)
+    };
+    let mut params = json!({"agentId":"fixture","conversationId":"room:1","membershipId":"seat:1"});
+    let normal = McpLaunchScope::from_params(&params);
+    assert_eq!(key(normal.clone(), "one"), key(normal.clone(), "two"));
+    params["membershipId"] = json!("seat:2");
+    assert_ne!(
+        key(normal, "one"),
+        key(McpLaunchScope::from_params(&params), "one")
+    );
+    params["prismRunLineage"] = json!("opaque:1");
+    let scoped = McpLaunchScope::from_params(&params);
+    assert_ne!(key(scoped.clone(), "one"), key(scoped.clone(), "two"));
+    assert!(!format!("{scoped:?}").contains("opaque:1"));
+    let governed = McpLaunchScope::from_params(&json!({"prismGoverned":true}));
+    assert_ne!(key(governed.clone(), "one"), key(governed, "two"));
+}
+
+#[test]
 fn transport_and_session_keys_are_scoped_by_driver_identity() {
     let first = AcpSessionDriverSpec::new("first-acp", &["acp"]);
     let second = AcpSessionDriverSpec::new("second-acp", &["acp"]);

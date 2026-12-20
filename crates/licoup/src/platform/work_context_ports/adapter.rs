@@ -2,10 +2,7 @@
 //!
 //! This module answers the work-context seam's port for the two Agents this
 //! host composes today: how each one's protocol adapter is built and how each
-//! one's driver is executed. It is not the seam — that is
-//! `licoup-agent-drivers` — and it is not where either Agent stays: the Codex
-//! half travels to `licoup-agent-codex` and the Pi half to `licoup-agent-pi`
-//! when those crates exist.
+//! one's driver is executed over `crate::platform::vendor_runtime`.
 //!
 //! Requests and response rules match the live parsers. Transport is injected; a
 //! stored binding row is never treated as resume success.
@@ -551,7 +548,7 @@ fn bind_pi(
 }
 
 fn execute_codex(invocation: &DriverInvocation<'_>) -> DriverExecution {
-    let result = licoup_agent_codex::app_server::driver::execute(
+    let result = crate::platform::vendor_runtime::codex::execute(
         invocation.executable,
         invocation.params,
         invocation.prompt,
@@ -578,7 +575,7 @@ fn execute_codex(invocation: &DriverInvocation<'_>) -> DriverExecution {
 }
 
 fn execute_pi(invocation: &DriverInvocation<'_>) -> DriverExecution {
-    let result = licoup_agent_pi::driver::execute(
+    let result = crate::platform::vendor_runtime::pi::execute(
         invocation.executable,
         invocation.params,
         invocation.prompt,

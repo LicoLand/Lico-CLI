@@ -59,6 +59,8 @@ pub struct SessionProtocol {
     pub events: Vec<Value>,
     pub effective: EffectiveSettings,
     pub interaction_failure: Option<ProtocolFailure>,
+    pub(crate) governed_run: Option<String>,
+    pub(crate) cancelled: bool,
 }
 
 impl SessionProtocol {
@@ -92,6 +94,8 @@ impl SessionProtocol {
             events: Vec::new(),
             effective,
             interaction_failure: None,
+            governed_run: None,
+            cancelled: false,
         }
     }
 
@@ -121,10 +125,25 @@ impl SessionProtocol {
     }
 
     pub fn handle_message(&mut self, message: Value) -> Vec<ProtocolEffect> {
-        if let Some(request) = (self.parser.permission_request)(&message)
-            && let Some(effects) = self.handle_server_request(request)
-        {
-            return effects;
+        if let Some(mut request) = (self.parser.permission_request)(&message) {
+            if let Some(run) = self.governed_run.as_deref()
+                && request.method == "session/request_permission"
+            {
+                let facts =
+                    super::governance::permission_facts(run, self.parser.driver_id, &message);
+                // Persistent legacy selectors may even fall back to the first
+                // option, so they cannot establish an exact one-shot grant.
+                request = crate::ProtocolClientRequest {
+                    id: request.id,
+                    method: request.method,
+                    session_id: request.session_id,
+                    allow_once_option: None,
+                }
+                .governed_permission(facts);
+            }
+            if let Some(effects) = self.handle_server_request(request) {
+                return effects;
+            }
         }
         if (self.parser.is_notification)(&message) {
             return self.handle_notification(message);
@@ -187,6 +206,8 @@ impl SessionProtocol {
                 .session_id
                 .as_deref()
                 .is_some_and(|id| id != session_id)
+                || (self.governed_run.is_some()
+                    && (request.session_id.is_none() || self.phase != ProtocolPhase::AwaitPrompt))
             {
                 return Some(self.fail_closed_permission_denial(&request_id, method));
             }
@@ -197,6 +218,7 @@ impl SessionProtocol {
                 requested_tools: request.requested_tools,
             }]);
         }
+        self.cancelled |= self.governed_run.is_some();
         self.interaction_failure = Some(ProtocolFailure::user_interaction(
             method,
             self.session_id.as_deref(),
@@ -225,6 +247,7 @@ impl SessionProtocol {
         request_id: &Value,
         method: &str,
     ) -> Vec<ProtocolEffect> {
+        self.cancelled |= self.governed_run.is_some();
         self.interaction_failure = Some(ProtocolFailure::user_interaction(
             method,
             self.session_id.as_deref(),

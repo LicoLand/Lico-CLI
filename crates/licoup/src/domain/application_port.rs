@@ -221,6 +221,7 @@ fn caller_context(claim: &ActorClaim) -> Result<CallerContext, ApplicationFailur
         conversation_id,
         membership_id,
         parent_dispatch_id,
+        prism_run_lineage,
     } = claim
     else {
         return Err(missing_caller_scope());
@@ -232,6 +233,7 @@ fn caller_context(claim: &ActorClaim) -> Result<CallerContext, ApplicationFailur
         conversation_id: conversation_id.clone(),
         membership_id: membership_id.clone(),
         parent_dispatch_id: parent_dispatch_id.clone(),
+        prism_run_lineage: prism_run_lineage.clone(),
         authenticated: true,
     })
 }
@@ -867,6 +869,20 @@ mod tests {
             .expect_err("an unadmitted provider has no caller scope");
         assert_eq!(refusal.code, "subagents_caller_invalid");
         assert_eq!(refusal.stage, CALLER_STAGE);
+    }
+
+    #[test]
+    fn prism_lineage_is_preserved_separately_from_dispatch_parent() {
+        let claim = ActorClaim::Membership {
+            provider_id: "codex".into(),
+            conversation_id: Some("room:1".into()),
+            membership_id: Some("seat:1".into()),
+            parent_dispatch_id: Some("dispatch:one".into()),
+            prism_run_lineage: Some("opaque:1".into()),
+        };
+        let caller = caller_context(&claim).unwrap();
+        assert_eq!(caller.prism_run_lineage.as_deref(), Some("opaque:1"));
+        assert_eq!(caller.parent_dispatch_id.as_deref(), Some("dispatch:one"));
     }
 
     #[test]

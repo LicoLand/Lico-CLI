@@ -4,6 +4,7 @@ use licoup::domain::client_conversation::ConversationService;
 pub(super) fn requires_worker(params: &Value) -> bool {
     params["action"].as_str().is_some_and(|action| {
         action == "conversation.dispatch.after-post"
+            || action == "conversation.room.mcp"
             || licoup_application::room::RoomCapability::by_action(action).is_some()
     })
 }

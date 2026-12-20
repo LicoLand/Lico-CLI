@@ -41,6 +41,7 @@
 
 pub mod agent;
 pub mod deployment;
+pub mod host_bridge;
 pub mod manifest;
 pub mod profile;
 pub mod provider;

@@ -312,6 +312,9 @@ impl ConversationStore {
             let transaction =
                 connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             ensure_conversation(&transaction, id)?;
+            if archived {
+                prism::refuse_active(&transaction, id)?;
+            }
             if archived && id == DEFAULT_LOCAL_AGENT_GROUP_ID {
                 let (archived_child_ids, archived_native_sessions) =
                     reset_reserved_default_group(&transaction, id, now)?;
@@ -573,7 +576,7 @@ impl ConversationStore {
                      preferred_capabilities, skill_references, preferred_model,
                      preferred_reasoning_effort, preferred_environment, updated_at,
                      preferred_permission_mode, preferred_instructions,
-                     preferred_context_window
+                     preferred_context_window, preferred_source_id
                      FROM membership_profiles
                      WHERE membership_id=?1",
                     params![membership_id],
@@ -623,7 +626,7 @@ impl ConversationStore {
                      preferred_capabilities, skill_references, preferred_model,
                      preferred_reasoning_effort, preferred_environment, updated_at,
                      preferred_permission_mode, preferred_instructions,
-                     preferred_context_window
+                     preferred_context_window, preferred_source_id
                      FROM membership_profiles WHERE membership_id=?1",
                     params![membership_id],
                     profile_intent_from_row,
@@ -638,6 +641,7 @@ impl ConversationStore {
                 && current.preferred_permission_mode == update.preferred_permission_mode
                 && current.preferred_instructions == update.preferred_instructions
                 && current.preferred_context_window == update.preferred_context_window
+                && current.preferred_source_id == update.preferred_source_id
                 && normalized_skill_references(&update.skill_references, current.responsibility)
                     == current.skill_references;
             if same {
@@ -665,8 +669,9 @@ impl ConversationStore {
                      preferred_permission_mode=?8,
                      preferred_instructions=?9,
                      preferred_context_window=?10,
-                     updated_at=?11
-                 WHERE membership_id=?1 AND revision=?12",
+                     preferred_source_id=?11,
+                     updated_at=?12
+                 WHERE membership_id=?1 AND revision=?13",
                 params![
                     membership_id,
                     required_capabilities,
@@ -678,6 +683,7 @@ impl ConversationStore {
                     update.preferred_permission_mode,
                     update.preferred_instructions,
                     update.preferred_context_window.map(|value| value as i64),
+                    update.preferred_source_id,
                     now,
                     expected_revision,
                 ],
@@ -695,6 +701,7 @@ impl ConversationStore {
                 preferred_permission_mode: update.preferred_permission_mode.clone(),
                 preferred_instructions: update.preferred_instructions.clone(),
                 preferred_context_window: update.preferred_context_window,
+                preferred_source_id: update.preferred_source_id.clone(),
                 updated_at_unix_ms: now,
             })
         })
@@ -720,7 +727,7 @@ impl ConversationStore {
                  fp.preferred_environment,
                  COALESCE(fp.updated_at, m.joined_at),
                  fp.preferred_permission_mode, fp.preferred_instructions,
-                 fp.preferred_context_window
+                 fp.preferred_context_window, fp.preferred_source_id
                  FROM memberships m
                  JOIN principals p ON p.id=m.principal_id
                  LEFT JOIN membership_profiles fp ON fp.membership_id=m.id
@@ -746,6 +753,7 @@ impl ConversationStore {
                     preferred_context_window: row
                         .get::<_, Option<i64>>(22)?
                         .and_then(|value| u64::try_from(value).ok()),
+                    preferred_source_id: row.get(23)?,
                     updated_at_unix_ms: row.get(19)?,
                 };
                 Ok((membership, intent))

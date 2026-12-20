@@ -14,12 +14,20 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use licoup_application::{ApplicationFailure, EffectCertainty};
+use licoup_extension_contracts::host_bridge::UiActionRequest;
 
 use crate::platform::extension_host::isolation::IsolationMode;
-use crate::platform::extension_host::{AgentExecutionCall, ExtensionRuntime};
+use crate::platform::extension_host::{
+    AgentExecutionCall, ExtensionRuntime, HostBridgeSupervisor, PermissionDecisionKind,
+};
 
 /// The report one `extension-host serve` call publishes.
 const SERVE_SCHEMA: &str = "licoup.extension-host.serve.v1";
+const UI_CATALOG_SCHEMA: &str = "licoup.extension-host.ui-catalog.v1";
+const UI_OPEN_SCHEMA: &str = "licoup.extension-host.ui-open.v1";
+const UI_ACTION_SCHEMA: &str = "licoup.extension-host.ui-action.v1";
+const PERMISSION_DECIDE_SCHEMA: &str = "licoup.extension-host.permission-decide.v1";
+const COLLABORATION_RUNS_SCHEMA: &str = "licoup.extension-host.collaboration-runs.v1";
 
 /// The refusal envelope this surface publishes.
 const ERROR_SCHEMA: &str = "licoup.extension-host.error.v1";
@@ -68,6 +76,168 @@ pub(super) fn handle_serve(command: AdmittedCommand) -> Result<CliExecution> {
     }
 }
 
+/// `extension-host ui-catalog <data-root>` — list installed & enabled UI plugins.
+pub(super) fn handle_ui_catalog(command: AdmittedCommand) -> Result<CliExecution> {
+    let root = PathBuf::from(command.required_text("data-root"));
+    let supervisor = match HostBridgeSupervisor::open(&root, IsolationMode::Restricted) {
+        Ok(supervisor) => supervisor,
+        Err(failure) => return Ok(CliExecution::Json(failure_envelope(&failure))),
+    };
+    match supervisor.ui_catalog() {
+        Ok(plugins) => Ok(CliExecution::Json(json!({
+            "schemaVersion": UI_CATALOG_SCHEMA,
+            "isError": false,
+            "plugins": plugins,
+        }))),
+        Err(failure) => Ok(CliExecution::Json(failure_envelope(&failure))),
+    }
+}
+
+/// `extension-host ui-open <data-root> <package-id>` — open or refresh a plugin's declarative UI page.
+pub(super) fn handle_ui_open(command: AdmittedCommand) -> Result<CliExecution> {
+    let root = PathBuf::from(command.required_text("data-root"));
+    let package_id = command.required_text("package-id").to_owned();
+    let version = command.option_text("version").map(str::to_owned);
+    let mode = optional_isolation_mode(command.option_text("mode"))?;
+    let supervisor = match HostBridgeSupervisor::open(&root, mode) {
+        Ok(supervisor) => supervisor,
+        Err(failure) => return Ok(CliExecution::Json(failure_envelope(&failure))),
+    };
+    match supervisor.ui_open(&package_id, version.as_deref()) {
+        Ok(outcome) => {
+            let mut body = serde_json::to_value(outcome)?;
+            if let Some(obj) = body.as_object_mut() {
+                obj.insert("schemaVersion".to_owned(), json!(UI_OPEN_SCHEMA));
+                obj.insert("isError".to_owned(), json!(false));
+            }
+            Ok(CliExecution::Json(body))
+        }
+        Err(failure) => Ok(CliExecution::Json(failure_envelope(&failure))),
+    }
+}
+
+/// `extension-host ui-action <data-root> <package-id> --action <action-id>` — dispatch a UI action.
+pub(super) fn handle_ui_action(command: AdmittedCommand) -> Result<CliExecution> {
+    let root = PathBuf::from(command.required_text("data-root"));
+    let package_id = command.required_text("package-id").to_owned();
+    let action_id = command
+        .option_text("action")
+        .ok_or_else(|| anyhow!("extension_host_action_required"))?
+        .to_owned();
+    let mut target_id = command.option_text("target-id").map(str::to_owned);
+    let version = command.option_text("version").map(str::to_owned);
+    let mode = optional_isolation_mode(command.option_text("mode"))?;
+    let values = match command.option_json("payload") {
+        None | Some(Value::Null) => Default::default(),
+        Some(Value::Object(map)) => {
+            if target_id.is_none()
+                && let Some(Value::String(tid)) = map.get("targetId")
+            {
+                target_id = Some(tid.clone());
+            }
+            if let Some(Value::Object(inner_values)) = map.get("values") {
+                inner_values
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect()
+            } else {
+                map.iter()
+                    .filter(|(k, _)| k.as_str() != "targetId")
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect()
+            }
+        }
+        Some(_) => return Err(anyhow!("extension_host_payload_invalid")),
+    };
+
+    let request = UiActionRequest {
+        action_id,
+        target_id,
+        values,
+    };
+    let supervisor = match HostBridgeSupervisor::open(&root, mode) {
+        Ok(supervisor) => supervisor,
+        Err(failure) => return Ok(CliExecution::Json(failure_envelope(&failure))),
+    };
+    match supervisor.ui_action(&package_id, version.as_deref(), request) {
+        Ok(outcome) => {
+            let mut body = serde_json::to_value(outcome)?;
+            if let Some(obj) = body.as_object_mut() {
+                obj.insert("schemaVersion".to_owned(), json!(UI_ACTION_SCHEMA));
+                obj.insert("isError".to_owned(), json!(false));
+            }
+            Ok(CliExecution::Json(body))
+        }
+        Err(failure) => Ok(CliExecution::Json(failure_envelope(&failure))),
+    }
+}
+
+/// `extension-host permission-decide <data-root> <package-id> --capability <cap> --decision <decision>`
+pub(super) fn handle_permission_decide(command: AdmittedCommand) -> Result<CliExecution> {
+    let root = PathBuf::from(command.required_text("data-root"));
+    let package_id = command.required_text("package-id").to_owned();
+    let capability = command
+        .option_text("capability")
+        .ok_or_else(|| anyhow!("extension_host_capability_required"))?
+        .to_owned();
+    let decision_raw = command
+        .option_text("decision")
+        .ok_or_else(|| anyhow!("extension_host_decision_required"))?;
+    let decision = match PermissionDecisionKind::parse(decision_raw) {
+        Ok(decision) => decision,
+        Err(failure) => return Ok(CliExecution::Json(failure_envelope(&failure))),
+    };
+    let supervisor = match HostBridgeSupervisor::open(&root, IsolationMode::Restricted) {
+        Ok(supervisor) => supervisor,
+        Err(failure) => return Ok(CliExecution::Json(failure_envelope(&failure))),
+    };
+    match supervisor.decide_permission(&package_id, &capability, decision) {
+        Ok(record) => {
+            let mut body = serde_json::to_value(record)?;
+            if let Some(obj) = body.as_object_mut() {
+                obj.insert("schemaVersion".to_owned(), json!(PERMISSION_DECIDE_SCHEMA));
+                obj.insert("isError".to_owned(), json!(false));
+            }
+            Ok(CliExecution::Json(body))
+        }
+        Err(failure) => Ok(CliExecution::Json(failure_envelope(&failure))),
+    }
+}
+
+/// `extension-host collaboration-runs <data-root>` — query or command plugin-projected collaboration runs.
+pub(super) fn handle_collaboration_runs(command: AdmittedCommand) -> Result<CliExecution> {
+    let root = PathBuf::from(command.required_text("data-root"));
+    let conversation_id = command.option_text("conversation-id").map(str::to_owned);
+    let run_id = command.option_text("run-id").map(str::to_owned);
+    let revision = match command.option_text("revision") {
+        None => None,
+        Some(raw) => Some(
+            raw.parse::<u64>()
+                .map_err(|_| anyhow!("extension_host_revision_invalid"))?,
+        ),
+    };
+    let cmd = command.option_json("command").cloned();
+    let supervisor = match HostBridgeSupervisor::open(&root, IsolationMode::Restricted) {
+        Ok(supervisor) => supervisor,
+        Err(failure) => return Ok(CliExecution::Json(failure_envelope(&failure))),
+    };
+    match supervisor.collaboration_runs(
+        conversation_id.as_deref(),
+        run_id.as_deref(),
+        revision,
+        cmd,
+    ) {
+        Ok(outcome) => Ok(CliExecution::Json(json!({
+            "schemaVersion": COLLABORATION_RUNS_SCHEMA,
+            "isError": false,
+            "snapshot": outcome.snapshot,
+            "graph": outcome.graph,
+            "commandResult": outcome.command_result,
+        }))),
+        Err(failure) => Ok(CliExecution::Json(failure_envelope(&failure))),
+    }
+}
+
 /// The envelope this surface publishes for a refusal.
 ///
 /// The whole neutral failure travels: its code, its stage, whether a retry is
@@ -96,13 +266,19 @@ const fn effect_name(effect: EffectCertainty) -> &'static str {
     }
 }
 
-/// The isolation mode a caller selected, with the least privileged default.
-fn isolation_mode(raw: Option<&str>) -> Result<IsolationMode> {
+/// The explicit isolation mode a caller selected, if any.
+fn optional_isolation_mode(raw: Option<&str>) -> Result<Option<IsolationMode>> {
     match raw {
-        None | Some("restricted") => Ok(IsolationMode::Restricted),
-        Some("trusted-local") => Ok(IsolationMode::TrustedLocal),
+        None => Ok(None),
+        Some("restricted") => Ok(Some(IsolationMode::Restricted)),
+        Some("trusted-local") => Ok(Some(IsolationMode::TrustedLocal)),
         Some(_) => Err(anyhow!("extension_isolation_mode_unknown")),
     }
+}
+
+/// The isolation mode a caller selected, with the least privileged default.
+fn isolation_mode(raw: Option<&str>) -> Result<IsolationMode> {
+    Ok(optional_isolation_mode(raw)?.unwrap_or(IsolationMode::Restricted))
 }
 
 /// One bounded millisecond option.
@@ -134,6 +310,18 @@ mod tests {
         assert_eq!(
             super::isolation_mode(None).expect("the default is restricted"),
             crate::platform::extension_host::isolation::IsolationMode::Restricted
+        );
+        assert_eq!(
+            super::optional_isolation_mode(None).expect("omitted mode stays none"),
+            None
+        );
+        assert_eq!(
+            super::optional_isolation_mode(Some("restricted")).expect("explicit restricted"),
+            Some(crate::platform::extension_host::isolation::IsolationMode::Restricted)
+        );
+        assert_eq!(
+            super::optional_isolation_mode(Some("trusted-local")).expect("explicit trusted-local"),
+            Some(crate::platform::extension_host::isolation::IsolationMode::TrustedLocal)
         );
     }
 

@@ -16,45 +16,84 @@ pub struct ConfigChange {
     pub value: ConfigValue,
 }
 
-pub fn requested_config_changes(
-    settings: &RequestedSettings,
-    options: &[Value],
-    session_id: Option<&str>,
-) -> Result<VecDeque<ConfigChange>, ProtocolFailure> {
-    let mut changes = VecDeque::new();
-    if let Some(model) = settings.model.as_deref() {
-        push_select_change(&mut changes, options, "model", model, session_id)?;
-    } else if let Some(router_default) = advertised_router_default(options) {
-        // No explicit model: prefer the session-advertised routing entry
-        // ("auto") over the agent's persisted current value. Real Copilot
-        // advertises currentModelId gpt-5-mini while the account backend
-        // rejects it (CAPIError 400); "auto" is the vendor's own
-        // supported-model routing and is only engaged when the agent
-        // advertises it. Agents without an "auto" value keep their own
-        // session default untouched.
-        changes.push_back(ConfigChange {
-            id: "model".to_string(),
-            value: ConfigValue::Select(router_default),
-        });
+/// One requested session setting in the fixed evaluation order. A
+/// `session/set_config_option` response may replace the option set the agent
+/// advertises (a model switch can change the valid reasoning efforts), so
+/// each stage is planned against the options the agent reports *now*, never
+/// against the session-open snapshot.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RequestedSetting {
+    /// An explicit model id, or `None` to prefer the session-advertised
+    /// router default when the agent offers one.
+    Model(Option<String>),
+    ReasoningEffort(String),
+    Mode(String),
+    RuntimeAgent(String),
+    AllowAll(bool),
+}
+
+/// The requested settings in deterministic stage order: model first, so a
+/// model switch's updated option set is in hand before later stages plan.
+pub fn requested_setting_stages(settings: &RequestedSettings) -> VecDeque<RequestedSetting> {
+    let mut stages = VecDeque::new();
+    // A model the launch already selected (`--model <id>`) is not a session
+    // config concern: replanning it there would re-open the model option and
+    // hand the reasoning stage the router entry's effort set instead of the
+    // launched model's.
+    if !settings.model_selected_at_launch {
+        stages.push_back(RequestedSetting::Model(settings.model.clone()));
     }
     if let Some(reasoning) = settings.reasoning_effort.as_deref() {
-        let id = if option(options, "reasoning_effort").is_some() {
-            "reasoning_effort"
-        } else {
-            "variant"
-        };
-        push_select_change(&mut changes, options, id, reasoning, session_id)?;
+        stages.push_back(RequestedSetting::ReasoningEffort(reasoning.to_string()));
     }
     if let Some(mode) = settings.mode.as_deref() {
-        push_select_change(&mut changes, options, "mode", mode, session_id)?;
+        stages.push_back(RequestedSetting::Mode(mode.to_string()));
     }
     if let Some(runtime_agent) = settings.runtime_agent.as_deref() {
-        push_select_change(&mut changes, options, "agent", runtime_agent, session_id)?;
+        stages.push_back(RequestedSetting::RuntimeAgent(runtime_agent.to_string()));
     }
     if let Some(allow_all) = settings.allow_all {
-        push_boolean_change(&mut changes, options, "allow_all", allow_all, session_id)?;
+        stages.push_back(RequestedSetting::AllowAll(allow_all));
     }
-    Ok(changes)
+    stages
+}
+
+/// Plan one stage against the current option set. `Ok(None)` means the agent
+/// already reports the requested value and no request is needed; `Ok(Some)`
+/// carries the `session/set_config_option` change to send; `Err` fails the
+/// turn closed when the current options do not offer the requested value.
+pub fn plan_setting(
+    stage: &RequestedSetting,
+    options: &[Value],
+    session_id: Option<&str>,
+) -> Result<Option<ConfigChange>, ProtocolFailure> {
+    match stage {
+        RequestedSetting::Model(Some(model)) => plan_select(options, "model", model, session_id),
+        RequestedSetting::Model(None) => {
+            // No explicit model: prefer the session-advertised routing entry
+            // ("auto") over the agent's persisted current value. Real Copilot
+            // advertises currentModelId gpt-5-mini while the account backend
+            // rejects it (CAPIError 400); "auto" is the vendor's own
+            // supported-model routing and is only engaged when the agent
+            // advertises it. Agents without an "auto" value keep their own
+            // session default untouched.
+            Ok(
+                advertised_router_default(options).map(|router| ConfigChange {
+                    id: "model".to_string(),
+                    value: ConfigValue::Select(router),
+                }),
+            )
+        }
+        RequestedSetting::ReasoningEffort(requested) => {
+            let id = reasoning_option_id(options).unwrap_or("variant");
+            plan_select(options, id, requested, session_id)
+        }
+        RequestedSetting::Mode(mode) => plan_select(options, "mode", mode, session_id),
+        RequestedSetting::RuntimeAgent(agent) => plan_select(options, "agent", agent, session_id),
+        RequestedSetting::AllowAll(allow_all) => {
+            plan_boolean(options, "allow_all", *allow_all, session_id)
+        }
+    }
 }
 
 pub fn config_request(request_id: i64, session_id: Option<&str>, change: &ConfigChange) -> Value {
@@ -87,8 +126,7 @@ pub fn effective_settings(
     EffectiveSettings {
         cwd: Some(config.cwd.clone()),
         model: current_select(options, "model"),
-        reasoning_effort: current_select(options, "reasoning_effort")
-            .or_else(|| current_select(options, "variant")),
+        reasoning_effort: reasoning_option_id(options).and_then(|id| current_select(options, id)),
         mode: current_select(options, "mode").or_else(|| {
             modes
                 .and_then(|value| value.get("currentModeId"))
@@ -102,13 +140,12 @@ pub fn effective_settings(
     }
 }
 
-fn push_select_change(
-    changes: &mut VecDeque<ConfigChange>,
+fn plan_select(
     options: &[Value],
     id: &str,
     requested: &str,
     session_id: Option<&str>,
-) -> Result<(), ProtocolFailure> {
+) -> Result<Option<ConfigChange>, ProtocolFailure> {
     let Some(option) = option(options, id) else {
         return Err(unsupported_setting_failure(session_id));
     };
@@ -118,21 +155,20 @@ fn push_select_change(
         return Err(unsupported_setting_failure(session_id));
     }
     if option.get("currentValue").and_then(Value::as_str) != Some(requested) {
-        changes.push_back(ConfigChange {
+        return Ok(Some(ConfigChange {
             id: id.to_string(),
             value: ConfigValue::Select(requested.to_string()),
-        });
+        }));
     }
-    Ok(())
+    Ok(None)
 }
 
-fn push_boolean_change(
-    changes: &mut VecDeque<ConfigChange>,
+fn plan_boolean(
     options: &[Value],
     id: &str,
     requested: bool,
     session_id: Option<&str>,
-) -> Result<(), ProtocolFailure> {
+) -> Result<Option<ConfigChange>, ProtocolFailure> {
     let Some(option) = option(options, id) else {
         return Err(unsupported_setting_failure(session_id));
     };
@@ -140,18 +176,33 @@ fn push_boolean_change(
         return Err(unsupported_setting_failure(session_id));
     }
     if option.get("currentValue").and_then(Value::as_bool) != Some(requested) {
-        changes.push_back(ConfigChange {
+        return Ok(Some(ConfigChange {
             id: id.to_string(),
             value: ConfigValue::Boolean(requested),
-        });
+        }));
     }
-    Ok(())
+    Ok(None)
 }
 
 fn option<'a>(options: &'a [Value], id: &str) -> Option<&'a Value> {
     options
         .iter()
         .find(|value| value.get("id").and_then(Value::as_str) == Some(id))
+}
+
+/// Some agents (Devin) advertise reasoning effort as a `thought_level` select
+/// instead of `reasoning_effort` or `variant`. Agents that use another id for
+/// the same control still tag it with the `thought_level` category.
+fn reasoning_option_id(options: &[Value]) -> Option<&str> {
+    for id in ["reasoning_effort", "variant", "thought_level"] {
+        if option(options, id).is_some() {
+            return Some(id);
+        }
+    }
+    options
+        .iter()
+        .find(|value| value.get("category").and_then(Value::as_str) == Some("thought_level"))
+        .and_then(|value| value.get("id").and_then(Value::as_str))
 }
 
 /// The session-advertised model routing value ("auto"), present only when the

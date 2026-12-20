@@ -489,8 +489,16 @@ pub(super) fn sanitize_model_name(value: &str) -> Option<String> {
         return None;
     }
     // Reject cache metadata that previously leaked in as model ids when a
-    // models_cache document was walked as a generic object tree.
-    if trimmed.contains('T')
+    // models_cache document was walked as a generic object tree. Only a real
+    // numeric date head (`YYYY-...`) counts: legitimate model ids such as
+    // `custom:ChatGPT-5` carry an uppercase `T` and a colon without being
+    // timestamps.
+    let numeric_date_head = trimmed.len() >= 5
+        && trimmed.as_bytes()[..4]
+            .iter()
+            .all(|byte| byte.is_ascii_digit());
+    if numeric_date_head
+        && trimmed.contains('T')
         && trimmed.contains(':')
         && trimmed
             .chars()

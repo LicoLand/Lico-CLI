@@ -102,6 +102,17 @@ impl ColdRecoverableConversationStore for ConversationStore {
 }
 
 impl ConversationStore {
+    /// Only the exclusive conversation host can declare a prior Prism worker
+    /// lost. One-shot readers also open this store while the host is active.
+    pub fn recover_prism_runs(&self) -> StoreResult<usize> {
+        self.with_connection(|db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let interrupted = super::prism::recover(&tx)?;
+            tx.commit()?;
+            Ok(interrupted)
+        })
+    }
+
     /// Rebuild durable state after an unclean host stop. Idempotent: once all
     /// interrupted rows are terminal, later opens report an empty recovery.
     pub fn cold_recover(&self) -> StoreResult<ColdRecoveryReport> {

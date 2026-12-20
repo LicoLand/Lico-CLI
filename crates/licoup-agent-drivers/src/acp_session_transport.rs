@@ -13,13 +13,14 @@ mod continuity;
 pub mod errors;
 mod events;
 mod execution;
+pub mod governance;
 mod io;
 
 mod protocol;
 mod supervision;
 
-pub use approval_store::register_park_and_inbox;
 pub use approval_store::resolve_interaction_approval;
+pub use approval_store::{park_and_inbox, register_park_and_inbox};
 pub use capabilities::{AcpSessionDriverSpec, CapabilityProbe, EffectiveSettings, RunResult};
 pub use continuity::{ControlDisposition, cancel, cleanup_session};
 pub use errors::ProtocolFailure;

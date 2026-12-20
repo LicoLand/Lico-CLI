@@ -77,7 +77,7 @@ pub(crate) mod model_catalog_port;
 pub fn install_environment_ports() -> Result<(), &'static str> {
     install_workflow_host_ports();
     domain::conversation::history::install_open_codex_rollouts(
-        licoup_agent_codex::observation::open_rollout_paths,
+        platform::vendor_runtime::codex::open_rollout_paths,
     )?;
     platform::gateway_composition::install_readiness()?;
     // The statistics engine's product answers — catalog, history readers and
@@ -91,93 +91,6 @@ pub fn install_environment_ports() -> Result<(), &'static str> {
     platform::extension_packages::install_maintenance_admission(std::sync::Arc::new(
         PackageGenerationAdmission,
     ))?;
-    // An adapter package owns what one of its turns emits; this host owns where
-    // it goes, because the host owns the consumer. Each package is linked here
-    // for its registration while its binary route is completed by the
-    // agent-execution port, and a host that never installs these ports leaves the
-    // packages' emitters silent rather than inventing a consumer.
-    licoup_agent_codex::port::turn_event::install(platform::codex_turn_event_port())?;
-    // The Pi adapter package answers the same way, for the same reason: one
-    // consumer per process, installed once, and the package silent until then.
-    licoup_agent_pi::port::turn_event::install(platform::pi_turn_event_port())?;
-    licoup_agent_antigravity::port::turn_event::install(platform::antigravity_turn_event_port())?;
-    // The Antigravity package asks this host two execution questions. The caller
-    // context belongs to the Subagent mesh's own binding, and the admission
-    // answer is the host's close-admission barrier, which a launching turn may
-    // not bypass.
-    licoup_agent_antigravity::port::execution::install(
-        licoup_agent_antigravity::port::execution::ExecutionPort {
-            subagent_caller_context,
-            admits_execution: admits_agent_execution,
-        },
-    )?;
-    // The Kimi Code adapter package owns what one Kimi execution is; the one fact
-    // it cannot derive is whether this host currently admits new work, because the
-    // idle-admission decision is the host's. Installing the answer is what lets a
-    // Kimi turn run at all, and a host that never installs it refuses rather than
-    // running.
-    licoup_agent_kimi::port::execution::install(
-        licoup_agent_kimi::port::execution::ExecutionPort {
-            admits_execution: admits_agent_execution,
-        },
-    )?;
-    // Devin and Factory answer the same execution-admission question through
-    // the same host barrier: a host that never installs these ports refuses
-    // rather than running.
-    licoup_agent_devin::port::execution::install(
-        licoup_agent_devin::port::execution::ExecutionPort {
-            admits_execution: admits_agent_execution,
-        },
-    )?;
-    licoup_agent_factory::port::execution::install(
-        licoup_agent_factory::port::execution::ExecutionPort {
-            admits_execution: admits_agent_execution,
-        },
-    )?;
-    // The OpenClaw adapter package owns what one OpenClaw turn is — the Gateway
-    // ACP frames, the attach it names and the events that attach produces — and
-    // this host owns where its effects go: the Gateway lifecycle it starts,
-    // reuses and stops, and the consumer its events reach. Both ports are
-    // installed together because a package with an engine and no consumer, or a
-    // consumer and no engine, is half-wired. Its agent-execution port stays
-    // declared and fail-closed: the client drives this package in-process, so no
-    // admission is claimed for a binary route that is not completed yet.
-    licoup_agent_openclaw::port::gateway::install(platform::openclaw_host::gateway_port())?;
-    licoup_agent_openclaw::port::turn_event::install(platform::openclaw_host::turn_event_port())?;
-    // The Kilo Code adapter package owns what one Kilo turn is — the request
-    // shape, the session protocol, the stream classification, the projection and
-    // the turn itself — and this host owns the serve engine it runs on and the
-    // consumer its events reach. Both ports are installed together because a
-    // package with an engine and no consumer, or a consumer and no engine, is
-    // half-wired. The package reaches the engine only through these ports, so no
-    // Kilo module and no second description of the endpoint stays in the kernel.
-    licoup_agent_kilo::host::install(platform::kilo_code_host::host_ports())?;
-    // The DeepSeek Harness adapter package runs its own turn through the
-    // foundation's supervisor, the raw-execution record and the turn-event
-    // emitters, and the one fact it may not derive is the environment a launch
-    // observes: the user's login-shell snapshot belongs to this host, which reads
-    // it once per process. Installing the host's own answer is what lets a
-    // Harness started from the desktop see the environment its user's terminal
-    // would give it; a host that never installs the port leaves the launch with
-    // the environment the process inherited rather than inventing a snapshot.
-    licoup_agent_deepseek::port::launch_environment::install(
-        platform::user_shell_environment::apply_to_command,
-    )?;
-    // The OpenCode adapter package owns what one OpenCode turn is — the request
-    // shape, the session protocol, the stream classification, the projection and
-    // the endpoint contract — and this host owns the serve engine it runs on and
-    // the consumer its events reach. Both ports are installed together because a
-    // package with an engine and no consumer, or a consumer and no engine, is
-    // half-wired. The admission answer is installed beside them: it is the one
-    // fact a turn may not decide for itself, because a turn started under the
-    // close-admission barrier would run an Agent a maintenance switch may be
-    // replacing.
-    licoup_agent_opencode::port::execution::install(
-        licoup_agent_opencode::port::execution::ExecutionPort {
-            admits_execution: admits_agent_execution,
-        },
-    )?;
-    licoup_agent_opencode::host::install(platform::opencode_host::host_ports())?;
     // The Lico Agent adapter package owns the whole of one Lico Agent turn — the
     // RPC launch, the stdio JSONL exchange, the session and plan layout and the
     // sealed profile a Plan turn runs under — and this host owns the platform
@@ -187,29 +100,9 @@ pub fn install_environment_ports() -> Result<(), &'static str> {
     licoup_agent_lico_agent::port::sandbox::install(platform::lico_agent_host::sandbox_port())
 }
 
-/// The composition's answer for the Antigravity adapter package's caller-context
-/// query: the exported Subagent caller context this host's own drivers bind.
-///
-/// It is the same environment contract the launcher applies, read through the
-/// port so the package asks the host rather than reading a second copy of the
-/// variable names.
-fn subagent_caller_context() -> Option<String> {
-    let provider = std::env::var("LICOUP_MCP_CALLER_PROVIDER").ok()?;
-    if provider.trim().is_empty() {
-        return None;
-    }
-    Some(provider)
-}
-
 /// Whether this host admits a new Agent execution right now: admission is open
 /// unless a maintenance switch holds the close-admission barrier.
-///
-/// The barrier is the same record package activation and data conversion hold,
-/// and it is read when the question is asked rather than cached, so a turn
-/// cannot start from a decision the host has since closed. A data root whose
-/// barrier cannot be read admits nothing: an unreadable record is not evidence
-/// that admission is open.
-fn admits_agent_execution() -> bool {
+pub(crate) fn admits_agent_execution() -> bool {
     let Ok(data_root) = licoup_foundation::platform::paths::portable_data_dir() else {
         return false;
     };

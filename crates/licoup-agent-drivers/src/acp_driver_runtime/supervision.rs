@@ -2,6 +2,8 @@ use super::errors::ProtocolFailure;
 use super::model::{AcpDriverSpec, EffectiveSettings};
 use super::params::RequestedSettings;
 use licoup_foundation::platform::process_supervisor::SupervisedChild;
+use licoup_foundation::platform::process_supervisor::launch_context::McpLaunchScope;
+use serde_json::Value;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -37,6 +39,9 @@ impl LaunchSpec {
         requested: &mut RequestedSettings,
     ) -> Result<Self, ProtocolFailure> {
         let model = driver.launch_model_arg.and_then(|_| requested.model.take());
+        if model.is_some() {
+            requested.model_selected_at_launch = true;
+        }
         let reasoning_effort = if driver.launch_reasoning_env.is_some() {
             requested.reasoning_effort.take()
         } else {
@@ -133,8 +138,17 @@ impl LaunchSpec {
     }
 
     pub fn spawn(&self) -> io::Result<SupervisedChild> {
+        self.spawn_with_context(&Value::Null)
+    }
+
+    pub fn spawn_with_context(&self, params: &Value) -> io::Result<SupervisedChild> {
         let mut command = Command::new(&self.executable);
         licoup_agent_targets::platform::user_shell_environment::apply_to_command(&mut command);
+        self.configure(&mut command, params)?;
+        SupervisedChild::spawn(&mut command)
+    }
+
+    pub(super) fn configure(&self, command: &mut Command, params: &Value) -> io::Result<()> {
         command
             .args(self.arguments())
             .current_dir(&self.cwd)
@@ -150,7 +164,7 @@ impl LaunchSpec {
         if let (Some(environment), Some(mode)) = (self.driver.launch_mode_env, self.mode.as_ref()) {
             command.env(environment, mode);
         }
-        SupervisedChild::spawn(&mut command)
+        McpLaunchScope::from_params(params).apply_local(command)
     }
 }
 

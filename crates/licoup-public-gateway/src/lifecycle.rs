@@ -36,6 +36,11 @@ fn service_spec() -> Result<EmbeddedServiceSpec<SubagentMcpApplication>> {
             "x-licoup-parent-dispatch-id",
             "LICOUP_MCP_PARENT_DISPATCH_ID",
         )?,
+        ContextField::new(
+            "prismRunLineage",
+            "x-licoup-prism-run-lineage",
+            "PRISM_RUN_LINEAGE",
+        )?,
     ];
     // Cancellation both changes native state (never replay it) and has a
     // reserved control slot independent of ordinary tool admissions.

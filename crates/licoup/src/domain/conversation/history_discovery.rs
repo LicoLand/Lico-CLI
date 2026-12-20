@@ -155,7 +155,7 @@ pub(crate) fn discover_history_files(
 /// directory whose artifacts are all newer falls back to the newest one, which
 /// the parser then refuses by name instead of guessing at an unread schema.
 fn retain_newest_deepseek_generations(candidates: &mut Vec<HistoryFileCandidate>) {
-    use licoup_agent_deepseek::session_store::CURRENT_FORMAT_VERSION;
+    use acop_dsh::FORMAT_VERSION as CURRENT_FORMAT_VERSION;
     use std::collections::BTreeMap;
     let mut best = BTreeMap::<std::path::PathBuf, (u64, usize)>::new();
     let mut fallback = BTreeMap::<std::path::PathBuf, (u64, usize)>::new();

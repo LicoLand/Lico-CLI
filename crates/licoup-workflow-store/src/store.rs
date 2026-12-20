@@ -269,6 +269,7 @@ impl StrategyStore {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn update_binding(
         &self,
         revision_digest: &str,
@@ -276,9 +277,10 @@ impl StrategyStore {
         value_id: &str,
         model: &str,
         reasoning_effort: &str,
+        source_id: &str,
         expected_revision: Option<u64>,
     ) -> Result<BindingValue> {
-        self.replace_slot_bindings(
+        self.replace_slot_bindings_with_sources(
             revision_digest,
             slot_id,
             &[BindingCandidate {
@@ -286,11 +288,34 @@ impl StrategyStore {
                 model: model.to_owned(),
                 reasoning_effort: reasoning_effort.to_owned(),
             }],
+            &[source_id.to_owned()],
             expected_revision,
         )?
         .into_iter()
         .next()
         .ok_or_else(|| anyhow!("strategy_binding_incomplete"))
+    }
+
+    /// The runtime source one binding of a slot's fallback chain binds to;
+    /// empty when unset (the launcher then uses the default highest-priority
+    /// source of that binding's Agent).
+    pub fn binding_source_id(
+        &self,
+        revision_digest: &str,
+        slot_id: &str,
+        ordinal: u8,
+    ) -> Result<String> {
+        self.with_connection(|connection| {
+            let source_id: Option<String> = connection
+                .query_row(
+                    "SELECT source_id FROM strategy_bindings
+                     WHERE revision_digest=?1 AND slot_id=?2 AND ordinal=?3",
+                    params![revision_digest, slot_id, ordinal as i64],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            Ok(source_id.unwrap_or_default())
+        })
     }
 
     pub fn replace_slot_bindings(
@@ -300,8 +325,43 @@ impl StrategyStore {
         candidates: &[BindingCandidate],
         expected_revision: Option<u64>,
     ) -> Result<Vec<BindingValue>> {
+        self.replace_slot_bindings_with_sources(
+            revision_digest,
+            slot_id,
+            candidates,
+            &[],
+            expected_revision,
+        )
+    }
+
+    /// Replaces a slot's fallback chain together with each binding's runtime
+    /// source. `source_ids[n]` belongs to `candidates[n]`; a missing or empty
+    /// entry leaves that binding on its Agent's default source. Sources live
+    /// in the store's own column because the shared candidate and binding
+    /// types keep their published shape.
+    pub fn replace_slot_bindings_with_sources(
+        &self,
+        revision_digest: &str,
+        slot_id: &str,
+        candidates: &[BindingCandidate],
+        source_ids: &[String],
+        expected_revision: Option<u64>,
+    ) -> Result<Vec<BindingValue>> {
         validate_opaque_id(slot_id, "strategy_binding_slot_invalid")?;
         ensure!(candidates.len() <= 16, "strategy_binding_limit");
+        ensure!(
+            source_ids.len() <= candidates.len(),
+            "strategy_binding_source_invalid"
+        );
+        for source_id in source_ids {
+            let bounded = source_id.trim();
+            ensure!(
+                bounded == source_id
+                    && bounded.len() <= 64
+                    && !bounded.chars().any(char::is_control),
+                "strategy_binding_source_invalid"
+            );
+        }
         for candidate in candidates {
             validate_opaque_id(&candidate.value_id, "strategy_binding_value_invalid")?;
             validate_optional_text(&candidate.model, "strategy_binding_model_invalid")?;
@@ -333,7 +393,10 @@ impl StrategyStore {
                 .flatten()
                 .map(|value| value as u64);
             if let Some(expected) = expected_revision {
-                ensure!(current.unwrap_or(0) == expected, "strategy_revision_conflict");
+                ensure!(
+                    current.unwrap_or(0) == expected,
+                    "strategy_revision_conflict"
+                );
             }
             let revision = current.unwrap_or(0) + 1;
             transaction.execute(
@@ -342,11 +405,17 @@ impl StrategyStore {
             )?;
             let mut values = Vec::with_capacity(candidates.len());
             for (ordinal, candidate) in candidates.iter().enumerate() {
-                let ordinal = u8::try_from(ordinal).map_err(|_| anyhow!("strategy_binding_limit"))?;
+                let ordinal =
+                    u8::try_from(ordinal).map_err(|_| anyhow!("strategy_binding_limit"))?;
+                let source_id = source_ids
+                    .get(usize::from(ordinal))
+                    .map(String::as_str)
+                    .unwrap_or_default();
                 transaction.execute(
                     "INSERT INTO strategy_bindings(
-                       revision_digest, slot_id, ordinal, value_id, model, reasoning_effort, revision
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                       revision_digest, slot_id, ordinal, value_id, model, reasoning_effort,
+                       source_id, revision
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                     params![
                         revision_digest,
                         slot_id,
@@ -354,6 +423,7 @@ impl StrategyStore {
                         candidate.value_id,
                         candidate.model,
                         candidate.reasoning_effort,
+                        source_id,
                         revision as i64
                     ],
                 )?;
@@ -1655,6 +1725,7 @@ fn initialize_schema_through(connection: &mut Connection) -> Result<Vec<String>>
            value_id TEXT NOT NULL,
            model TEXT NOT NULL DEFAULT '',
            reasoning_effort TEXT NOT NULL DEFAULT '',
+           source_id TEXT NOT NULL DEFAULT '',
            revision INTEGER NOT NULL,
            PRIMARY KEY(revision_digest, slot_id, ordinal)
          );
@@ -1720,6 +1791,12 @@ fn initialize_schema_through(connection: &mut Connection) -> Result<Vec<String>>
         connection,
         "strategy_bindings",
         "reasoning_effort",
+        "TEXT NOT NULL DEFAULT ''",
+    )?;
+    ensure_column(
+        connection,
+        "strategy_bindings",
+        "source_id",
         "TEXT NOT NULL DEFAULT ''",
     )?;
     ensure_column(connection, "strategy_runs", "conversation_id", "TEXT")?;
@@ -1909,6 +1986,7 @@ fn migrate_bindings_ordinal_primary_key(connection: &mut Connection) -> Result<(
            value_id TEXT NOT NULL,
            model TEXT NOT NULL DEFAULT '',
            reasoning_effort TEXT NOT NULL DEFAULT '',
+           source_id TEXT NOT NULL DEFAULT '',
            revision INTEGER NOT NULL,
            PRIMARY KEY(revision_digest, slot_id, ordinal)
          );
@@ -2713,7 +2791,7 @@ mod tests {
             .register_definition(revision, semantics, &current, 1, 1)
             .unwrap();
         store
-            .update_binding(revision, "worker", "agent:test", "", "", None)
+            .update_binding(revision, "worker", "agent:test", "", "", "", None)
             .unwrap();
         let preview = store.authorization_preview(revision).unwrap();
         let authorization = store
@@ -2891,6 +2969,70 @@ mod tests {
     }
 
     #[test]
+    fn replaced_chains_keep_one_runtime_source_per_binding() {
+        let revision = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let store = StrategyStore::open_in_memory().unwrap();
+        store
+            .register_definition(revision, revision, &workflow(), 1, 1)
+            .unwrap();
+        let candidates = [
+            BindingCandidate {
+                value_id: "agent:primary".into(),
+                model: "model-a".into(),
+                reasoning_effort: "high".into(),
+            },
+            BindingCandidate {
+                value_id: "agent:fallback".into(),
+                model: "model-b".into(),
+                reasoning_effort: String::new(),
+            },
+        ];
+        let chain = store
+            .replace_slot_bindings_with_sources(
+                revision,
+                "worker",
+                &candidates,
+                &[String::new(), "cli".into()],
+                None,
+            )
+            .unwrap();
+        assert_eq!(store.binding_source_id(revision, "worker", 0).unwrap(), "");
+        assert_eq!(
+            store.binding_source_id(revision, "worker", 1).unwrap(),
+            "cli"
+        );
+        assert_eq!(store.binding_source_id(revision, "worker", 2).unwrap(), "");
+
+        // A plain replace carries no sources, so every binding returns to its
+        // Agent's default source instead of inheriting a stale one.
+        store
+            .replace_slot_bindings(revision, "worker", &candidates, Some(chain[0].revision))
+            .unwrap();
+        assert_eq!(store.binding_source_id(revision, "worker", 1).unwrap(), "");
+
+        for invalid in [
+            vec![" cli".to_owned()],
+            vec!["a".repeat(65)],
+            vec!["cli\n".to_owned()],
+            vec![String::new(), String::new(), "cli".to_owned()],
+        ] {
+            assert_eq!(
+                store
+                    .replace_slot_bindings_with_sources(
+                        revision,
+                        "worker",
+                        &candidates,
+                        &invalid,
+                        None,
+                    )
+                    .unwrap_err()
+                    .to_string(),
+                "strategy_binding_source_invalid"
+            );
+        }
+    }
+
+    #[test]
     fn event_snapshot_and_outbox_commit_together() {
         let store = StrategyStore::open_in_memory().unwrap();
         store
@@ -2909,11 +3051,22 @@ mod tests {
                 "agent:test",
                 "gpt-5",
                 "high",
+                "desktop-app",
                 None,
             )
             .unwrap();
         assert_eq!(binding.model, "gpt-5");
         assert_eq!(binding.reasoning_effort, "high");
+        assert_eq!(
+            store
+                .binding_source_id(
+                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "worker",
+                    0,
+                )
+                .unwrap(),
+            "desktop-app"
+        );
         let persisted = store
             .definition_by_revision(
                 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -3072,7 +3225,7 @@ mod tests {
             .register_definition(revision, revision, &graph, 1, 1)
             .unwrap();
         store
-            .update_binding(revision, "reviewer", "agent:test", "", "", None)
+            .update_binding(revision, "reviewer", "agent:test", "", "", "", None)
             .unwrap();
 
         let updated = store.delete_slot_cascade(revision, "reviewer").unwrap();
@@ -3116,7 +3269,7 @@ mod tests {
             .register_definition(revision, revision, &workflow(), 1, 1)
             .unwrap();
         store
-            .update_binding(revision, "worker", "agent:test", "", "", None)
+            .update_binding(revision, "worker", "agent:test", "", "", "", None)
             .unwrap();
         assert!(store.delete_definition(revision).unwrap());
         assert!(store.list_definitions().unwrap().is_empty());
@@ -3132,7 +3285,7 @@ mod tests {
             .register_definition(revision, revision, &workflow(), 1, 1)
             .unwrap();
         store
-            .update_binding(revision, "worker", "agent:test", "", "", None)
+            .update_binding(revision, "worker", "agent:test", "", "", "", None)
             .unwrap();
         let preview = store.authorization_preview(revision).unwrap();
         let authorization = store
@@ -3251,7 +3404,7 @@ mod tests {
             )
             .unwrap();
         store
-            .update_binding(revision, "worker", "agent:test", "", "", None)
+            .update_binding(revision, "worker", "agent:test", "", "", "", None)
             .unwrap();
         let preview = store.authorization_preview(revision).unwrap();
         store
@@ -3305,7 +3458,7 @@ mod tests {
             )
             .unwrap();
         store
-            .update_binding(revision, "worker", "agent:test", "", "", None)
+            .update_binding(revision, "worker", "agent:test", "", "", "", None)
             .unwrap();
         let preview = store.authorization_preview(revision).unwrap();
         store
@@ -3364,7 +3517,7 @@ mod tests {
             )
             .unwrap();
         store
-            .update_binding(revision, "worker", "agent:test", "", "", None)
+            .update_binding(revision, "worker", "agent:test", "", "", "", None)
             .unwrap();
         let preview = store.authorization_preview(revision).unwrap();
         store
@@ -3414,7 +3567,7 @@ mod tests {
             )
             .unwrap();
         store
-            .update_binding(revision, "worker", "agent:test", "", "", None)
+            .update_binding(revision, "worker", "agent:test", "", "", "", None)
             .unwrap();
         let preview = store.authorization_preview(revision).unwrap();
         store
@@ -3473,7 +3626,7 @@ mod tests {
             )
             .unwrap();
         store
-            .update_binding(revision, "worker", "agent:test", "", "", None)
+            .update_binding(revision, "worker", "agent:test", "", "", "", None)
             .unwrap();
         let preview = store.authorization_preview(revision).unwrap();
         store

@@ -6,6 +6,7 @@
 
 pub mod client_conversation;
 pub mod continuity;
+pub mod governance;
 pub mod projection;
 pub mod state_machine;
 pub mod store;
@@ -21,5 +22,7 @@ pub use store::{
     ConversationRuntimeScope, ConversationStore, DEFAULT_CONVERSATION_POOL_SIZE,
     DEFAULT_EVENT_PAGE_SIZE, DirectTurnExecutionContext, DispatchRepository, EventAppendOutcome,
     EventPagePosition, EventRepository, ImageAttachmentReference, MAX_EVENT_PAGE_SIZE,
-    MAX_SUBAGENT_INVOCATION_DEPTH, NewEventPart, StoreError, StoreResult,
+    MAX_SUBAGENT_INVOCATION_DEPTH, NewEventPart, PrismActor, PrismAdmission, PrismBinding,
+    PrismReceipt, PrismRun, PrismStart, PrismTerminal, RoomBlackboard, RoomSection, SectionPatch,
+    StoreError, StoreResult,
 };

@@ -165,6 +165,11 @@ pub struct ProfileIntent {
     /// params; consumption is adapter-dependent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferred_context_window: Option<u64>,
+    /// The Agent's runtime install source this profile binds to
+    /// (`desktop-app`, `cli`, …). Absent: the highest-priority healthy
+    /// source the scan reports; a stale id falls back the same way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_source_id: Option<String>,
     #[serde(default)]
     pub responsibility: ProfileResponsibility,
     pub updated_at_unix_ms: i64,
@@ -191,6 +196,8 @@ pub struct ProfileIntentUpdate {
     pub preferred_instructions: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferred_context_window: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_source_id: Option<String>,
 }
 
 impl ProfileIntentUpdate {
@@ -236,6 +243,7 @@ impl ProfileIntentUpdate {
                 "preferred_permission_mode",
                 self.preferred_permission_mode.as_deref(),
             ),
+            ("preferred_source_id", self.preferred_source_id.as_deref()),
         ] {
             if value.is_some_and(|value| value.is_empty() || value.len() > MAX_PROFILE_FIELD_BYTES)
             {

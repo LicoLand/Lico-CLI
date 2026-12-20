@@ -1,0 +1,1084 @@
+use super::*;
+use crate::domain::conversation::history::prism;
+use licoup_conversation::governance::{BoundaryKind, BoundaryStepReport};
+use licoup_conversation::{PrismAdmission, PrismStart, PrismTerminal};
+use sha2::{Digest, Sha256};
+
+pub type PrismJob = Box<dyn FnOnce() + Send>;
+pub trait PrismRuntime: Send + Sync {
+    fn submit(&self, job: PrismJob) -> Result<()>;
+    fn kick(&self, room: &str, assistant: &str);
+    fn send(
+        &self,
+        params: &Value,
+    ) -> Result<Value, crate::platform::runtime_adapters::RuntimeAdapterError> {
+        crate::agent_port::send(params)
+    }
+}
+
+pub(super) fn digest(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text.as_bytes()))
+}
+
+fn request_hash(object: &Map<String, Value>) -> String {
+    let mut normalized = object.clone();
+    for (k, v) in [
+        ("mode", json!("await")),
+        ("posture", json!("workcard")),
+        ("timeoutMs", json!(SUMMON_TIMEOUT_MS)),
+        ("freshSession", json!(false)),
+        ("readOnly", json!(false)),
+        ("dryRun", json!(false)),
+        ("sourceEventIds", json!([])),
+        ("contextRefs", json!([])),
+    ] {
+        normalized.entry(k).or_insert(v);
+    }
+    digest(&Value::Object(normalized).to_string())
+}
+
+fn run_capabilities(agent_id: &str, has_verify_profile: bool) -> Value {
+    use licoup_a4aa_bridge::prism_hooks::{Evidence, hooks_for};
+
+    let hook_host = hooks_for(agent_id);
+    let hooks = if let Some(h) = hook_host {
+        let descriptor = h.ops.descriptor();
+        if descriptor.private_overlay == Evidence::Supported {
+            "mounted"
+        } else if matches!(
+            (
+                descriptor.tool_approval,
+                descriptor.stop_veto,
+                descriptor.observation,
+            ),
+            (Evidence::Supported, _, _) | (_, Evidence::Supported, _) | (_, _, Evidence::Supported)
+        ) {
+            "available"
+        } else {
+            "unavailable"
+        }
+    } else {
+        "unavailable"
+    };
+    let descendants = match hook_host.map(|h| h.ops.descriptor().descendant_events) {
+        Some(Evidence::Supported) => "observed",
+        Some(Evidence::Unsupported) => "unsupported",
+        _ => "unverified",
+    };
+    let context = if licoup_a4aa_bridge::prism_artifacts::artifacts_for(agent_id).is_some() {
+        "bounded"
+    } else {
+        "unavailable"
+    };
+    let stop = if hook_host.is_some_and(|h| {
+        let descriptor = h.ops.descriptor();
+        descriptor.private_overlay == Evidence::Supported
+            && descriptor.stop_veto == Evidence::Supported
+    }) {
+        "native-veto"
+    } else if has_verify_profile {
+        "outer-only"
+    } else {
+        "unavailable"
+    };
+    json!({
+        "hooks": hooks,
+        "descendants": descendants,
+        "context": context,
+        "stop": stop,
+    })
+}
+
+pub(super) fn read(
+    store: &ConversationStore,
+    operation: RoomOperation,
+    object: &Map<String, Value>,
+    actor: &PrismActor,
+) -> Result<Value> {
+    let room = required_str(object, "conversationId")?;
+    let id = required_str(object, "runId")?;
+    let mut run = store
+        .prism_run(room, id, actor)?
+        .ok_or_else(|| anyhow!("prism_run_not_found"))?;
+    let scope = prism::RunReadScope::new(&run.actor_id, room, id, &run.agent_id);
+    if operation == RoomOperation::RunStatus {
+        if object.get("includeTree") == Some(&Value::Bool(true)) {
+            run.status["nativeTree"] = prism::native_tree(&scope, optional_str(object, "cursor"))?;
+        }
+        if run.can_read_private {
+            let pending = crate::platform::runtime_adapters::pending_prism_approvals(
+                room,
+                &run.receipt.seat_id,
+                id,
+            );
+            if !pending.is_empty() {
+                run.status["state"] = json!("waiting-approval");
+                run.status["pendingApprovals"] = json!(pending);
+            }
+        }
+        return Ok(run.status);
+    }
+    ensure!(
+        !matches!(
+            actor,
+            PrismActor::Member {
+                lineage_digest: Some(_),
+                ..
+            }
+        ),
+        "prism_scope_denied"
+    );
+    ensure!(
+        scope.window.is_some() || !object.contains_key("nodeId"),
+        "prism_scope_denied"
+    );
+    match operation {
+        RoomOperation::ContextSearch => prism::search(&scope, object),
+        RoomOperation::ContextSlice => prism::slice(&scope, object),
+        _ => Err(anyhow!("invalid_request")),
+    }
+}
+
+struct Prepared {
+    store: ConversationStore,
+    start: PrismStart,
+    args: Map<String, Value>,
+    sandbox: Option<sandbox::Sandbox>,
+    assembled_prompt: String,
+    read_only_mode: Option<&'static str>,
+    display_label: String,
+    lineage: String,
+}
+
+pub(super) fn summon(
+    store: &ConversationStore,
+    object: &Map<String, Value>,
+    actor: &PrismActor,
+    runtime: Option<&Arc<dyn PrismRuntime>>,
+    send: impl FnOnce(&Value) -> Result<Value, crate::platform::runtime_adapters::RuntimeAdapterError>,
+) -> Result<Value> {
+    let mode = optional_str(object, "mode").unwrap_or("await");
+    let asynchronous = mode == "async";
+    let profile = optional_str(object, "verifyProfile");
+    ensure!(
+        runtime.is_some() || (!asynchronous && profile.is_none()),
+        "persistent_conversation_transport_required"
+    );
+    let delegated = matches!(
+        actor,
+        PrismActor::Member {
+            lineage_digest: Some(_),
+            ..
+        }
+    );
+    if delegated {
+        ensure!(
+            asynchronous
+                && object.get("readOnly") == Some(&Value::Bool(true))
+                && [
+                    "sourceEventIds",
+                    "verifyProfile",
+                    "permissionMode",
+                    "workingDirectory",
+                    "sandboxId"
+                ]
+                .iter()
+                .all(|k| !object.contains_key(*k)),
+            "prism_scope_denied"
+        );
+    }
+    ensure!(
+        profile.is_none() || object.contains_key("sandboxId"),
+        "prism_contract_unavailable"
+    );
+    prism::validate_unmapped_refs(object)?;
+    let conversation_id = required_str(object, "conversationId")?;
+    let hash = request_hash(object);
+    let request_id = optional_str(object, "requestId");
+    if let Some(key) = request_id
+        && let Some(previous) = store.prism_request(conversation_id, actor, key, &hash)?
+    {
+        return Ok(serde_json::to_value(previous.receipt)?);
+    }
+
+    let agent_id = required_str(object, "agentId")?;
+    let prompt = required_str(object, "prompt")?;
+    let model = optional_str(object, "model");
+
+    let posture = SummonPosture::parse(optional_str(object, "posture"))?;
+    let sandbox_id = optional_str(object, "sandboxId");
+    let read_only = object
+        .get("readOnly")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let dry_run = object
+        .get("dryRun")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if posture == SummonPosture::Workcard && !dry_run {
+        let task_fp = digest(prompt);
+        let admit = store.governance()?.check_boundary_admission(
+            BoundaryKind::Workcard,
+            conversation_id,
+            agent_id,
+            &task_fp,
+            Some(conversation_id),
+        )?;
+        if admit.refused() {
+            let code = match admit.primary_rejection_code() {
+                Some(licoup_conversation::governance::codes::IDLE_SPIN_EXCEEDED) => {
+                    "prism_aor_idle_spin_exceeded"
+                }
+                _ => "prism_aor_retry_circuit_open",
+            };
+            return Err(anyhow!(code));
+        }
+    }
+
+    let fresh = object.get("freshSession") == Some(&Value::Bool(true));
+    let read_only_mode = read_only.then_some(if agent_id.eq_ignore_ascii_case("codex") {
+        "native"
+    } else {
+        "advisory"
+    });
+    let source_event_ids: Vec<String> = object
+        .get("sourceEventIds")
+        .map(|v| serde_json::from_value(v.clone()))
+        .transpose()
+        .map_err(|_| anyhow!("invalid_request"))?
+        .unwrap_or_default();
+    let assembled_prompt =
+        assemble_context_packet(store, conversation_id, &source_event_ids, prompt)?;
+    let assembled_prompt = if read_only_mode == Some("advisory") {
+        format!("{READ_ONLY_BOUNDARY}\n\n{assembled_prompt}")
+    } else {
+        assembled_prompt
+    };
+    let sandbox = sandbox_id
+        .map(|_| sandbox::for_summon(object))
+        .transpose()?;
+    let effective_cwd = sandbox
+        .as_ref()
+        .map(|manifest| manifest.working_directory.as_str())
+        .or_else(|| optional_str(object, "workingDirectory"));
+    if effective_cwd.is_some_and(|cwd| !std::path::Path::new(cwd).is_absolute()) {
+        return Err(anyhow!("invalid_working_directory"));
+    }
+    let display_label = optional_str(object, "displayName")
+        .map(str::to_owned)
+        .unwrap_or_else(|| default_display_name(agent_id));
+
+    let notice = json!({
+        "kind":"dynamic-room.summon","agentId":agent_id,"displayName":display_label,"model":model,
+        "posture":posture.as_str(),"sandboxId":sandbox_id,"sourceEventIds":source_event_ids
+    });
+    let invitation = (posture != SummonPosture::Backstage).then(|| {
+        let action = if posture == SummonPosture::Speech {
+            "speak"
+        } else {
+            "work on a task"
+        };
+        format!("The assistant invited {display_label} to {action}.")
+    });
+    let lineage = uuid::Uuid::new_v4().simple().to_string();
+    let budget = std::env::var("LICOUP_PRISM_CALL_BUDGET")
+        .ok()
+        .map(|s| s.parse::<u32>())
+        .transpose()
+        .map_err(|_| anyhow!("prism_budget_exhausted"))?
+        .unwrap_or(32);
+    let start = store.admit_prism_run(&PrismAdmission {
+        room: conversation_id,
+        actor,
+        principal: principal(agent_id, &display_label),
+        request_id,
+        request_hash: &hash,
+        mode,
+        dry_run,
+        posture: posture.as_str(),
+        sandbox: sandbox_id,
+        source_ids: &source_event_ids,
+        budget,
+        reserve_binding: !fresh && !dry_run && !read_only && sandbox_id.is_none(),
+        lineage_digest: &digest(&lineage),
+        notice,
+        invitation,
+        contract: json!({"verifyProfile":profile,"allowBlocker":object.get("allowBlocker")}),
+        capabilities: run_capabilities(agent_id, profile.is_some()),
+    })?;
+    let receipt = serde_json::to_value(&start.receipt)?;
+    if start.reused {
+        return Ok(receipt);
+    }
+    let prepared = Prepared {
+        store: store.clone(),
+        start: start.clone(),
+        args: object.clone(),
+        sandbox,
+        assembled_prompt,
+        lineage,
+        read_only_mode,
+        display_label,
+    };
+    if !asynchronous {
+        let result = drive(prepared, send);
+        if result.is_err() {
+            store.fail_prism_run(&start.receipt.run_id, "summon_dispatch_rejected")?;
+        }
+        return result;
+    }
+    let runtime = runtime.ok_or_else(|| anyhow!("persistent_conversation_transport_required"))?;
+    let host = runtime.clone();
+    let room = conversation_id.to_owned();
+    let worker_store = store.clone();
+    let worker = start.clone();
+    let submitted = runtime.submit(Box::new(move || {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            drive(prepared, |params| host.send(params))
+        }));
+        if !matches!(result, Ok(Ok(_))) {
+            let _ = worker_store.fail_prism_run(&worker.receipt.run_id, "summon_dispatch_rejected");
+        }
+        if !dry_run {
+            host.kick(&room, &worker.assistant_id);
+        }
+    }));
+    if submitted.is_err() {
+        store.fail_prism_run(&start.receipt.run_id, "summon_dispatch_rejected")?;
+        if !dry_run {
+            runtime.kick(conversation_id, &start.assistant_id);
+        }
+        return Err(anyhow!("persistent_conversation_transport_required"));
+    }
+    Ok(receipt)
+}
+
+fn drive(
+    prepared: Prepared,
+    send: impl FnOnce(&Value) -> Result<Value, crate::platform::runtime_adapters::RuntimeAdapterError>,
+) -> Result<Value> {
+    let Prepared {
+        store,
+        start,
+        args,
+        mut sandbox,
+        assembled_prompt,
+        lineage,
+        read_only_mode,
+        display_label,
+    } = prepared;
+    let object = &args;
+    let summon_id = &start.receipt.run_id;
+    let membership_id = &start.receipt.seat_id;
+    ensure!(
+        store.transition_prism(summon_id, "queued", "running")?,
+        "prism_scope_denied"
+    );
+    let conversation_id = required_str(object, "conversationId")?;
+    let agent_id = required_str(object, "agentId")?;
+
+    let model = optional_str(object, "model");
+    let reasoning_effort = optional_str(object, "reasoningEffort");
+    let posture = SummonPosture::parse(optional_str(object, "posture"))?;
+    let sandbox_id = optional_str(object, "sandboxId");
+    let read_only = object
+        .get("readOnly")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let dry_run = object
+        .get("dryRun")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let fresh = object.get("freshSession") == Some(&Value::Bool(true));
+    let effective_cwd = sandbox
+        .as_ref()
+        .map(|manifest| manifest.working_directory.as_str())
+        .or_else(|| optional_str(object, "workingDirectory"));
+
+    let prior_session_id = (!read_only
+        && !fresh
+        && !dry_run
+        && sandbox_id.is_none()
+        && start.prior.cwd.as_deref() == effective_cwd)
+        .then(|| start.prior.session.clone())
+        .flatten()
+        .filter(|id| !id.is_empty());
+    let board_rev_before = store
+        .room_blackboard(conversation_id)
+        .map(|b| b.revision)
+        .unwrap_or(0);
+    let triad_before = store
+        .governance()
+        .ok()
+        .and_then(|g| g.get_triad(conversation_id).ok().flatten());
+    let mut native_turn = None;
+    let mut escalation = None;
+    let (ok, output_text, returned_session_id, failure) = if dry_run {
+        (
+            true,
+            format!(
+                "[dry-run:{}:{posture_str}] received {} bytes",
+                agent_id,
+                assembled_prompt.len(),
+                posture_str = posture.as_str()
+            ),
+            None,
+            None,
+        )
+    } else {
+        let mut params = json!({
+            "agent": agent_id,
+            "agentId": agent_id,
+            "text": assembled_prompt,
+        });
+        if let Some(m) = model {
+            params["model"] = json!(m);
+        }
+        if let Some(effort) = reasoning_effort {
+            params["reasoningEffort"] = json!(effort);
+        }
+        if let Some(source_id) = optional_str(object, "sourceId") {
+            params["sourceId"] = json!(source_id);
+        }
+        if let Some(cwd) = effective_cwd {
+            params["workingDirectory"] = json!(cwd);
+            params["cwd"] = json!(cwd);
+        }
+        if let Some(sid) = prior_session_id.as_deref().filter(|s| !s.is_empty()) {
+            params["sessionId"] = json!(sid);
+        }
+        let governed = object.get("mode").is_some_and(|v| v == "async")
+            || object.contains_key("verifyProfile");
+        if governed {
+            let mut policy = object.clone();
+            policy.insert(
+                "permissionMode".into(),
+                json!(if read_only { "plan" } else { "ask" }),
+            );
+            apply_turn_policy(&mut params, agent_id, &policy, read_only);
+            params["prismGoverned"] = json!(true);
+            params["prismRunId"] = json!(summon_id);
+        } else {
+            apply_turn_policy(&mut params, agent_id, object, read_only);
+        }
+        params["conversationId"] = json!(conversation_id);
+        params["membershipId"] = json!(membership_id);
+        params["prismRunLineage"] = json!(lineage);
+        let response = if governed {
+            approval::with_run(summon_id, conversation_id, membership_id, agent_id, || {
+                send(&params)
+            })
+        } else {
+            send(&params)
+        };
+        match response {
+            Ok(response) => {
+                native_turn = response["turnId"].as_str().map(str::to_owned);
+                escalation = specialist_escalation(agent_id, &response);
+                let turn_ok = response.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                let text = response
+                    .get("output")
+                    .or_else(|| response.get("reply"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let next_sid = response
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .or_else(|| response.pointer("/error/sessionId").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let text = if escalation.is_some()
+                    && serde_json::from_str::<Value>(&text)
+                        .ok()
+                        .is_some_and(|value| value.get("escalation").is_some())
+                {
+                    escalation
+                        .as_ref()
+                        .and_then(|value| value["reason"].as_str())
+                        .unwrap_or_default()
+                        .to_owned()
+                } else {
+                    text
+                };
+                let failure = (!turn_ok).then(|| summon_failure_from_response(&response));
+                (turn_ok, text, next_sid, failure)
+            }
+            Err(_) => (
+                false,
+                String::new(),
+                None,
+                Some(json!({
+                    "code": "summon_dispatch_rejected",
+                    "stage": "room/summon/dispatch",
+                    "message": "The specialist could not be started.",
+                })),
+            ),
+        }
+    };
+
+    let profile = object.contains_key("verifyProfile");
+    let blocked = profile
+        && object.get("allowBlocker") == Some(&Value::Bool(true))
+        && store
+            .room_blackboard(conversation_id)?
+            .sections
+            .iter()
+            .any(|s| {
+                s.key == format!("run:{summon_id}")
+                    && s.content
+                        .as_deref()
+                        .is_some_and(|s| s.trim().starts_with("BLOCKER:"))
+            });
+    if blocked && escalation.is_none() {
+        escalation = Some(
+            json!({"kind":"blocked","specialist":agent_id,"reason":"The specialist reported a residual blocker.","requestedScope":null}),
+        );
+    }
+    let verify = profile && ok && !dry_run && escalation.is_none();
+    if verify {
+        ensure!(
+            store.transition_prism(summon_id, "running", "verifying")?,
+            "prism_scope_denied"
+        );
+    }
+    let inspection = sandbox
+        .as_mut()
+        .map(|s| {
+            if verify {
+                sandbox::verify_stop(s)
+            } else {
+                sandbox::inspect_lease(s)
+            }
+        })
+        .transpose();
+    let (sandbox_inspection, failure) = match inspection {
+        Ok(value) => (value, failure),
+        Err(_) => (
+            None,
+            failure.or_else(|| Some(json!({"code":if verify{"sandbox_verify_required"}else{"sandbox_inspection_failed"}}))),
+        ),
+    };
+    let escalation = escalation.or_else(|| scope_escalation(agent_id, sandbox_inspection.as_ref()));
+    let ok = ok && failure.is_none() && escalation.is_none();
+    let changed = sandbox_inspection.as_ref().map(|v| &v["changedFiles"]);
+    let stat = sandbox_inspection.as_ref().map(|v| &v["diffStat"]);
+    if verify
+        && let Some(profile_id) = optional_str(object, "verifyProfile")
+        && let Ok(gov) = store.governance()
+    {
+        let head_sha = sandbox
+            .as_ref()
+            .and_then(|s| s.verified_tree.as_deref().filter(|t| !t.is_empty()))
+            .or_else(|| sandbox.as_ref().map(|s| s.baseline_commit.as_str()))
+            .unwrap_or("0000000");
+        let _ = gov.record_verification(
+            conversation_id,
+            &format!("prism-verify-profile:{profile_id}"),
+            head_sha,
+            if ok { "pass" } else { "fail" },
+            Some(conversation_id),
+        );
+    }
+    let aor_eval = if posture == SummonPosture::Workcard && !dry_run {
+        let board_rev_after = store
+            .room_blackboard(conversation_id)
+            .map(|b| b.revision)
+            .unwrap_or(0);
+        let triad_after = store
+            .governance()
+            .ok()
+            .and_then(|g| g.get_triad(conversation_id).ok().flatten());
+        let has_diff = changed
+            .and_then(Value::as_array)
+            .is_some_and(|files| !files.is_empty());
+        let made_progress = ok
+            && (!output_text.trim().is_empty()
+                || has_diff
+                || board_rev_after != board_rev_before
+                || triad_after != triad_before
+                || escalation.is_some());
+        let prompt_fp = digest(optional_str(object, "prompt").unwrap_or_default());
+        store.governance().ok().and_then(|gov| {
+            gov.observe_boundary_step(&BoundaryStepReport {
+                boundary: BoundaryKind::Workcard,
+                scope_id: conversation_id.to_owned(),
+                target_id: agent_id.to_owned(),
+                task_fingerprint: prompt_fp,
+                succeeded: ok,
+                made_progress,
+                failure_code: failure
+                    .as_ref()
+                    .and_then(|f| f["code"].as_str())
+                    .map(str::to_owned),
+                trace_id: Some(conversation_id.to_owned()),
+                ts_ms: licoup_conversation::governance::aor_now_ms(),
+            })
+            .ok()
+        })
+    } else {
+        None
+    };
+    let mut turn_meta = json!({
+        "kind": "dynamic-room.specialist-turn",
+        "summonId": summon_id,
+        "runId":summon_id,
+        "agentId": agent_id,
+        "displayName": display_label,
+        "membershipId": membership_id,
+        "model": model,
+        "posture": posture.as_str(),
+        "sandboxId": sandbox_id,
+        "ok": ok,
+        "failure": failure,
+        "escalation": escalation,
+        "changedFiles":changed.cloned().unwrap_or_else(||json!([])),
+        "diffStat":stat.and_then(Value::as_str).unwrap_or_default(),
+    });
+    if let Some(eval) = aor_eval.as_ref() {
+        turn_meta["aorVerdict"] = json!(eval.verdict);
+        if let Some(code) = eval.primary_rejection_code() {
+            turn_meta["aorRejectionCode"] = json!(code);
+        }
+    }
+
+    if let Some(mode) = read_only_mode {
+        turn_meta["readOnlyMode"] = json!(mode);
+    }
+    let mut parts = vec![part(EventPartKind::Metadata, turn_meta.to_string())];
+    if posture != SummonPosture::Backstage {
+        let visible_text = if output_text.trim().is_empty() {
+            if ok {
+                format!("{display_label} completed the task.")
+            } else {
+                format!("{display_label} could not complete the task.")
+            }
+        } else {
+            output_text.clone()
+        };
+        parts.push(part(EventPartKind::Text, visible_text));
+        if let Some(failure) = failure.as_ref() {
+            parts.push(part(EventPartKind::Diagnostic, failure.to_string()));
+        }
+    }
+
+    let state = if ok {
+        "completed"
+    } else if escalation.is_some() {
+        "escalated"
+    } else {
+        "failed"
+    };
+    let private = (posture == SummonPosture::Backstage).then(|| {
+        let mut scrubbed = prism::scrub_output(
+            &output_text,
+            returned_session_id
+                .as_deref()
+                .or(prior_session_id.as_deref()),
+            native_turn.as_deref(),
+        );
+        scrubbed.truncate(scrubbed.floor_char_boundary(32768));
+        scrubbed
+    });
+    let event_id = store
+        .settle_prism_run(&PrismTerminal {
+            run_id: summon_id,
+            state,
+            failure_code: failure.as_ref().and_then(|v| v["code"].as_str()),
+            parts: &parts,
+            private_result: private.as_deref(),
+            session: returned_session_id
+                .as_deref()
+                .or(prior_session_id.as_deref()),
+            turn: native_turn.as_deref(),
+            rotate: (!read_only && !dry_run && sandbox_id.is_none())
+                .then_some((&start.prior, optional_str(object, "workingDirectory"))),
+        })?
+        .ok_or_else(|| anyhow!("prism_scope_denied"))?;
+    Ok(json!({
+        "ok": ok,
+        "conversationId": conversation_id,
+        "membershipId": membership_id,
+        "agentId": agent_id,
+        "model": model,
+        "posture": posture.as_str(),
+        "eventId": event_id,
+        "readOnlyMode":read_only_mode,
+        "summonId": summon_id,"runId":summon_id,
+        "output": output_text,
+        "failure": failure,
+        "escalation": escalation,
+        "sessionId": returned_session_id.or(prior_session_id),
+        "sandbox": sandbox_inspection,
+    }))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::client_conversation::{ConversationService, MembershipAccess};
+    use std::sync::{Condvar, Mutex, mpsc};
+    use std::time::Duration;
+
+    fn fixture() -> (ConversationService, String, String) {
+        let store = ConversationStore::open_in_memory().unwrap();
+        let room = store
+            .create_conversation_with_members(
+                "Room",
+                Principal {
+                    id: "human:local".into(),
+                    kind: PrincipalKind::Human,
+                    display_name: "Owner".into(),
+                    agent_id: None,
+                    created_at_unix_ms: 0,
+                },
+                &[(
+                    principal("assistant", "Assistant"),
+                    MembershipAccess::Member,
+                )],
+            )
+            .unwrap();
+        let member = |kind| {
+            room.memberships
+                .iter()
+                .find(|m| m.principal.kind == kind)
+                .unwrap()
+                .id
+                .clone()
+        };
+        let assistant = member(PrincipalKind::Agent);
+        store
+            .set_conversation_assistant(
+                &room.id,
+                &member(PrincipalKind::Human),
+                room.revision,
+                Some(&assistant),
+            )
+            .unwrap();
+        (ConversationService::from_store(store), room.id, assistant)
+    }
+
+    struct TestHost {
+        launched: mpsc::Sender<Value>,
+        kick: mpsc::Sender<(String, String)>,
+        release: (Mutex<bool>, Condvar),
+    }
+
+    impl PrismRuntime for TestHost {
+        fn submit(&self, job: PrismJob) -> Result<()> {
+            std::thread::Builder::new().spawn(job)?;
+            Ok(())
+        }
+        fn send(
+            &self,
+            params: &Value,
+        ) -> Result<Value, crate::platform::runtime_adapters::RuntimeAdapterError> {
+            self.launched.send(params.clone()).unwrap();
+            let (lock, cv) = &self.release;
+            let (go, _) = cv
+                .wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(15), |v| !*v)
+                .unwrap();
+            assert!(*go);
+            Ok(
+                json!({"ok":true,"output":"done\npassword=hidden","sessionId":"opaque-native","turnId":"native-turn"}),
+            )
+        }
+        fn kick(&self, room: &str, assistant: &str) {
+            self.kick
+                .send((room.to_owned(), assistant.to_owned()))
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn prism_async_receipts_overlap_and_live_delegation_is_bound_to_the_exact_run() {
+        let (service, room, assistant) = fixture();
+        let request = |i| json!({"action":"conversation.room.summon","mode":"async","requestId":format!("k{i}"),"conversationId":room,"agentId":"specialist","prompt":"review","posture":"backstage","freshSession":true});
+        let store = service.store().clone();
+        let before = store.get(&room).unwrap().revision;
+        assert_eq!(
+            service.execute(request(0)).unwrap_err().to_string(),
+            "persistent_conversation_transport_required"
+        );
+        assert_eq!(store.get(&room).unwrap().revision, before);
+        let (launched, rx) = mpsc::channel();
+        let (kick, finished) = mpsc::channel();
+        let host = Arc::new(TestHost {
+            launched,
+            kick,
+            release: (Mutex::new(false), Condvar::new()),
+        });
+        let service = service.with_prism_runtime(host.clone());
+        let receipts = (0..4)
+            .map(|i| service.execute(request(i)).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(service.execute(request(0)).unwrap(), receipts[0]);
+        let mut conflict = request(0);
+        conflict["prompt"] = json!("different");
+        assert_eq!(
+            service.execute(conflict).unwrap_err().to_string(),
+            "prism_request_conflict"
+        );
+        let mut calls = Vec::new();
+        for _ in 0..4 {
+            let params = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(params.get("allowAll").is_none());
+            assert_eq!(params["prismGoverned"], true);
+            assert!(params.get("sessionId").is_none());
+            calls.push(params);
+        }
+        for receipt in &receipts {
+            assert_eq!(receipt.as_object().unwrap().len(), 3);
+            assert!(receipt["sessionId"].as_str().unwrap().starts_with("prism:"));
+            assert_eq!(
+                store
+                    .prism_run(
+                        &room,
+                        receipt["runId"].as_str().unwrap(),
+                        &PrismActor::Owner
+                    )
+                    .unwrap()
+                    .unwrap()
+                    .status["state"],
+                "running"
+            );
+        }
+        let caller = json!({"providerId":"specialist","membershipId":calls[0]["membershipId"],"conversationId":room,"prismRunLineage":calls[0]["prismRunLineage"]});
+        let scoped =
+            |request| json!({"action":"conversation.room.mcp","caller":caller,"request":request});
+        let mut patch = json!({"action":"conversation.room.blackboard.patch","conversationId":room,"key":"run:someone-else","content":"note"});
+        assert_eq!(
+            service
+                .execute(scoped(patch.clone()))
+                .unwrap_err()
+                .to_string(),
+            "prism_scope_denied"
+        );
+        patch["key"] = json!(format!("run:{}", calls[0]["prismRunId"].as_str().unwrap()));
+        let written = service.execute(scoped(patch.clone())).unwrap();
+        assert_eq!(written["updatedByMembershipId"], calls[0]["membershipId"]);
+        let mut forged = scoped(patch.clone());
+        forged["caller"]["prismRunLineage"] = json!("forged");
+        assert_eq!(
+            service.execute(forged).unwrap_err().to_string(),
+            "prism_scope_denied"
+        );
+        let mut child = request(9);
+        child["readOnly"] = json!(true);
+        child["agentId"] = json!("assistant");
+        assert_eq!(
+            service.execute(scoped(child)).unwrap_err().to_string(),
+            "prism_lineage_cycle"
+        );
+        assert!(store.archive_conversation_tree(&room, true, false).is_err());
+        *host.release.0.lock().unwrap() = true;
+        host.release.1.notify_all();
+        for _ in 0..4 {
+            assert_eq!(
+                finished.recv_timeout(Duration::from_secs(5)).unwrap(),
+                (room.clone(), assistant.clone())
+            );
+        }
+        assert!(finished.try_recv().is_err());
+        assert_eq!(
+            service.execute(scoped(patch)).unwrap_err().to_string(),
+            "prism_scope_denied"
+        );
+        let events = store.page_events(&room, None, 100).unwrap().events;
+        assert!(!serde_json::to_string(&events).unwrap().contains("hidden"));
+        for receipt in receipts {
+            let status=service.execute(json!({"action":"conversation.room.run.status","conversationId":room,"runId":receipt["runId"],"includeTree":true})).unwrap();
+            assert_eq!(status["state"], "completed");
+            assert_eq!(status["nativeTree"]["coverage"], "unavailable");
+            assert!(status["output"].as_str().unwrap().contains("[REDACTED]"));
+            assert!(!status.to_string().contains("hidden"));
+            assert!(!status.to_string().contains("opaque-native"));
+        }
+        assert_eq!(
+            store.reconcile_prism_wakes().unwrap(),
+            vec![(room, assistant)]
+        );
+    }
+
+    struct Park(Mutex<Vec<PrismJob>>);
+    impl PrismRuntime for Park {
+        fn submit(&self, job: PrismJob) -> Result<()> {
+            self.0.lock().unwrap().push(job);
+            Ok(())
+        }
+        fn kick(&self, _: &str, _: &str) {
+            panic!("dry runs never wake an Assistant")
+        }
+    }
+
+    #[test]
+    fn prism_colliding_resume_and_interrupted_admission_are_not_replayed() {
+        let (service, room, _) = fixture();
+        let park = Arc::new(Park(Mutex::new(Vec::new())));
+        let service = service.with_prism_runtime(park.clone());
+        let request = json!({"action":"conversation.room.summon","mode":"async","conversationId":room,"agentId":"worker","prompt":"review"});
+        let receipt = service.execute(request.clone()).unwrap();
+        assert_eq!(
+            service.execute(request.clone()).unwrap_err().to_string(),
+            "prism_session_busy"
+        );
+        let store = service.store();
+        assert_eq!(store.recover_prism_runs().unwrap(), 1);
+        assert_eq!(store.recover_prism_runs().unwrap(), 0);
+        let status = store
+            .prism_run(
+                &room,
+                receipt["runId"].as_str().unwrap(),
+                &PrismActor::Owner,
+            )
+            .unwrap()
+            .unwrap()
+            .status;
+        assert_eq!(status["state"], "interrupted");
+        assert_eq!(status["failureCode"], "host_lifecycle_interrupted");
+        let mut dry = request;
+        dry["dryRun"] = json!(true);
+        let dry = service.execute(dry).unwrap();
+        let jobs = std::mem::take(&mut *park.0.lock().unwrap());
+        assert_eq!(jobs.len(), 2);
+        jobs.into_iter().last().unwrap()();
+        assert_eq!(
+            store
+                .prism_run(&room, dry["runId"].as_str().unwrap(), &PrismActor::Owner)
+                .unwrap()
+                .unwrap()
+                .status["state"],
+            "completed"
+        );
+    }
+
+    #[test]
+    fn run_status_projects_pending_approvals_only_to_the_private_run_reader() {
+        use licoup_agent_drivers::acp_session_transport::governance::ApprovalKey;
+
+        let (service, room, assistant) = fixture();
+        let park = Arc::new(Park(Mutex::new(Vec::new())));
+        let service = service.with_prism_runtime(park);
+        let receipt = service
+            .execute(json!({
+                "action":"conversation.room.summon","mode":"async","conversationId":room,
+                "agentId":"worker","prompt":"review","dryRun":true
+            }))
+            .unwrap();
+        let run_id = receipt["runId"].as_str().unwrap();
+        let key = ApprovalKey {
+            run_id: run_id.to_owned(),
+            session_id: "native-session".into(),
+            turn_id: "native-turn".into(),
+            request_id: json!(7),
+            action_digest: [3; 32],
+        };
+        assert!(crate::platform::runtime_adapters::publish_prism_approval(
+            &key,
+            json!({
+                "conversationId":room,
+                "membershipId":receipt["seatId"],
+                "adapterCallbackTokenRef":"scoped-callback",
+                "displaySummary":"Read one bounded fixture"
+            })
+        ));
+        let request = json!({
+            "action":"conversation.room.run.status","conversationId":room,"runId":run_id
+        });
+        let status = service.execute(request.clone()).unwrap();
+        assert_eq!(status["state"], "waiting-approval");
+        assert_eq!(
+            status["pendingApprovals"][0]["payload"]["adapterCallbackTokenRef"],
+            "scoped-callback"
+        );
+
+        let store = service.store();
+        let assistant_actor = PrismActor::Member {
+            membership: assistant,
+            provider: "assistant".into(),
+            lineage_digest: None,
+        };
+        let projected = read(
+            store,
+            RoomOperation::RunStatus,
+            request.as_object().unwrap(),
+            &assistant_actor,
+        )
+        .unwrap();
+        assert!(projected.get("pendingApprovals").is_some());
+        assert_eq!(projected["state"], "waiting-approval");
+
+        let specialist_actor = PrismActor::Member {
+            membership: receipt["seatId"].as_str().unwrap().to_owned(),
+            provider: "worker".into(),
+            lineage_digest: None,
+        };
+        assert_eq!(
+            read(
+                store,
+                RoomOperation::RunStatus,
+                request.as_object().unwrap(),
+                &specialist_actor,
+            )
+            .unwrap_err()
+            .to_string(),
+            "prism_scope_denied"
+        );
+        crate::platform::runtime_adapters::remove_prism_approval(&key, None);
+    }
+    #[test]
+    fn run_capabilities_reflect_bridge_evidence_and_unmapped_harnesses() {
+        use licoup_a4aa_bridge::prism_hooks::{Evidence, hooks_for};
+
+        for agent_id in ["claude-code", "devin"] {
+            let plain = run_capabilities(agent_id, false);
+            assert_eq!(plain["hooks"], "available", "{agent_id}");
+            assert_eq!(plain["descendants"], "unverified", "{agent_id}");
+            assert_eq!(plain["context"], "unavailable", "{agent_id}");
+            assert_eq!(plain["stop"], "unavailable", "{agent_id}");
+
+            let verified = run_capabilities(agent_id, true);
+            assert_eq!(verified["stop"], "outer-only", "{agent_id}");
+        }
+
+        let factory = hooks_for("factory").expect("factory card and harness");
+        let facts = factory.ops.descriptor();
+        let cap = run_capabilities("factory", false);
+        assert_eq!(
+            cap["hooks"],
+            if facts.private_overlay == Evidence::Supported {
+                "mounted"
+            } else if matches!(
+                (facts.tool_approval, facts.stop_veto, facts.observation),
+                (Evidence::Supported, _, _)
+                    | (_, Evidence::Supported, _)
+                    | (_, _, Evidence::Supported)
+            ) {
+                "available"
+            } else {
+                "unavailable"
+            }
+        );
+        assert_eq!(
+            cap["descendants"],
+            match facts.descendant_events {
+                Evidence::Supported => "observed",
+                Evidence::Unsupported => "unsupported",
+                Evidence::Unknown => "unverified",
+            }
+        );
+        assert_eq!(cap["context"], "unavailable");
+        assert_eq!(cap["stop"], "unavailable");
+        assert_eq!(run_capabilities("factory", true)["stop"], "outer-only");
+
+        for unmapped in ["worker", "unseen"] {
+            let plain = run_capabilities(unmapped, false);
+            assert_eq!(plain["hooks"], "unavailable", "{unmapped}");
+            assert_eq!(plain["descendants"], "unverified", "{unmapped}");
+            assert_eq!(plain["context"], "unavailable", "{unmapped}");
+            assert_eq!(plain["stop"], "unavailable", "{unmapped}");
+            assert_eq!(run_capabilities(unmapped, true)["stop"], "outer-only");
+        }
+    }
+}

@@ -39,15 +39,16 @@ pub(super) fn handle_targets_scan(command: AdmittedCommand) -> Result<CliExecuti
             .as_object()
             .ok_or_else(|| anyhow::anyhow!("target_selection_invalid"))?;
         ensure!(
-            private
-                .keys()
-                .all(|key| matches!(key.as_str(), "targetIds" | "modelCatalogTargetIds")),
+            private.keys().all(|key| matches!(
+                key.as_str(),
+                "targetIds" | "modelCatalogTargetIds" | "modelCatalogSourceId"
+            )),
             "target_selection_invalid"
         );
         let object = params
             .as_object_mut()
             .ok_or_else(|| anyhow::anyhow!("target_selection_invalid"))?;
-        for key in ["targetIds", "modelCatalogTargetIds"] {
+        for key in ["targetIds", "modelCatalogTargetIds", "modelCatalogSourceId"] {
             if let Some(value) = private.get(key) {
                 object.insert(key.to_string(), value.clone());
             }

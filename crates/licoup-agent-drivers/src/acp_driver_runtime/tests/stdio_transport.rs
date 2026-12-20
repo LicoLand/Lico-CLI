@@ -1,6 +1,184 @@
 use super::super::stdio_transport::run_protocol_loop;
 use super::*;
+use crate::acp_session_transport::governance::{
+    ApprovalBroker, ApprovalError, ApprovalKey, Decision, PendingDecision, SafeApproval,
+    with_broker,
+};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+#[derive(Default)]
+struct Questions {
+    submitted: Arc<Mutex<Vec<ApprovalKey>>>,
+    abandoned: Mutex<Vec<ApprovalKey>>,
+}
+
+struct WaitForPair(Arc<Mutex<Vec<ApprovalKey>>>);
+impl PendingDecision for WaitForPair {
+    fn poll(&mut self, key: &ApprovalKey) -> Decision {
+        if self.0.lock().unwrap().len() < 2 {
+            Decision::Defer
+        } else if key.request_id.is_string() {
+            Decision::Deny
+        } else {
+            Decision::AllowOnce
+        }
+    }
+}
+
+impl ApprovalBroker for Questions {
+    fn submit(
+        &self,
+        key: &ApprovalKey,
+        input: SafeApproval,
+    ) -> Result<Box<dyn PendingDecision>, ApprovalError> {
+        assert_eq!(input.requested_tools, ["run_command"]);
+        assert!(!input.display_summary.contains("private-argument"));
+        self.submitted.lock().unwrap().push(key.clone());
+        Ok(Box::new(WaitForPair(Arc::clone(&self.submitted))))
+    }
+    fn abandon(&self, key: &ApprovalKey) {
+        self.abandoned.lock().unwrap().push(key.clone());
+    }
+}
+
+fn permission(id: Value, kind: &str) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"method":"session/request_permission",
+        "params":{"sessionId":"native-session","toolCall":{"title":"private-argument"},
+        "options":[{"optionId":"bound-option","kind":kind}]}})
+}
+
+#[test]
+fn cancelled_governed_queue_revokes_pending_grants_and_rejects_forged_scope() {
+    use crate::acp_session_transport::governance::Approvals;
+    let broker = Arc::new(Questions::default());
+    let mut queue = Approvals::default();
+    let mut responses = Vec::new();
+    with_broker(
+        "run",
+        broker.clone(),
+        Some(crate::test_support::governed_permission),
+        || {
+            let mut submit = |run: &str, id| {
+                let frame = permission(id, "allow_once");
+                let request = crate::test_support::governed_permission("test", &frame).unwrap();
+                queue.submit(
+                    run,
+                    "turn",
+                    "native-session",
+                    request,
+                    &serde_json::to_vec(&frame).unwrap(),
+                    false,
+                )
+            };
+            assert!(submit("other", json!(1)).is_some());
+            assert!(submit("run", json!({"id":2})).is_some());
+            assert!(submit("run", json!(3)).is_none());
+            assert!(submit("run", json!(4)).is_none());
+            assert!(
+                queue
+                    .drain(true, |message| {
+                        responses.push(message.clone());
+                        Ok(())
+                    })
+                    .unwrap()
+            );
+        },
+    );
+    assert!(!queue.is_pending());
+    assert_eq!(broker.submitted.lock().unwrap().len(), 2);
+    assert_eq!(broker.abandoned.lock().unwrap().len(), 2);
+    assert_eq!(responses.len(), 2);
+    assert!(
+        responses
+            .iter()
+            .all(|message| message["result"]["outcome"]["outcome"] == "cancelled")
+    );
+}
+
+#[test]
+fn governed_loop_drains_frames_with_concurrent_typed_ids_and_refuses_replay() {
+    let mut protocol = protocol_awaiting_prompt_response();
+    protocol.config.governed_run = Some("run".to_string());
+    protocol.config.allow_all_authorized = true;
+    let start = Instant::now();
+    let mut transport = ScriptedProtocolLoopTransport::messages(
+        start,
+        vec![
+            (Duration::ZERO, permission(json!(7), "allow_once")),
+            (
+                Duration::ZERO,
+                agent_chunk(json!({"type":"text","text":"while parked"})),
+            ),
+            (Duration::ZERO, permission(json!("7"), "allow_once")),
+            (Duration::ZERO, permission(json!(7), "allow_once")),
+            (Duration::ZERO, permission(json!(8), "allow_always")),
+            (Duration::ZERO, permission(json!(9), "allow")),
+            (Duration::ZERO, prompt_response()),
+        ],
+    );
+    let broker = Arc::new(Questions::default());
+    let (_, failure, _, _) = with_broker(
+        "run",
+        broker.clone(),
+        Some(crate::test_support::governed_permission),
+        || {
+            run_protocol_loop(
+                &mut transport,
+                &mut protocol,
+                Some(start + Duration::from_secs(1)),
+            )
+        },
+    );
+    assert!(failure.unwrap().user_interaction_required);
+    assert_eq!(protocol.output, "while parked");
+    let submitted = broker.submitted.lock().unwrap();
+    assert_eq!(submitted.len(), 2);
+    assert_eq!(submitted[0].request_id, 7);
+    assert_eq!(submitted[1].request_id, "7");
+    assert_ne!(submitted[0].action_digest, submitted[1].action_digest);
+    assert_eq!(broker.abandoned.lock().unwrap().len(), 2);
+    let writes = transport.writes();
+    assert_eq!(writes.len(), 5);
+    assert_eq!(writes[0]["id"], 7);
+    assert_eq!(writes[0]["result"]["outcome"]["optionId"], "bound-option");
+    assert_eq!(writes[1]["id"], "7");
+    for message in &writes[1..] {
+        assert_eq!(message["result"]["outcome"]["outcome"], "cancelled");
+        assert!(message.get("method").is_none());
+    }
+}
+
+#[test]
+fn governed_deadline_denies_and_abandons_the_original_question() {
+    let mut protocol = protocol_awaiting_prompt_response();
+    protocol.config.governed_run = Some("run".to_string());
+    let start = Instant::now();
+    let mut transport = ScriptedProtocolLoopTransport::messages(
+        start,
+        vec![(Duration::ZERO, permission(json!(5), "allow_once"))],
+    );
+    let broker = Arc::new(Questions::default());
+    let (_, failure, _, _) = with_broker(
+        "run",
+        broker.clone(),
+        Some(crate::test_support::governed_permission),
+        || {
+            run_protocol_loop(
+                &mut transport,
+                &mut protocol,
+                Some(start + Duration::from_millis(1)),
+            )
+        },
+    );
+    assert_eq!(failure.unwrap().code, "acp_protocol_timeout");
+    assert_eq!(broker.abandoned.lock().unwrap().len(), 1);
+    assert_eq!(transport.writes()[0]["id"], 5);
+    assert_eq!(
+        transport.writes()[0]["result"]["outcome"]["outcome"],
+        "cancelled"
+    );
+}
 
 fn protocol_awaiting_prompt_response() -> AcpProtocol {
     let mut protocol = new_protocol(json!({}), "private", "");

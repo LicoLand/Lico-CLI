@@ -257,7 +257,8 @@ fn prism_source(connection: &Connection) -> StoreResult<Option<String>> {
              SELECT 1 FROM event_parts p WHERE p.event_id=e.id AND p.kind='metadata'
                AND CASE WHEN json_valid(p.content) THEN json_extract(p.content,'$.kind') END GLOB 'dynamic-room.*'
            )))) OR EXISTS(SELECT 1 FROM migration_provenance WHERE source_kind='prism-consolidation' AND conversation_id=?1)
-           OR EXISTS(SELECT 1 FROM room_blackboards WHERE conversation_id=?1 AND content<>'')",
+           OR EXISTS(SELECT 1 FROM room_blackboards WHERE conversation_id=?1 AND content<>'')
+           OR EXISTS(SELECT 1 FROM room_blackboard_sections WHERE conversation_id=?1 AND content IS NOT NULL)",
         [DEFAULT_LOCAL_AGENT_GROUP_ID],|row|row.get(0))?;
     if occupied {
         return Ok(None);
@@ -274,6 +275,7 @@ fn prism_source(connection: &Connection) -> StoreResult<Option<String>> {
 
 fn move_group_rows(connection: &Connection, source: &str) -> StoreResult<()> {
     let target = DEFAULT_LOCAL_AGENT_GROUP_ID;
+    prism::refuse_active(connection, source)?;
     for table in [
         "memberships",
         "events",
@@ -288,6 +290,8 @@ fn move_group_rows(connection: &Connection, source: &str) -> StoreResult<()> {
         "event_admission_keys",
         "event_search",
         "room_blackboards",
+        "prism_runs",
+        "prism_wakes",
         "conversation_native_sessions",
         "archived_native_sessions",
     ] {
@@ -378,6 +382,8 @@ fn newer_reserved_assistant(connection: &Connection, source: &str) -> StoreResul
 
 fn consolidate_prism(connection: &Connection, source: &str) -> StoreResult<()> {
     let target = DEFAULT_LOCAL_AGENT_GROUP_ID;
+    prism::refuse_active(connection, target)?;
+    prism::refuse_active(connection, source)?;
     let reserved_assistant = newer_reserved_assistant(connection, source)?;
     // Source IDs carry history. Only a newer reserved designation takes
     // precedence when the same principal already has seats in both rooms.
@@ -407,6 +413,10 @@ fn consolidate_prism(connection: &Connection, source: &str) -> StoreResult<()> {
         connection.execute("DELETE FROM conversation_native_sessions WHERE membership_id=?1 AND native_session_id IN
             (SELECT native_session_id FROM conversation_native_sessions WHERE membership_id=?2)",params![old,kept])?;
         connection.execute("UPDATE room_blackboards SET updated_by_membership_id=?2 WHERE updated_by_membership_id=?1",params![old,kept])?;
+        connection.execute(
+            "UPDATE prism_runs SET seat_id=?2 WHERE seat_id=?1",
+            params![old, kept],
+        )?;
         connection.execute("UPDATE subagent_dispatch_deliveries SET recipient_membership_id=?2 WHERE recipient_membership_id=?1",params![old,kept])?;
         retarget_membership_id(connection, &old, &kept)?;
         connection.execute("DELETE FROM memberships WHERE id=?1", [old])?;

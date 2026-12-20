@@ -47,6 +47,20 @@ pub fn runtime_executable(
     adapter: RuntimeAdapter,
     requested: &str,
 ) -> Result<String, RuntimeAdapterError> {
+    runtime_executable_for_source(port, adapter, requested, None)
+}
+
+/// The launcher's executable resolution, honoring a per-binding runtime
+/// source. A binding naming a declared source (`desktop-app`, `cli`, …)
+/// launches that source's executable; a missing, stale or unresolvable
+/// binding falls back to the default — the highest-priority healthy source
+/// the plain chain already prefers.
+pub fn runtime_executable_for_source(
+    port: &licoup_agent_targets::port::AgentTargetPort,
+    adapter: RuntimeAdapter,
+    requested: &str,
+    source_id: Option<&str>,
+) -> Result<String, RuntimeAdapterError> {
     // `agent run` belongs to this host. It has no external discovery profile
     // and must not resolve through a caller's binary hint or a cached install.
     if adapter == RuntimeAdapter::LicoAgent {
@@ -54,6 +68,17 @@ pub fn runtime_executable(
             .ok()
             .and_then(|path| path.into_os_string().into_string().ok())
             .ok_or(RuntimeAdapterError::ExecutableUnavailable);
+    }
+    if let Some(source_id) = source_id.map(str::trim).filter(|id| !id.is_empty())
+        && let Some(executable) =
+            licoup_agent_targets::domain::targets::available_runtime_executable_for_source(
+                port,
+                adapter.id(),
+                source_id,
+            )
+        && let Some(resolved) = executable.into_os_string().into_string().ok()
+    {
+        return Ok(resolved);
     }
     let resolved = runtime_executable_with_discovery(
         adapter,
