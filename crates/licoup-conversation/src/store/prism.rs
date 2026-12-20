@@ -353,6 +353,181 @@ impl ConversationStore {
             Ok(Some(run))
         })
     }
+
+    pub fn latest_event_sequence(&self, conversation_id: &str) -> StoreResult<i64> {
+        self.with_connection(|db| {
+            Ok(db.query_row(
+                "SELECT COALESCE(MAX(sequence), 0) FROM events WHERE conversation_id = ?1",
+                [conversation_id],
+                |r| r.get(0),
+            )?)
+        })
+    }
+
+    pub fn list_prism_runs(
+        &self,
+        room: &str,
+        state_filter: Option<&str>,
+        actor: &PrismActor,
+    ) -> StoreResult<Vec<Value>> {
+        self.with_connection(|db| {
+            let tx = db.unchecked_transaction()?;
+            let auth = authority(&tx, room, actor)?;
+            let state_filter = state_filter.map(str::trim).filter(|s| !s.is_empty());
+            let mut stmt = tx.prepare(
+                "SELECT id,seat_id,session_handle,agent_id,state,posture,mode,dry_run,sandbox_id,parent_id,result_event_id,failure_code,contract_json,capability_json,created_at,updated_at,settled_at
+                 FROM prism_runs
+                 WHERE conversation_id=?1
+                   AND (?2 IS NULL OR state=?2)
+                   AND (?3 IS NULL OR id=?3 OR parent_id=?3)
+                 ORDER BY created_at DESC, id DESC
+                 LIMIT 200",
+            )?;
+            let rows = stmt
+                .query_map(
+                    params![room, state_filter, auth.parent.as_deref()],
+                    |r| {
+                        let contract: Option<Value> = r
+                            .get::<_, Option<String>>(12)?
+                            .and_then(|s| serde_json::from_str(&s).ok());
+                        let capabilities: Value = r
+                            .get::<_, Option<String>>(13)?
+                            .and_then(|s| serde_json::from_str(&s).ok())
+                            .unwrap_or(Value::Null);
+                        let mut item = json!({
+                            "runId": r.get::<_, String>(0)?,
+                            "seatId": r.get::<_, String>(1)?,
+                            "sessionId": r.get::<_, String>(2)?,
+                            "agentId": r.get::<_, String>(3)?,
+                            "state": r.get::<_, String>(4)?,
+                            "posture": r.get::<_, String>(5)?,
+                            "mode": r.get::<_, String>(6)?,
+                            "dryRun": r.get::<_, i64>(7)? != 0,
+                            "capabilities": capabilities,
+                            "createdAtUnixMs": r.get::<_, i64>(14)?,
+                            "updatedAtUnixMs": r.get::<_, i64>(15)?,
+                        });
+                        if let Some(ref c) = contract {
+                            if let Some(model) = c.get("model").filter(|v| !v.is_null()) {
+                                item["model"] = model.clone();
+                            }
+                            if let Some(effort) = c.get("reasoningEffort").filter(|v| !v.is_null()) {
+                                item["reasoningEffort"] = effort.clone();
+                            }
+                        }
+                        if let Some(sandbox_id) = r.get::<_, Option<String>>(8)? {
+                            item["sandboxId"] = json!(sandbox_id);
+                        }
+                        if let Some(parent_id) = r.get::<_, Option<String>>(9)? {
+                            item["parentId"] = json!(parent_id);
+                        }
+                        if let Some(event_id) = r.get::<_, Option<String>>(10)? {
+                            item["eventId"] = json!(event_id);
+                        }
+                        if let Some(failure_code) = r.get::<_, Option<String>>(11)? {
+                            item["failureCode"] = json!(failure_code);
+                        }
+                        if let Some(settled_at) = r.get::<_, Option<i64>>(16)? {
+                            item["settledAtUnixMs"] = json!(settled_at);
+                        }
+                        Ok(item)
+                    },
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+    }
+
+    pub fn cancel_prism_run(
+        &self,
+        room: &str,
+        id: &str,
+        actor: &PrismActor,
+        reason: Option<&str>,
+    ) -> StoreResult<Value> {
+        self.with_connection(|db| {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let auth = authority(&tx, room, actor)?;
+            ensure!(auth.parent.is_none(), "prism_scope_denied");
+            let row: Option<(String, String, String, Option<i64>)> = tx
+                .query_row(
+                    "SELECT seat_id,agent_id,posture,settled_at FROM prism_runs WHERE conversation_id=?1 AND id=?2",
+                    params![room, id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?;
+            let Some((seat_id, agent_id, posture, settled_at)) = row else {
+                return Err(anyhow!("prism_run_not_found"));
+            };
+            ensure!(settled_at.is_none(), "prism_run_already_settled");
+            let safe_reason = reason
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| {
+                    let truncated = &s[..s.floor_char_boundary(256)];
+                    truncated.to_owned()
+                });
+            let mut meta = json!({
+                "kind": "dynamic-room.specialist-turn",
+                "summonId": id,
+                "runId": id,
+                "membershipId": seat_id,
+                "agentId": agent_id,
+                "posture": posture,
+                "ok": false,
+                "cancelled": true,
+                "failure": {
+                    "code": "prism_run_cancelled",
+                    "message": safe_reason.as_deref().unwrap_or("The specialist run was cancelled."),
+                },
+            });
+            if let Some(ref r) = safe_reason {
+                meta["reason"] = json!(r);
+            }
+            let mut parts = vec![NewEventPart {
+                id: String::new(),
+                kind: EventPartKind::Metadata,
+                content: meta.to_string(),
+            }];
+            if posture != "backstage" {
+                let text = match safe_reason.as_deref() {
+                    Some(r) => format!("{agent_id} run was cancelled: {r}"),
+                    None => format!("{agent_id} run was cancelled."),
+                };
+                parts.push(NewEventPart {
+                    id: String::new(),
+                    kind: EventPartKind::Text,
+                    content: text,
+                });
+            }
+            let event_id = settle(
+                &tx,
+                &PrismTerminal {
+                    run_id: id,
+                    state: "cancelled",
+                    failure_code: Some("prism_run_cancelled"),
+                    parts: &parts,
+                    private_result: None,
+                    session: None,
+                    turn: None,
+                    rotate: None,
+                },
+            )?
+            .ok_or_else(|| anyhow!("prism_run_already_settled"))?;
+            tx.commit()?;
+            Ok(json!({
+                "ok": true,
+                "conversationId": room,
+                "runId": id,
+                "agentId": agent_id,
+                "seatId": seat_id,
+                "state": "cancelled",
+                "failureCode": "prism_run_cancelled",
+                "eventId": event_id,
+                "reason": safe_reason,
+            }))
+        })
+    }
 }
 
 impl ConversationStore {
@@ -619,5 +794,86 @@ mod tests {
                 .unwrap(),
             event
         );
+    }
+
+    #[test]
+    fn resolve_portable_root_handles_versioned_and_legacy_db_paths() {
+        let root = Path::new("/tmp/licoup-home");
+        assert_eq!(
+            resolve_portable_root_from_db_path(
+                &root
+                    .join("stores")
+                    .join("conversation")
+                    .join("v21")
+                    .join("conversations.sqlite3")
+            ),
+            Some(root.to_path_buf())
+        );
+        assert_eq!(
+            resolve_portable_root_from_db_path(
+                &root
+                    .join("stores")
+                    .join("conversation")
+                    .join("v22")
+                    .join("conversations.sqlite3")
+            ),
+            Some(root.to_path_buf())
+        );
+        assert_eq!(
+            resolve_portable_root_from_db_path(
+                &root
+                    .join("client-state")
+                    .join("conversations")
+                    .join("conversations.sqlite3")
+            ),
+            Some(root.to_path_buf())
+        );
+        assert_eq!(
+            resolve_portable_root_from_db_path(&root.join("other").join("conversations.sqlite3")),
+            None
+        );
+    }
+
+    #[test]
+    fn list_and_cancel_prism_runs_enforce_scope_and_release_seat() {
+        let (store, room) = fixture();
+        let started = start(&store, &room, &PrismActor::Owner, "worker", 4).unwrap();
+        let run_id = &started.receipt.run_id;
+        assert!(store.transition_prism(run_id, "queued", "running").unwrap());
+        let listed = store
+            .list_prism_runs(&room, Some("running"), &PrismActor::Owner)
+            .unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["runId"], *run_id);
+        assert_eq!(listed[0]["agentId"], "worker");
+
+        let cancelled = store
+            .cancel_prism_run(&room, run_id, &PrismActor::Owner, Some("operator stop"))
+            .unwrap();
+        assert_eq!(cancelled["state"], "cancelled");
+        assert_eq!(cancelled["failureCode"], "prism_run_cancelled");
+
+        assert_eq!(
+            store
+                .cancel_prism_run(&room, run_id, &PrismActor::Owner, None)
+                .unwrap_err()
+                .to_string(),
+            "prism_run_already_settled"
+        );
+        // Settling after cancel is a safe no-op.
+        let late = store
+            .settle_prism_run(&PrismTerminal {
+                run_id,
+                state: "completed",
+                failure_code: None,
+                parts: &[],
+                private_result: None,
+                session: None,
+                turn: None,
+                rotate: None,
+            })
+            .unwrap();
+        assert!(late.is_none());
+        assert!(store.latest_event_sequence(&room).unwrap() >= 2);
     }
 }

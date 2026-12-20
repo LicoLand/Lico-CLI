@@ -5,6 +5,7 @@ use super::{
 use anyhow::{Result, anyhow};
 use serde_json::{Map, Value, json};
 mod approval;
+pub(super) mod events;
 use super::EventKind;
 mod sandbox;
 pub(super) use sandbox::reconcile_sandboxes;
@@ -98,7 +99,13 @@ pub(super) fn execute(
                 ensure!(
                     matches!(
                         operation,
-                        Summon | RunStatus | BlackboardPatch | ContextSearch | ContextSlice
+                        Summon
+                            | RunStatus
+                            | RunsList
+                            | Wait
+                            | BlackboardPatch
+                            | ContextSearch
+                            | ContextSlice
                     ),
                     "prism_scope_denied"
                 );
@@ -111,7 +118,36 @@ pub(super) fn execute(
             Some(rt) => rt.send(params),
             None => crate::agent_port::send(params),
         }),
-        RunStatus | ContextSearch | ContextSlice => runs::read(store, operation, object, &actor),
+        RunStatus | ContextSearch | ContextSlice => {
+            let result = runs::read(store, operation, object, &actor)?;
+            if operation == ContextSearch
+                && matches!(actor, PrismActor::Member { .. })
+                && let Some(hub) = runtime.and_then(|rt| rt.event_hub())
+            {
+                let room = required_str(object, "conversationId")?;
+                let run_id = delegated
+                    .as_deref()
+                    .or_else(|| optional_str(object, "runId"))
+                    .unwrap_or_default();
+                let provider = match &actor {
+                    PrismActor::Member { provider, .. } => provider.as_str(),
+                    PrismActor::Owner => "owner",
+                };
+                hub.record_room_event(
+                    room,
+                    run_id,
+                    provider,
+                    None,
+                    "mcp.context.search",
+                    "running",
+                    "context search",
+                );
+            }
+            Ok(result)
+        }
+        RunsList => runs::list_runs(store, object, &actor, runtime),
+        Wait => runs::wait_runs(store, object, &actor, runtime),
+        RunCancel => runs::cancel_run(store, object, &actor, delegated.is_some(), runtime),
         Prepare => sandbox::handle_sandbox_prepare(object),
         Inspect => sandbox::inspect(&request),
         Verify => sandbox::verify(&request),
@@ -127,6 +163,23 @@ pub(super) fn execute(
             patch.author_membership_id = author;
             patch.delegated_run_id = delegated;
             let board = store.patch_room_blackboard(&patch)?;
+            if let Some(ref run_id) = patch.delegated_run_id
+                && let Some(hub) = runtime.and_then(|rt| rt.event_hub())
+            {
+                let provider = match &actor {
+                    PrismActor::Member { provider, .. } => provider.as_str(),
+                    PrismActor::Owner => "owner",
+                };
+                hub.record_room_event(
+                    &patch.conversation_id,
+                    run_id,
+                    provider,
+                    None,
+                    "mcp.blackboard.patch",
+                    "running",
+                    &format!("patched section {}", patch.key),
+                );
+            }
             let mut result = serde_json::to_value(board)?;
             result["ok"] = json!(true);
             Ok(result)
@@ -361,12 +414,13 @@ fn roster_models(agent_id: &str, catalog: Option<&Value>) -> Vec<Value> {
 pub(super) fn handle_room_roster(object: &Map<String, Value>) -> Result<Value> {
     crate::agent_port::install();
     let quota = crate::domain::provider_quota::cached_snapshots();
-    let targets = licoup_agent_targets::domain::targets::conversation_targets_with_models(
+    let targets = licoup_agent_targets::domain::targets::conversation_targets_with_models_filtered(
         &crate::target_port::agent_target_port(),
         object
             .get("refreshModels")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        optional_str(object, "agentId"),
     )
     .unwrap_or_default();
     let specialists: Vec<_> = targets

@@ -14,6 +14,7 @@ static CONVERSATION_SERVICES: OnceLock<Mutex<VecDeque<(PathBuf, ConversationServ
 
 pub(super) fn handle_conversation_execute(mut command: AdmittedCommand) -> Result<CliExecution> {
     let require_running_host = command.option_flag("require-running-host");
+    let ensure_host = command.option_flag("ensure-host");
     let input = match command.take_option_json("stdin-json") {
         Some(Value::Object(input)) => Value::Object(input),
         Some(_) => return Err(anyhow!("conversation_request_invalid")),
@@ -22,7 +23,7 @@ pub(super) fn handle_conversation_execute(mut command: AdmittedCommand) -> Resul
     let room = input["action"]
         .as_str()
         .is_some_and(|action| action.starts_with("conversation.room."));
-    if require_running_host || requires_existing_host(&input) {
+    if require_running_host || ensure_host || requires_existing_host(&input) {
         let result = crate::platform::conversation_host_client::execute_existing(
             "client.conversation.execute",
             &input,

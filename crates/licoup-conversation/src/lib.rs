@@ -24,5 +24,5 @@ pub use store::{
     EventPagePosition, EventRepository, ImageAttachmentReference, MAX_EVENT_PAGE_SIZE,
     MAX_SUBAGENT_INVOCATION_DEPTH, NewEventPart, PrismActor, PrismAdmission, PrismBinding,
     PrismReceipt, PrismRun, PrismStart, PrismTerminal, RoomBlackboard, RoomSection, SectionPatch,
-    StoreError, StoreResult,
+    StoreError, StoreResult, resolve_portable_root_from_db_path,
 };

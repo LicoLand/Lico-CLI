@@ -1532,6 +1532,7 @@ fn data_home_rpc_error_code(error: &anyhow::Error) -> &'static str {
 struct PrismHost {
     runtime: PersistentConversationRuntime,
     root: PathBuf,
+    hub: Arc<licoup::domain::client_conversation::PrismEventHub>,
 }
 
 struct PrismWorker(PersistentConversationRuntime);
@@ -1566,6 +1567,47 @@ impl licoup::domain::client_conversation::PrismRuntime for PrismHost {
         self.runtime
             .kick_prism_wakes(room, assistant, Some(self.root.clone()));
     }
+    fn event_hub(&self) -> Option<&Arc<licoup::domain::client_conversation::PrismEventHub>> {
+        Some(&self.hub)
+    }
+    fn send(&self, params: &Value) -> std::result::Result<Value, RuntimeAdapterError> {
+        let mut effective_params = params.clone();
+        effective_params["streamEvents"] = json!(true);
+        let conversation_id = params
+            .get("conversationId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let run_id = params
+            .get("prismRunId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let agent_id = params
+            .get("agentId")
+            .or_else(|| params.get("agent"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let model = params
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let hub = Arc::clone(&self.hub);
+        licoup::platform::install_stream_sink(Box::new(move |frame| {
+            if !conversation_id.is_empty() && !run_id.is_empty() {
+                hub.record_stream_frame(
+                    &conversation_id,
+                    &run_id,
+                    &agent_id,
+                    model.as_deref(),
+                    &frame,
+                );
+            }
+        }));
+        let _guard = licoup::platform::StreamSinkGuard;
+        licoup::send_agent_turn(&effective_params)
+    }
 }
 
 /// Attach every host-only execution port to one service instance. The
@@ -1587,13 +1629,10 @@ pub(crate) fn bind_conversation_runtime(
     let complete_dir = portable_data_dir.clone();
     let actor_runtime = runtime.clone();
     let prism_root = portable_data_dir.clone().unwrap_or_else(|| {
-        service
-            .store()
-            .db_path()
-            .ancestors()
-            .nth(3)
-            .expect("conversation store has a portable root")
-            .to_path_buf()
+        licoup::domain::client_conversation::resolve_portable_root_from_db_path(
+            service.store().db_path(),
+        )
+        .expect("conversation store has a portable root")
     });
     let actor_dir = portable_data_dir;
     let strategy_root = service
@@ -1650,5 +1689,6 @@ pub(crate) fn bind_conversation_runtime(
     bound.with_prism_runtime(Arc::new(PrismHost {
         runtime: runtime.clone(),
         root: prism_root,
+        hub: Arc::new(licoup::domain::client_conversation::PrismEventHub::new()),
     }))
 }

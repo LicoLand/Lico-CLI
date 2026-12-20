@@ -1550,6 +1550,13 @@ fn build_command_table() -> CommandTable {
                 value_kind: RequiredArgumentKind::Text,
                 required: false,
             },
+            OptionSpec {
+                name: "ensure-host",
+                arity: OptionArity::Boolean,
+                repeatable: false,
+                value_kind: RequiredArgumentKind::Text,
+                required: false,
+            },
         ],
         constraints: &[],
         cardinality: CommandCardinality::Options,

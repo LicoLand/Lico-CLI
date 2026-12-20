@@ -406,10 +406,12 @@ fn execute_local_cli(args: Vec<String>) -> Result<licoup::ffi::commands::CliExec
     let requires_host = matches!(
         command.path(),
         ["subagents", "execute"] | ["conversation", "list"] | ["mcp", "start" | "reload"]
-    ) || (command.path() == ["conversation", "get"]
-        && command
-            .option_text("conversation-id")
-            .is_some_and(|value| !value.trim().is_empty()));
+    ) || (command.path() == ["conversation", "execute"]
+        && command.option_flag("ensure-host"))
+        || (command.path() == ["conversation", "get"]
+            && command
+                .option_text("conversation-id")
+                .is_some_and(|value| !value.trim().is_empty()));
     if requires_host {
         drop(conversation_host::connect_for_cli(false)?);
     }

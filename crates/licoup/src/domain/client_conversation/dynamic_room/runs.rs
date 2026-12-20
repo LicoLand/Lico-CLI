@@ -8,12 +8,374 @@ pub type PrismJob = Box<dyn FnOnce() + Send>;
 pub trait PrismRuntime: Send + Sync {
     fn submit(&self, job: PrismJob) -> Result<()>;
     fn kick(&self, room: &str, assistant: &str);
+    fn event_hub(&self) -> Option<&Arc<super::events::PrismEventHub>> {
+        None
+    }
     fn send(
         &self,
         params: &Value,
     ) -> Result<Value, crate::platform::runtime_adapters::RuntimeAdapterError> {
         crate::agent_port::send(params)
     }
+}
+
+pub(super) fn normalize_model_alias(agent_id: &str, model: &str) -> String {
+    if agent_id.eq_ignore_ascii_case("devin") {
+        let key = model.trim().to_ascii_lowercase().replace([' ', '_'], "-");
+        return match key.as_str() {
+            "swe-2.1-flash-high" | "swe-2-1-flash-high" | "swe-2-flash-high" => {
+                "swe-2-flash-high".to_owned()
+            }
+            "swe-2.1-flash-medium" | "swe-2-1-flash-medium" | "swe-2-flash-medium" => {
+                "swe-2-flash-medium".to_owned()
+            }
+            "swe-2.1-flash-max" | "swe-2-1-flash-max" | "swe-2-flash-max" => {
+                "swe-2-flash-max".to_owned()
+            }
+            "swe-2.1-high" | "swe-2-1-high" => "swe-2-1-high".to_owned(),
+            "swe-2.1-medium" | "swe-2-1-medium" => "swe-2-1-medium".to_owned(),
+            _ => model.to_owned(),
+        };
+    }
+    model.to_owned()
+}
+
+fn is_terminal_state(state: &str) -> bool {
+    matches!(
+        state,
+        "completed" | "failed" | "escalated" | "cancelled" | "interrupted"
+    )
+}
+
+fn now_unix_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn enrich_run_entry(
+    entry: &mut Value,
+    room: &str,
+    live: Option<&super::events::LiveRunSnapshot>,
+    stall_threshold_ms: Option<u64>,
+    include_approvals: bool,
+    now_ms: i64,
+) -> (bool, bool, bool) {
+    let run_id = entry["runId"].as_str().unwrap_or_default().to_owned();
+    let seat_id = entry["seatId"].as_str().unwrap_or_default().to_owned();
+    let mut state = entry["state"].as_str().unwrap_or_default().to_owned();
+    let mut has_pending_approval = false;
+    if include_approvals && !is_terminal_state(&state) {
+        let pending =
+            crate::platform::runtime_adapters::pending_prism_approvals(room, &seat_id, &run_id);
+        if !pending.is_empty() {
+            state = "waiting-approval".to_owned();
+            entry["state"] = json!(state);
+            entry["pendingApprovals"] = json!(pending);
+            has_pending_approval = true;
+        }
+    }
+    let is_active = !is_terminal_state(&state);
+    let last_activity = live
+        .map(|snap| snap.last_activity_at_ms)
+        .or_else(|| entry["updatedAtUnixMs"].as_i64())
+        .or_else(|| entry["createdAtUnixMs"].as_i64())
+        .unwrap_or(now_ms);
+    let idle_ms = if is_active {
+        now_ms.saturating_sub(last_activity).max(0) as u64
+    } else {
+        0
+    };
+    entry["lastActivityAtUnixMs"] = json!(last_activity);
+    entry["idleMs"] = json!(idle_ms);
+    if let Some(snap) = live {
+        entry["progressEventsCount"] = json!(snap.event_count);
+        entry["lastProgressKind"] = json!(snap.last_kind);
+        entry["lastProgressSummary"] = json!(snap.last_summary);
+        if entry.get("model").is_none()
+            && let Some(model) = &snap.model
+        {
+            entry["model"] = json!(model);
+        }
+        if entry.get("reasoningEffort").is_none()
+            && let Some(effort) = &snap.reasoning_effort
+        {
+            entry["reasoningEffort"] = json!(effort);
+        }
+    } else {
+        entry["progressEventsCount"] = json!(0);
+    }
+    let stalled = is_active && stall_threshold_ms.is_some_and(|threshold| idle_ms >= threshold);
+    entry["stalled"] = json!(stalled);
+    (is_active, stalled, has_pending_approval)
+}
+
+pub(super) fn list_runs(
+    store: &ConversationStore,
+    object: &Map<String, Value>,
+    actor: &PrismActor,
+    runtime: Option<&Arc<dyn PrismRuntime>>,
+) -> Result<Value> {
+    let room = required_str(object, "conversationId")?;
+    let state_filter = optional_str(object, "state");
+    let stall_threshold_ms = object.get("stallThresholdMs").and_then(Value::as_u64);
+    let hub = runtime.and_then(|rt| rt.event_hub());
+    let live_map = hub.map(|h| h.live_runs_for_room(room)).unwrap_or_default();
+    let latest_progress_seq = hub.map(|h| h.latest_progress_seq(room)).unwrap_or(0);
+    let latest_event_seq = store.latest_event_sequence(room)?.max(0) as u64;
+    let include_approvals = matches!(actor, PrismActor::Owner)
+        || matches!(
+            actor,
+            PrismActor::Member {
+                lineage_digest: None,
+                ..
+            }
+        );
+    let now_ms = now_unix_ms();
+    let mut runs = store.list_prism_runs(room, state_filter, actor)?;
+    let mut active_count = 0usize;
+    for entry in &mut runs {
+        let live = entry["runId"].as_str().and_then(|id| live_map.get(id));
+        let (is_active, _, _) = enrich_run_entry(
+            entry,
+            room,
+            live,
+            stall_threshold_ms,
+            include_approvals,
+            now_ms,
+        );
+        if is_active {
+            active_count += 1;
+        }
+    }
+    Ok(json!({
+        "ok": true,
+        "conversationId": room,
+        "latestEventSeq": latest_event_seq,
+        "latestProgressSeq": latest_progress_seq,
+        "activeCount": active_count,
+        "runs": runs,
+    }))
+}
+
+pub(super) fn wait_runs(
+    store: &ConversationStore,
+    object: &Map<String, Value>,
+    actor: &PrismActor,
+    runtime: Option<&Arc<dyn PrismRuntime>>,
+) -> Result<Value> {
+    use std::time::{Duration, Instant};
+
+    let room = required_str(object, "conversationId")?;
+    let run_ids: Vec<String> = object
+        .get("runIds")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let since_event_seq = object.get("sinceEventSeq").and_then(Value::as_u64);
+    let since_progress_seq = object.get("sinceProgressSeq").and_then(Value::as_u64);
+    let timeout_ms = object
+        .get("timeoutMs")
+        .and_then(Value::as_u64)
+        .unwrap_or(30_000)
+        .min(300_000);
+    let stall_timeout_ms = object.get("stallTimeoutMs").and_then(Value::as_u64);
+    let wait_all_settled = object
+        .get("waitAllSettled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let hub = runtime.and_then(|rt| rt.event_hub());
+    let entry_progress_seq = hub.map(|h| h.latest_progress_seq(room)).unwrap_or(0);
+    let effective_since_progress = since_progress_seq.unwrap_or(entry_progress_seq);
+    let wait_for_progress =
+        since_progress_seq.is_some() || (since_event_seq.is_none() && !wait_all_settled);
+    let include_approvals = matches!(actor, PrismActor::Owner)
+        || matches!(
+            actor,
+            PrismActor::Member {
+                lineage_digest: None,
+                ..
+            }
+        );
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+
+    loop {
+        let now_ms = now_unix_ms();
+        let live_map = hub.map(|h| h.live_runs_for_room(room)).unwrap_or_default();
+        let latest_event_seq = store.latest_event_sequence(room)?.max(0) as u64;
+        let (latest_progress_seq, progress_events) = hub
+            .map(|h| h.progress_events_since(room, effective_since_progress))
+            .unwrap_or((0, Vec::new()));
+        let mut all_runs = store.list_prism_runs(room, None, actor)?;
+        let mut active_count = 0usize;
+        let mut watched_count = 0usize;
+        let mut watched_active = 0usize;
+        let mut stalled_run_ids = Vec::new();
+        let mut has_pending_approval = false;
+        let filter_watched = !run_ids.is_empty();
+        for entry in &mut all_runs {
+            let id = entry["runId"].as_str().unwrap_or_default().to_owned();
+            let watched = !filter_watched || run_ids.iter().any(|target| target == &id);
+            let live = live_map.get(&id);
+            let (is_active, stalled, pending_approval) = enrich_run_entry(
+                entry,
+                room,
+                live,
+                stall_timeout_ms,
+                include_approvals,
+                now_ms,
+            );
+            if is_active {
+                active_count += 1;
+            }
+            if watched {
+                watched_count += 1;
+                if is_active {
+                    watched_active += 1;
+                }
+                if stalled {
+                    stalled_run_ids.push(id);
+                }
+                if pending_approval {
+                    has_pending_approval = true;
+                }
+            }
+        }
+        let settled_ready = (wait_all_settled || filter_watched)
+            && watched_active == 0
+            && (wait_all_settled || watched_count > 0);
+        let wake_reason = if has_pending_approval {
+            Some("approval_pending")
+        } else if settled_ready {
+            Some("settled")
+        } else if !stalled_run_ids.is_empty() {
+            Some("stalled")
+        } else if wait_for_progress && latest_progress_seq > effective_since_progress {
+            Some("progress")
+        } else if since_event_seq.is_some_and(|s| latest_event_seq > s) {
+            Some("event")
+        } else if Instant::now() >= deadline {
+            Some("timeout")
+        } else {
+            None
+        };
+        if let Some(reason) = wake_reason {
+            let watched_runs: Vec<Value> = if filter_watched {
+                all_runs
+                    .into_iter()
+                    .filter(|r| {
+                        r["runId"]
+                            .as_str()
+                            .is_some_and(|id| run_ids.iter().any(|target| target == id))
+                    })
+                    .collect()
+            } else {
+                all_runs
+            };
+            let room_events: Vec<Value> = if let Some(since_ev) = since_event_seq {
+                store
+                    .page_events(room, Some(since_ev as i64), 50)?
+                    .events
+                    .into_iter()
+                    .map(|ev| {
+                        let summary = ev
+                            .parts
+                            .iter()
+                            .find(|p| p.kind == EventPartKind::Text)
+                            .map(|p| p.content.clone())
+                            .unwrap_or_default();
+                        json!({
+                            "eventId": ev.id,
+                            "sequence": ev.sequence,
+                            "kind": ev.kind,
+                            "cause": ev.causation_id,
+                            "createdAtUnixMs": ev.created_at_unix_ms,
+                            "summary": summary.chars().take(160).collect::<String>(),
+                        })
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            return Ok(json!({
+                "ok": true,
+                "wakeReason": reason,
+                "latestEventSeq": latest_event_seq,
+                "latestProgressSeq": latest_progress_seq,
+                "activeCount": active_count,
+                "stalledRunIds": stalled_run_ids,
+                "runs": watched_runs,
+                "progressEvents": progress_events,
+                "roomEvents": room_events,
+            }));
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let max_slice_ms = stall_timeout_ms.map(|t| t.clamp(25, 250)).unwrap_or(500);
+        let slice = remaining.min(Duration::from_millis(max_slice_ms));
+        if let Some(h) = hub {
+            h.wait_for_change(room, effective_since_progress, slice);
+        } else {
+            std::thread::sleep(slice);
+        }
+    }
+}
+
+pub(super) fn cancel_run(
+    store: &ConversationStore,
+    object: &Map<String, Value>,
+    actor: &PrismActor,
+    delegated: bool,
+    runtime: Option<&Arc<dyn PrismRuntime>>,
+) -> Result<Value> {
+    ensure!(!delegated, "prism_scope_denied");
+    let room = required_str(object, "conversationId")?;
+    let run_id = required_str(object, "runId")?;
+    let reason = optional_str(object, "reason");
+    let hub = runtime.and_then(|rt| rt.event_hub());
+    let (_, hub_session, hub_turn, hub_agent) = hub
+        .map(|h| h.mark_cancel_requested(run_id))
+        .unwrap_or((false, None, None, None));
+    let stored = store
+        .prism_run(room, run_id, actor)?
+        .ok_or_else(|| anyhow!("prism_run_not_found"))?;
+    let agent_id = hub_agent.unwrap_or_else(|| stored.agent_id.clone());
+    let native_session = hub_session.or(stored.native_session);
+    let native_turn = hub_turn.or(stored.native_turn);
+    if let Some(ref sid) = native_session
+        && !sid.trim().is_empty()
+    {
+        let mut cancel_params = json!({
+            "agent": agent_id,
+            "agentId": agent_id,
+            "sessionId": sid,
+        });
+        if let Some(ref tid) = native_turn
+            && !tid.trim().is_empty()
+        {
+            cancel_params["turnId"] = json!(tid);
+        }
+        let _ = crate::agent_port::cancel(&cancel_params);
+    }
+    let result = store.cancel_prism_run(room, run_id, actor, reason)?;
+    if let Some(h) = hub {
+        h.transition_run(
+            room,
+            run_id,
+            &agent_id,
+            None,
+            "cancelled",
+            "cancelled",
+            reason.unwrap_or("run cancelled"),
+        );
+    }
+    Ok(result)
 }
 
 pub(super) fn digest(text: &str) -> String {
@@ -148,6 +510,8 @@ struct Prepared {
     read_only_mode: Option<&'static str>,
     display_label: String,
     lineage: String,
+    actor_is_owner: bool,
+    hub: Option<Arc<super::events::PrismEventHub>>,
 }
 
 pub(super) fn summon(
@@ -203,7 +567,10 @@ pub(super) fn summon(
 
     let agent_id = required_str(object, "agentId")?;
     let prompt = required_str(object, "prompt")?;
-    let model = optional_str(object, "model");
+    let raw_model = optional_str(object, "model");
+    let model_owned = raw_model.map(|m| normalize_model_alias(agent_id, m));
+    let model = model_owned.as_deref();
+    let reasoning_effort = optional_str(object, "reasoningEffort");
 
     let posture = SummonPosture::parse(optional_str(object, "posture"))?;
     let sandbox_id = optional_str(object, "sandboxId");
@@ -303,12 +670,29 @@ pub(super) fn summon(
         lineage_digest: &digest(&lineage),
         notice,
         invitation,
-        contract: json!({"verifyProfile":profile,"allowBlocker":object.get("allowBlocker")}),
+        contract: json!({
+            "verifyProfile": profile,
+            "allowBlocker": object.get("allowBlocker"),
+            "model": model,
+            "reasoningEffort": reasoning_effort,
+        }),
         capabilities: run_capabilities(agent_id, profile.is_some()),
     })?;
     let receipt = serde_json::to_value(&start.receipt)?;
     if start.reused {
         return Ok(receipt);
+    }
+    let hub = runtime.and_then(|rt| rt.event_hub().cloned());
+    if let Some(ref h) = hub {
+        h.register_run(
+            conversation_id,
+            &start.receipt.run_id,
+            agent_id,
+            model,
+            reasoning_effort,
+            "queued",
+            "run admitted",
+        );
     }
     let prepared = Prepared {
         store: store.clone(),
@@ -319,11 +703,24 @@ pub(super) fn summon(
         lineage,
         read_only_mode,
         display_label,
+        actor_is_owner: matches!(actor, PrismActor::Owner),
+        hub: hub.clone(),
     };
     if !asynchronous {
         let result = drive(prepared, send);
         if result.is_err() {
             store.fail_prism_run(&start.receipt.run_id, "summon_dispatch_rejected")?;
+            if let Some(ref h) = hub {
+                h.transition_run(
+                    conversation_id,
+                    &start.receipt.run_id,
+                    agent_id,
+                    model,
+                    "failed",
+                    "failed",
+                    "summon_dispatch_rejected",
+                );
+            }
         }
         return result;
     }
@@ -332,12 +729,26 @@ pub(super) fn summon(
     let room = conversation_id.to_owned();
     let worker_store = store.clone();
     let worker = start.clone();
+    let worker_hub = hub.clone();
+    let worker_agent = agent_id.to_owned();
+    let worker_model = model.map(str::to_owned);
     let submitted = runtime.submit(Box::new(move || {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             drive(prepared, |params| host.send(params))
         }));
         if !matches!(result, Ok(Ok(_))) {
             let _ = worker_store.fail_prism_run(&worker.receipt.run_id, "summon_dispatch_rejected");
+            if let Some(ref h) = worker_hub {
+                h.transition_run(
+                    &room,
+                    &worker.receipt.run_id,
+                    &worker_agent,
+                    worker_model.as_deref(),
+                    "failed",
+                    "failed",
+                    "summon_dispatch_rejected",
+                );
+            }
         }
         if !dry_run {
             host.kick(&room, &worker.assistant_id);
@@ -345,6 +756,17 @@ pub(super) fn summon(
     }));
     if submitted.is_err() {
         store.fail_prism_run(&start.receipt.run_id, "summon_dispatch_rejected")?;
+        if let Some(ref h) = hub {
+            h.transition_run(
+                conversation_id,
+                &start.receipt.run_id,
+                agent_id,
+                model,
+                "failed",
+                "failed",
+                "summon_dispatch_rejected",
+            );
+        }
         if !dry_run {
             runtime.kick(conversation_id, &start.assistant_id);
         }
@@ -366,6 +788,8 @@ fn drive(
         lineage,
         read_only_mode,
         display_label,
+        actor_is_owner,
+        hub,
     } = prepared;
     let object = &args;
     let summon_id = &start.receipt.run_id;
@@ -377,7 +801,19 @@ fn drive(
     let conversation_id = required_str(object, "conversationId")?;
     let agent_id = required_str(object, "agentId")?;
 
-    let model = optional_str(object, "model");
+    let model_owned = optional_str(object, "model").map(|m| normalize_model_alias(agent_id, m));
+    let model = model_owned.as_deref();
+    if let Some(ref h) = hub {
+        h.transition_run(
+            conversation_id,
+            summon_id,
+            agent_id,
+            model,
+            "running",
+            "running",
+            "run started",
+        );
+    }
     let reasoning_effort = optional_str(object, "reasoningEffort");
     let posture = SummonPosture::parse(optional_str(object, "posture"))?;
     let sandbox_id = optional_str(object, "sandboxId");
@@ -452,10 +888,11 @@ fn drive(
             || object.contains_key("verifyProfile");
         if governed {
             let mut policy = object.clone();
-            policy.insert(
-                "permissionMode".into(),
-                json!(if read_only { "plan" } else { "ask" }),
-            );
+            if read_only {
+                policy.insert("permissionMode".into(), json!("plan"));
+            } else if !actor_is_owner || !policy.contains_key("permissionMode") {
+                policy.insert("permissionMode".into(), json!("ask"));
+            }
             apply_turn_policy(&mut params, agent_id, &policy, read_only);
             params["prismGoverned"] = json!(true);
             params["prismRunId"] = json!(summon_id);
@@ -466,9 +903,14 @@ fn drive(
         params["membershipId"] = json!(membership_id);
         params["prismRunLineage"] = json!(lineage);
         let response = if governed {
-            approval::with_run(summon_id, conversation_id, membership_id, agent_id, || {
-                send(&params)
-            })
+            approval::with_run(
+                summon_id,
+                conversation_id,
+                membership_id,
+                agent_id,
+                hub.clone(),
+                || send(&params),
+            )
         } else {
             send(&params)
         };
@@ -539,10 +981,27 @@ fn drive(
     }
     let verify = profile && ok && !dry_run && escalation.is_none();
     if verify {
-        ensure!(
-            store.transition_prism(summon_id, "running", "verifying")?,
-            "prism_scope_denied"
-        );
+        if !store.transition_prism(summon_id, "running", "verifying")? {
+            return Ok(json!({
+                "ok": false,
+                "cancelled": true,
+                "conversationId": conversation_id,
+                "runId": summon_id,
+                "state": "cancelled",
+                "failureCode": "prism_run_cancelled",
+            }));
+        }
+        if let Some(ref h) = hub {
+            h.transition_run(
+                conversation_id,
+                summon_id,
+                agent_id,
+                model,
+                "verifying",
+                "verifying",
+                "verifying sandbox",
+            );
+        }
     }
     let inspection = sandbox
         .as_mut()
@@ -682,21 +1141,44 @@ fn drive(
         scrubbed.truncate(scrubbed.floor_char_boundary(32768));
         scrubbed
     });
-    let event_id = store
-        .settle_prism_run(&PrismTerminal {
-            run_id: summon_id,
+    let Some(event_id) = store.settle_prism_run(&PrismTerminal {
+        run_id: summon_id,
+        state,
+        failure_code: failure.as_ref().and_then(|v| v["code"].as_str()),
+        parts: &parts,
+        private_result: private.as_deref(),
+        session: returned_session_id
+            .as_deref()
+            .or(prior_session_id.as_deref()),
+        turn: native_turn.as_deref(),
+        rotate: (!read_only && !dry_run && sandbox_id.is_none())
+            .then_some((&start.prior, optional_str(object, "workingDirectory"))),
+    })?
+    else {
+        return Ok(json!({
+            "ok": false,
+            "cancelled": true,
+            "conversationId": conversation_id,
+            "runId": summon_id,
+            "state": "cancelled",
+            "failureCode": "prism_run_cancelled",
+        }));
+    };
+    if let Some(ref h) = hub {
+        let summary = failure
+            .as_ref()
+            .and_then(|v| v["code"].as_str())
+            .unwrap_or(state);
+        h.transition_run(
+            conversation_id,
+            summon_id,
+            agent_id,
+            model,
             state,
-            failure_code: failure.as_ref().and_then(|v| v["code"].as_str()),
-            parts: &parts,
-            private_result: private.as_deref(),
-            session: returned_session_id
-                .as_deref()
-                .or(prior_session_id.as_deref()),
-            turn: native_turn.as_deref(),
-            rotate: (!read_only && !dry_run && sandbox_id.is_none())
-                .then_some((&start.prior, optional_str(object, "workingDirectory"))),
-        })?
-        .ok_or_else(|| anyhow!("prism_scope_denied"))?;
+            state,
+            summary,
+        );
+    }
     Ok(json!({
         "ok": ok,
         "conversationId": conversation_id,
@@ -1080,5 +1562,202 @@ mod tests {
             assert_eq!(plain["stop"], "unavailable", "{unmapped}");
             assert_eq!(run_capabilities(unmapped, true)["stop"], "outer-only");
         }
+    }
+
+    #[test]
+    fn devin_model_aliases_normalize_and_pass_through_unknowns() {
+        assert_eq!(
+            normalize_model_alias("devin", "SWE-2.1 Flash High"),
+            "swe-2-flash-high"
+        );
+        assert_eq!(
+            normalize_model_alias("devin", "swe-2.1-flash-high"),
+            "swe-2-flash-high"
+        );
+        assert_eq!(
+            normalize_model_alias("devin", "swe-2-1-flash-high"),
+            "swe-2-flash-high"
+        );
+        assert_eq!(
+            normalize_model_alias("devin", "SWE-2.1 Flash Medium"),
+            "swe-2-flash-medium"
+        );
+        assert_eq!(
+            normalize_model_alias("devin", "SWE-2.1 Flash Max"),
+            "swe-2-flash-max"
+        );
+        assert_eq!(
+            normalize_model_alias("devin", "SWE-2.1 High"),
+            "swe-2-1-high"
+        );
+        assert_eq!(
+            normalize_model_alias("devin", "SWE-2.1 Medium"),
+            "swe-2-1-medium"
+        );
+        assert_eq!(
+            normalize_model_alias("devin", "claude-sonnet-4-6"),
+            "claude-sonnet-4-6"
+        );
+        assert_eq!(
+            normalize_model_alias("codex", "SWE-2.1 Flash High"),
+            "SWE-2.1 Flash High"
+        );
+    }
+
+    struct HubHost {
+        hub: Arc<super::super::events::PrismEventHub>,
+        launched: mpsc::Sender<Value>,
+        release: (Mutex<bool>, Condvar),
+    }
+
+    impl PrismRuntime for HubHost {
+        fn submit(&self, job: PrismJob) -> Result<()> {
+            std::thread::Builder::new().spawn(job)?;
+            Ok(())
+        }
+        fn kick(&self, _: &str, _: &str) {}
+        fn event_hub(&self) -> Option<&Arc<super::super::events::PrismEventHub>> {
+            Some(&self.hub)
+        }
+        fn send(
+            &self,
+            params: &Value,
+        ) -> Result<Value, crate::platform::runtime_adapters::RuntimeAdapterError> {
+            self.launched.send(params.clone()).unwrap();
+            let (lock, cv) = &self.release;
+            let (go, _) = cv
+                .wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(10), |v| !*v)
+                .unwrap();
+            if !*go {
+                return Err(crate::platform::runtime_adapters::RuntimeAdapterError::ConversationDispatchFailed);
+            }
+            Ok(json!({"ok": true, "output": "finished", "sessionId": "s1", "turnId": "t1"}))
+        }
+    }
+
+    #[test]
+    fn wait_wakes_on_live_progress_stall_and_cancel_and_owner_permission_mode_is_preserved() {
+        let (service, room, _) = fixture();
+        let hub = Arc::new(super::super::events::PrismEventHub::new());
+        let (tx, rx) = mpsc::channel();
+        let host = Arc::new(HubHost {
+            hub: Arc::clone(&hub),
+            launched: tx,
+            release: (Mutex::new(false), Condvar::new()),
+        });
+        let service = service.with_prism_runtime(host.clone());
+
+        let receipt = service
+            .execute(json!({
+                "action": "conversation.room.summon",
+                "mode": "async",
+                "conversationId": room,
+                "agentId": "devin",
+                "model": "SWE-2.1 Flash High",
+                "reasoningEffort": "high",
+                "permissionMode": "workspace-write",
+                "prompt": "inspect workspace",
+                "posture": "backstage",
+                "freshSession": true
+            }))
+            .unwrap();
+        let run_id = receipt["runId"].as_str().unwrap().to_owned();
+        let launched_params = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(launched_params["model"], "swe-2-flash-high");
+        assert_eq!(launched_params["permissionMode"], "accept-edits");
+        assert_eq!(launched_params["allowAll"], true);
+
+        let listed = service
+            .execute(json!({
+                "action": "conversation.room.runs.list",
+                "conversationId": room,
+                "state": "running",
+                "stallThresholdMs": 60000
+            }))
+            .unwrap();
+        assert_eq!(listed["activeCount"], 1);
+        assert_eq!(listed["runs"][0]["model"], "swe-2-flash-high");
+        assert_eq!(listed["runs"][0]["reasoningEffort"], "high");
+        assert_eq!(listed["runs"][0]["stalled"], false);
+
+        // Reactive wait wakes immediately (<250ms) when a stream frame arrives.
+        let since_seq = hub.latest_progress_seq(&room);
+        let waiter_service = service.clone();
+        let waiter_room = room.clone();
+        let waiter_run = run_id.clone();
+        let start_wait = std::time::Instant::now();
+        let waiter = std::thread::spawn(move || {
+            waiter_service
+                .execute(json!({
+                    "action": "conversation.room.wait",
+                    "conversationId": waiter_room,
+                    "runIds": [waiter_run],
+                    "sinceProgressSeq": since_seq,
+                    "timeoutMs": 5000
+                }))
+                .unwrap()
+        });
+        std::thread::sleep(Duration::from_millis(20));
+        hub.record_stream_frame(
+            &room,
+            &run_id,
+            "devin",
+            Some("swe-2-flash-high"),
+            &json!({"event": "agent.tool.call", "sessionId": "devin-sess", "payload": {"toolName": "read"}}),
+        );
+        let woke = waiter.join().unwrap();
+        assert_eq!(woke["wakeReason"], "progress");
+        assert!(start_wait.elapsed() < Duration::from_millis(500));
+        assert!(!woke["progressEvents"].as_array().unwrap().is_empty());
+
+        // Stall wakeup fires promptly when idle >= stallTimeoutMs.
+        std::thread::sleep(Duration::from_millis(45));
+        let stalled = service
+            .execute(json!({
+                "action": "conversation.room.wait",
+                "conversationId": room,
+                "runIds": [run_id],
+                "stallTimeoutMs": 30,
+                "timeoutMs": 5000
+            }))
+            .unwrap();
+        assert_eq!(stalled["wakeReason"], "stalled");
+        assert_eq!(stalled["stalledRunIds"], json!([run_id]));
+
+        // Cancel stops the run and releases the seat; late completion no-ops.
+        let cancelled = service
+            .execute(json!({
+                "action": "conversation.room.run.cancel",
+                "conversationId": room,
+                "runId": run_id,
+                "reason": "test stop"
+            }))
+            .unwrap();
+        assert_eq!(cancelled["state"], "cancelled");
+        assert_eq!(cancelled["failureCode"], "prism_run_cancelled");
+
+        let settled = service
+            .execute(json!({
+                "action": "conversation.room.wait",
+                "conversationId": room,
+                "runIds": [run_id],
+                "waitAllSettled": true,
+                "timeoutMs": 1000
+            }))
+            .unwrap();
+        assert_eq!(settled["wakeReason"], "settled");
+        assert_eq!(settled["runs"][0]["state"], "cancelled");
+
+        *host.release.0.lock().unwrap() = true;
+        host.release.1.notify_all();
+        std::thread::sleep(Duration::from_millis(50));
+        let status = service
+            .execute(json!({
+                "action": "conversation.room.run.status",
+                "conversationId": room,
+                "runId": run_id
+            }))
+            .unwrap();
+        assert_eq!(status["state"], "cancelled");
     }
 }

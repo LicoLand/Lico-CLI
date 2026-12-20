@@ -22,6 +22,9 @@ pub enum RoomOperation {
     BlackboardPatch,
     ContextSearch,
     ContextSlice,
+    RunsList,
+    Wait,
+    RunCancel,
 }
 
 use RoomOperation::*;
@@ -124,7 +127,11 @@ pub const CAPABILITIES: &[RoomCapability] = &[
         name: "lico_prism_roster",
         effect: false,
         description: "Inspect local specialists, model tiers, reasoning efforts, cached quota and worktrees. Set refreshModels to query installed model lists.",
-        fields: &[("conversationId", Text), ("refreshModels", Flag)],
+        fields: &[
+            ("conversationId", Text),
+            ("agentId", Text),
+            ("refreshModels", Flag),
+        ],
         required: &[],
     },
     RoomCapability {
@@ -303,6 +310,49 @@ pub const CAPABILITIES: &[RoomCapability] = &[
         ],
         required: &["conversationId", "runId"],
     },
+    RoomCapability {
+        operation: RunsList,
+        action: "conversation.room.runs.list",
+        name: "lico_prism_runs_list",
+        effect: false,
+        description: "List admitted room runs with live telemetry, idle durations, and stall detection.",
+        fields: &[
+            ("conversationId", Text),
+            ("state", Text),
+            ("stallThresholdMs", Timeout),
+        ],
+        required: &["conversationId"],
+    },
+    RoomCapability {
+        operation: Wait,
+        action: "conversation.room.wait",
+        name: "lico_prism_wait",
+        effect: false,
+        description: "Wait reactively for room progress, settlement, pending approval, stall, or timeout.",
+        fields: &[
+            ("conversationId", Text),
+            ("runIds", TextList),
+            ("sinceEventSeq", Timeout),
+            ("sinceProgressSeq", Timeout),
+            ("timeoutMs", Timeout),
+            ("stallTimeoutMs", Timeout),
+            ("waitAllSettled", Flag),
+        ],
+        required: &["conversationId"],
+    },
+    RoomCapability {
+        operation: RunCancel,
+        action: "conversation.room.run.cancel",
+        name: "lico_prism_run_cancel",
+        effect: true,
+        description: "Cancel an unsettled room run, notify its live native session if known, and release its seat.",
+        fields: &[
+            ("conversationId", Text),
+            ("runId", Text),
+            ("reason", BoundedText(256)),
+        ],
+        required: &["conversationId", "runId"],
+    },
 ];
 
 impl RoomOperation {
@@ -414,6 +464,8 @@ pub fn error_code(code: &str) -> Option<&'static str> {
     const CODES: &[&str] = &[
         "persistent_conversation_transport_required",
         "prism_run_not_found",
+        "prism_run_cancelled",
+        "prism_run_already_settled",
         "prism_scope_denied",
         "prism_lineage_cycle",
         "prism_budget_exhausted",
@@ -487,7 +539,14 @@ mod tests {
                 capability.effect,
                 !matches!(
                     capability.operation,
-                    Roster | BlackboardRead | Inspect | RunStatus | ContextSearch | ContextSlice
+                    Roster
+                        | BlackboardRead
+                        | Inspect
+                        | RunStatus
+                        | ContextSearch
+                        | ContextSlice
+                        | RunsList
+                        | Wait
                 )
             );
             let mut args = capability
@@ -526,8 +585,8 @@ mod tests {
             assert_eq!(ok, c.accepts(&args, true));
             ok
         };
-        assert_eq!(CAPABILITIES.len(), 13);
-        assert_eq!(CAPABILITIES.iter().filter(|c| !c.effect).count(), 6);
+        assert_eq!(CAPABILITIES.len(), 16);
+        assert_eq!(CAPABILITIES.iter().filter(|c| !c.effect).count(), 8);
         assert!(valid(
             Summon,
             json!({"requestId":"é".repeat(64),"contextRefs":vec!["ref";16]})

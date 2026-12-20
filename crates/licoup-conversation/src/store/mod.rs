@@ -101,6 +101,33 @@ pub fn quarantine_root(portable_root: &Path) -> PathBuf {
     conversation_store_root(portable_root).join(QUARANTINED_DIR)
 }
 
+/// Resolve the portable data root from a conversation database path.
+///
+/// Handles both the versioned layout
+/// (`<root>/stores/conversation/v<gen>/conversations.sqlite3`) and the legacy
+/// layout (`<root>/client-state/conversations/conversations.sqlite3`).
+pub fn resolve_portable_root_from_db_path(db_path: &Path) -> Option<PathBuf> {
+    let parent = db_path.parent()?;
+    let grand = parent.parent()?;
+    let dir_name = parent.file_name()?.to_str()?;
+    if grand.file_name().and_then(|s| s.to_str()) == Some(CONVERSATION_STORE_DIR)
+        && dir_name.starts_with('v')
+        && dir_name.len() > 1
+        && dir_name[1..].bytes().all(|b| b.is_ascii_digit())
+    {
+        let great_grand = grand.parent()?;
+        if great_grand.file_name().and_then(|s| s.to_str()) == Some(STORES_DIR) {
+            return great_grand.parent().map(Path::to_path_buf);
+        }
+    }
+    if dir_name == "conversations"
+        && grand.file_name().and_then(|s| s.to_str()) == Some("client-state")
+    {
+        return grand.parent().map(Path::to_path_buf);
+    }
+    None
+}
+
 #[derive(Clone, Debug)]
 pub struct ConversationStore {
     data_root: Option<PathBuf>,

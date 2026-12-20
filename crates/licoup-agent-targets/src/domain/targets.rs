@@ -41,12 +41,29 @@ pub fn conversation_targets_with_models(
     port: &AgentTargetPort,
     refresh_models: bool,
 ) -> Result<Vec<TargetCandidate>> {
+    conversation_targets_with_models_filtered(port, refresh_models, None)
+}
+
+pub fn conversation_targets_with_models_filtered(
+    port: &AgentTargetPort,
+    refresh_models: bool,
+    agent_id_filter: Option<&str>,
+) -> Result<Vec<TargetCandidate>> {
     let store = licoup_client_state::ClientStateStore::portable_read_only()?;
     let manual = manual::manual_targets_read_only(&store).unwrap_or_default();
     let params = serde_json::json!({"includeAccessibleEnvironments": false,"includeHistoryModelCatalog":false,"agentCliModelLookupTimeoutMs":8000,"nativeModelIds":true});
     let mut context = processes::ScanContext::snapshot_from_params(&params);
+    let normalized_filter = agent_id_filter
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(normalize_target);
     let mut targets = Vec::new();
     for def in target_defs() {
+        if let Some(ref filter) = normalized_filter
+            && !def.id.eq_ignore_ascii_case(filter)
+        {
+            continue;
+        }
         let entry = manual
             .iter()
             .find(|entry| entry.target == def.id && entry.location == "local");

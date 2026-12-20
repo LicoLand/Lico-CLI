@@ -2047,6 +2047,7 @@ fn route_authorities() -> Vec<RouteAuthority> {
         options: vec![
             value_option("stdin-json", Json, true),
             boolean_option("require-running-host"),
+            boolean_option("ensure-host"),
         ],
         constraints: &[],
     });
@@ -3454,6 +3455,7 @@ fn options_for_route(path: &str) -> Vec<OptionAuthority> {
         "conversation execute" => &[
             value_option("stdin-json", Json, true),
             boolean_option("require-running-host"),
+            boolean_option("ensure-host"),
         ],
         "conversation list" => &[boolean_option("include-archived")],
         "conversation get" => &[value_option("conversation-id", Text, true)],

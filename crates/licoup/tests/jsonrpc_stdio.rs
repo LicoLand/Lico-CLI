@@ -1186,10 +1186,10 @@ mod dynamic_room {
         let list = client.next();
         let entries = list["result"]["tools"].as_array().unwrap();
         let tools = catalog["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 13);
+        assert_eq!(tools.len(), 16);
         assert_eq!(
             tools.iter().filter(|tool| tool["effect"] == false).count(),
-            6
+            8
         );
         assert_eq!(
             tools[0]["inputSchema"]["properties"]["refreshModels"]["type"],
@@ -1199,7 +1199,7 @@ mod dynamic_room {
             tools[1]["inputSchema"]["properties"]["freshSession"]["type"],
             "boolean"
         );
-        assert_eq!(entries.len(), 18);
+        assert_eq!(entries.len(), 21);
         let inspect_fields = &tools[4]["inputSchema"]["properties"];
         for key in ["verifyCommand", "verifyArgs"] {
             assert!(inspect_fields.get(key).is_none());
@@ -1219,6 +1219,9 @@ mod dynamic_room {
             "blackboard_patch",
             "context_search",
             "context_slice",
+            "runs_list",
+            "wait",
+            "run_cancel",
         ]) {
             let name = format!("lico_prism_{expected}");
             assert_eq!(tool["name"], name);
@@ -1233,6 +1236,8 @@ mod dynamic_room {
                         | "sandbox_inspect"
                         | "context_search"
                         | "context_slice"
+                        | "runs_list"
+                        | "wait"
                 )
             );
             assert_eq!(tool["control"], false);

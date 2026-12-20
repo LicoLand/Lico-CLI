@@ -110,7 +110,7 @@ fn scoped_room_request(
     if let Some(lineage) = &caller.prism_run_lineage {
         if !matches!(
             operation,
-            Summon | RunStatus | BlackboardPatch | ContextSearch | ContextSlice
+            Summon | RunStatus | RunsList | Wait | BlackboardPatch | ContextSearch | ContextSlice
         ) {
             return Err(permanent("prism_scope_denied", "conversation/authorize"));
         }
@@ -782,6 +782,7 @@ mod tests {
             Discard,
             BlackboardRead,
             BlackboardWrite,
+            RunCancel,
         ] {
             let error = scoped_room_request(&caller, "room:1", operation, &args).unwrap_err();
             assert_eq!(error.code, "prism_scope_denied");

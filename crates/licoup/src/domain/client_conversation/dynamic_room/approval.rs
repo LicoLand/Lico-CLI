@@ -18,6 +18,7 @@ pub(super) fn with_run<T>(
     conversation_id: &str,
     membership_id: &str,
     agent_id: &str,
+    hub: Option<Arc<super::events::PrismEventHub>>,
     send: impl FnOnce() -> T,
 ) -> T {
     let broker = RoomBroker {
@@ -26,6 +27,7 @@ pub(super) fn with_run<T>(
         seat: membership_id.to_owned(),
         agent: agent_id.to_owned(),
         forward: None,
+        hub,
     };
     // The shared A4AA permission operator projects governed ACP frames: only
     // an unambiguous one-shot option becomes a `ProtocolPermissionRequest`
@@ -65,6 +67,7 @@ struct RoomBroker {
     seat: String,
     agent: String,
     forward: Option<Arc<dyn IsolatedReviewer>>,
+    hub: Option<Arc<super::events::PrismEventHub>>,
 }
 
 // Only a host-authorized Forward may supply this port. It belongs to a fresh,
@@ -140,6 +143,9 @@ impl PendingDecision for Review {
 struct Human {
     key: ApprovalKey,
     parked: native_agent_interaction::ParkedInteraction,
+    room: String,
+    agent: String,
+    hub: Option<Arc<super::events::PrismEventHub>>,
 }
 
 impl PendingDecision for Human {
@@ -158,6 +164,17 @@ impl PendingDecision for Human {
 impl Drop for Human {
     fn drop(&mut self) {
         runtime_adapters::remove_prism_approval(&self.key, Some(&self.parked.token));
+        if let Some(hub) = &self.hub {
+            hub.record_room_event(
+                &self.room,
+                &self.key.run_id,
+                &self.agent,
+                None,
+                "approval_resolved",
+                "running",
+                "approval resolved",
+            );
+        }
     }
 }
 
@@ -217,6 +234,9 @@ impl ApprovalBroker for RoomBroker {
         let pending = Human {
             key: key.clone(),
             parked,
+            room: self.room.clone(),
+            agent: self.agent.clone(),
+            hub: self.hub.clone(),
         };
         payload["conversationId"] = Value::from(self.room.as_str());
         payload["membershipId"] = Value::from(self.seat.as_str());
@@ -226,12 +246,34 @@ impl ApprovalBroker for RoomBroker {
             native_agent_interaction::abandon(&token);
             return Err(ApprovalError);
         }
+        if let Some(hub) = &self.hub {
+            hub.record_room_event(
+                &self.room,
+                &self.run,
+                &self.agent,
+                None,
+                "approval_pending",
+                "waiting-approval",
+                &input.display_summary,
+            );
+        }
         Ok(Box::new(pending))
     }
 
     fn abandon(&self, key: &ApprovalKey) {
         if key.run_id == self.run {
             runtime_adapters::remove_prism_approval(key, None);
+            if let Some(hub) = &self.hub {
+                hub.record_room_event(
+                    &self.room,
+                    &self.run,
+                    &self.agent,
+                    None,
+                    "approval_resolved",
+                    "running",
+                    "approval abandoned",
+                );
+            }
         }
     }
 }
@@ -252,6 +294,7 @@ mod tests {
                 seat: "seat".into(),
                 agent: "claude-code".into(),
                 forward: None,
+                hub: None,
             },
             ApprovalKey {
                 run_id: run,
