@@ -7,12 +7,14 @@
 //! Build baseline:
 //!   rustc --target wasm32-unknown-unknown --crate-type cdylib -O \
 //!     -C strip=symbols -C opt-level=z \
+//!     --remap-path-prefix="$HOME"=/builder --remap-path-prefix="$PWD"=/workspace \
 //!     crates/licoup-migrator/guest/src/lib.rs \
 //!     -o crates/licoup-migrator/assets/builtin_migrator.wasm
 //!
 //! Build test hot-patch v2:
 //!   rustc --target wasm32-unknown-unknown --crate-type cdylib -O \
 //!     --cfg patch_v2 -C strip=symbols -C opt-level=z \
+//!     --remap-path-prefix="$HOME"=/builder --remap-path-prefix="$PWD"=/workspace \
 //!     crates/licoup-migrator/guest/src/lib.rs \
 //!     -o crates/licoup-migrator/tests/fixtures/migrator_v2.wasm
 
