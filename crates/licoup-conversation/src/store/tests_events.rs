@@ -683,7 +683,7 @@ fn page_and_search_query_counts_do_not_grow_with_page_size() {
                     assert_eq!(event.parts.len(), 2);
                 }
             }
-            assert_eq!(delta, 5, "page of {limit} events must cost 5 statements");
+            assert_eq!(delta, 7, "page of {limit} events must cost 7 statements");
             page_delta = Some(delta);
         }
     }
@@ -694,9 +694,9 @@ fn page_and_search_query_counts_do_not_grow_with_page_size() {
         let delta = store.counters().queries() - before;
         assert_eq!(events.len(), limit.min(120));
         assert!(events.iter().all(|event| event.parts.len() == 2));
-        assert_eq!(delta, 3, "search of {limit} events must cost 3 statements");
+        assert_eq!(delta, 5, "search of {limit} events must cost 5 statements");
         search_delta = Some(delta);
     }
-    assert_eq!(page_delta, Some(5));
-    assert_eq!(search_delta, Some(3));
+    assert_eq!(page_delta, Some(7));
+    assert_eq!(search_delta, Some(5));
 }

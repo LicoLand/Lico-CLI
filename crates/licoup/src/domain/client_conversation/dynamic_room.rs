@@ -78,10 +78,12 @@ pub(super) fn execute(
     ensure!(capability.accepts(object, true), "invalid_request");
     let operation = capability.operation;
     if matches!(actor, PrismActor::Owner)
-        && matches!(
+        && (matches!(
             operation,
             Summon | BlackboardWrite | BlackboardPatch | Promote
-        )
+        ) || object.contains_key("callerAgentId")
+            || object.contains_key("callerSessionId")
+            || object.contains_key("callerConversationId"))
     {
         let _ = record_owner_caller_handoff(store, object);
     }
@@ -400,6 +402,21 @@ pub(super) fn reconcile_prism_assistant_turn(
                 let full = compose_prism_prior_context(store, conversation_id, 0)?;
                 let _ = store.mark_prism_handoff_bridged(conversation_id);
                 return Ok(full);
+            }
+            Some("bridged") => {
+                let target_agent = state.agent_id.as_deref().unwrap_or(agent_id);
+                let target_session = state.session_id.as_deref().unwrap_or_default();
+                if !target_session.trim().is_empty() {
+                    let probed = if target_agent.eq_ignore_ascii_case(agent_id) {
+                        probe_external_caller_session(store, agent_id, target_session)
+                    } else {
+                        Default::default()
+                    };
+                    if !probed.exists || !probed.resumable {
+                        store.clear_prism_assistant_binding(conversation_id, membership_id)?;
+                        return compose_prism_prior_context(store, conversation_id, 0);
+                    }
+                }
             }
             Some("anonymous") => {
                 store.clear_prism_assistant_binding(conversation_id, membership_id)?;

@@ -138,36 +138,45 @@ pub(crate) fn conversation_list_from_catalog_inner(
     }
     let total_sessions = catalog.sessions.len();
     let offset = scan_config.page.offset;
-    let end = scan_config
-        .page
-        .end()
-        .map(|end| end.min(total_sessions))
-        .unwrap_or(total_sessions);
-    let mut page_entries: Vec<CatalogSession> = if offset >= total_sessions {
-        Vec::new()
-    } else {
-        catalog.sessions[offset..end].to_vec()
-    };
-    if adapter == HistoryAdapter::Codex {
-        let observation = CodexRuntimeObservation::capture();
-        for entry in &mut page_entries {
-            entry.running = catalog_entry_runtime_paths(entry)
-                .into_iter()
-                .any(|path| observation.is_running(path));
-        }
-    }
+    let target_count = scan_config.page.limit;
+    let codex_observation =
+        (adapter == HistoryAdapter::Codex).then(CodexRuntimeObservation::capture);
     let mut cache = HistoryProjectionCache::open(params);
     let mut counters = BrowseWorkCounters::default();
     let mut hydration_skipped = Vec::new();
-    let sessions = hydrate_catalog_page(
-        adapter,
-        &page_entries,
-        &mut hydration_skipped,
-        &mut cache,
-        &mut counters,
-        scan_config,
-        params,
-    );
+    let mut sessions = Vec::new();
+    let mut cursor = offset.min(total_sessions);
+    let chunk_size = target_count.unwrap_or_else(|| total_sessions.saturating_sub(cursor)).max(1);
+    while cursor < total_sessions {
+        let remaining_needed = target_count.map(|limit| limit.saturating_sub(sessions.len()));
+        if remaining_needed == Some(0) {
+            break;
+        }
+        let step = remaining_needed.unwrap_or(chunk_size).max(1);
+        let batch_end = cursor.saturating_add(step).min(total_sessions);
+        let mut page_entries = catalog.sessions[cursor..batch_end].to_vec();
+        cursor = batch_end;
+        if let Some(ref observation) = codex_observation {
+            for entry in &mut page_entries {
+                entry.running = catalog_entry_runtime_paths(entry)
+                    .into_iter()
+                    .any(|path| observation.is_running(path));
+            }
+        }
+        let hydrated = hydrate_catalog_page(
+            adapter,
+            &page_entries,
+            &mut hydration_skipped,
+            &mut cache,
+            &mut counters,
+            scan_config,
+            params,
+        );
+        sessions.extend(hydrated);
+        if target_count.is_none() {
+            break;
+        }
+    }
     counters.cache_entries = cache.entry_count();
     counters.cache_bytes = cache.byte_count();
     counters.cache_discards = counters.cache_discards.saturating_add(cache.discard_count);
@@ -175,7 +184,7 @@ pub(crate) fn conversation_list_from_catalog_inner(
     let mut skipped = catalog.skipped;
     skipped.append(&mut hydration_skipped);
     let returned_sessions = sessions.len();
-    let has_more = scan_config.page.has_more(total_sessions);
+    let has_more = cursor < total_sessions;
 
     (
         json!({
@@ -224,6 +233,12 @@ pub(crate) fn load_session_catalog(
         HistoryAdapter::ClaudeCode => claude_catalog(&roots, cutoff, &mut catalog),
         HistoryAdapter::Pi | HistoryAdapter::LicoAgent => {
             pi_catalog(&roots, cutoff, &mut catalog);
+        }
+        HistoryAdapter::CommandCode => {
+            super::grok_command_code::command_code_catalog(&roots, cutoff, &mut catalog);
+        }
+        HistoryAdapter::Grok => {
+            super::grok_command_code::grok_catalog(&roots, cutoff, &mut catalog);
         }
         HistoryAdapter::Hermes => hermes_catalog(&roots, cutoff, &mut catalog),
         HistoryAdapter::DeepSeekHarness => deepseek_catalog(&roots, cutoff, &mut catalog),
@@ -510,6 +525,13 @@ fn deepseek_catalog(roots: &[HistoryRoot], cutoff: SystemTime, catalog: &mut Ses
             if candidate.modified_at < cutoff {
                 continue;
             }
+            if candidate
+                .path
+                .to_string_lossy()
+                .contains("licoup-agent-probe")
+            {
+                continue;
+            }
             let Ok(header) = acop_dsh::read_session_header(&candidate.path) else {
                 catalog.skipped.push(json!({
                     "path": candidate.path.to_string_lossy(),
@@ -517,6 +539,13 @@ fn deepseek_catalog(roots: &[HistoryRoot], cutoff: SystemTime, catalog: &mut Ses
                 }));
                 continue;
             };
+            if header
+                .cwd
+                .as_deref()
+                .is_some_and(|cwd| cwd.contains("licoup-agent-probe"))
+            {
+                continue;
+            }
             let native_session_id = if header.id.trim().is_empty() {
                 candidate
                     .path

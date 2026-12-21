@@ -80,15 +80,23 @@ fn history_roots_follow_home_override_for_xdg_backed_targets() {
         HistoryAdapter::Copilot,
         &json!({"homeDir": display_path(&home)}),
     );
-
-    assert!(
-        code.iter()
-            .any(|root| root.path == home.join(".config/Code/User/workspaceStorage"))
+    let opencode = history_roots(
+        HistoryAdapter::OpenCode,
+        &json!({"homeDir": display_path(&home)}),
     );
+
+    // VS Code is an IDE host rather than a compatible chat agent, so automatic
+    // discovery exposes no native chat roots for `code`.
+    assert!(code.is_empty());
     assert!(
         copilot
             .iter()
             .any(|root| root.path == home.join(".config/Code/User/globalStorage"))
+    );
+    assert!(
+        opencode
+            .iter()
+            .any(|root| root.path == home.join(".local/share/opencode"))
     );
 }
 

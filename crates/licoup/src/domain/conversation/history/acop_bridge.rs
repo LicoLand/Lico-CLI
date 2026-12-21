@@ -62,6 +62,16 @@ pub(crate) fn sessions_from_store(
     scan_config: &HistoryScanConfig,
 ) -> Vec<Value> {
     let scope = scan_config.shared_store_session_scope();
+    if adapter == HistoryAdapter::Hermes
+        && path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "db" | "sqlite" | "sqlite3"))
+        && let Some(hermes_sessions) =
+            decode_hermes_sqlite_store(path, source_kind, metadata, scan_config)
+    {
+        return hermes_sessions;
+    }
     if adapter == HistoryAdapter::Devin {
         // A selected id is already the primary key. Never enumerate the shared
         // database just to find that row, nor walk the branch beyond the cap.
@@ -765,6 +775,371 @@ fn extract_usage_value(data: &Value) -> Option<Value> {
         usage["model"] = json!(model);
     }
     Some(usage)
+}
+
+fn hermes_epoch_to_rfc3339(ts: f64) -> Option<String> {
+    if !ts.is_finite() || ts <= 0.0 {
+        return None;
+    }
+    let nanos = (ts * 1_000_000_000.0) as i128;
+    time::OffsetDateTime::from_unix_timestamp_nanos(nanos)
+        .ok()
+        .and_then(|dt| dt.format(&time::format_description::well_known::Rfc3339).ok())
+}
+
+fn decode_hermes_sqlite_store(
+    path: &Path,
+    source_kind: &str,
+    metadata: &fs::Metadata,
+    scan_config: &HistoryScanConfig,
+) -> Option<Vec<Value>> {
+    use super::project_workspace::bounded_project_workspace;
+    use super::query_filter::title_from_text;
+    use super::sqlite_sessions::codec::{open_read_only_connection, sqlite_table_exists};
+    use std::collections::{BTreeMap, HashSet};
+
+    let conn = open_read_only_connection(path)?;
+    if !sqlite_table_exists(&conn, "sessions") || !sqlite_table_exists(&conn, "messages") {
+        return None;
+    }
+    let session_cols: HashSet<String> = conn
+        .prepare("PRAGMA table_info(sessions)")
+        .ok()?
+        .query_map([], |r| r.get::<_, String>(1))
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+    let msg_cols: HashSet<String> = conn
+        .prepare("PRAGMA table_info(messages)")
+        .ok()?
+        .query_map([], |r| r.get::<_, String>(1))
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+    if !session_cols.contains("id")
+        || !msg_cols.contains("session_id")
+        || !msg_cols.contains("role")
+    {
+        return None;
+    }
+
+    let opt_s = |name: &str| {
+        if session_cols.contains(name) {
+            name.to_string()
+        } else {
+            "NULL".to_string()
+        }
+    };
+    let opt_m = |name: &str| {
+        if msg_cols.contains(name) {
+            name.to_string()
+        } else {
+            "NULL".to_string()
+        }
+    };
+
+    let scope = scan_config.shared_store_session_scope();
+    let target_ids: Vec<String> = match scope {
+        Some(ids) => ids.into_iter().filter(|s| !s.trim().is_empty()).collect(),
+        None => {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id FROM sessions WHERE COALESCE(message_count, 1) > 0 \
+                     ORDER BY COALESCE(last_activity_at, ended_at, started_at, 0) DESC LIMIT 40",
+                )
+                .ok()?;
+            stmt.query_map([], |r| r.get::<_, String>(0))
+                .ok()?
+                .filter_map(Result::ok)
+                .collect()
+        }
+    };
+    if target_ids.is_empty() {
+        return Some(Vec::new());
+    }
+
+    struct HermesSessionMeta {
+        title: Option<String>,
+        model: Option<String>,
+        cwd: Option<String>,
+        created_at: Option<String>,
+        updated_at: Option<String>,
+        parent_session_id: Option<String>,
+    }
+
+    let placeholders = (1..=target_ids.len())
+        .map(|i| format!("?{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let session_sql = format!(
+        "SELECT id, {}, {}, {}, {}, {}, {}, {}, {} FROM sessions WHERE id IN ({})",
+        opt_s("title"),
+        opt_s("display_name"),
+        opt_s("model"),
+        opt_s("cwd"),
+        opt_s("started_at"),
+        opt_s("last_activity_at"),
+        opt_s("ended_at"),
+        opt_s("parent_session_id"),
+        placeholders,
+    );
+    let params_refs: Vec<&dyn rusqlite::ToSql> =
+        target_ids.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+    let mut meta_by_id = BTreeMap::<String, HermesSessionMeta>::new();
+    let mut s_stmt = conn.prepare(&session_sql).ok()?;
+    let s_rows = s_stmt
+        .query_map(params_refs.as_slice(), |row| {
+            let id: String = row.get(0)?;
+            let title: Option<String> = row.get(1)?;
+            let display_name: Option<String> = row.get(2)?;
+            let model: Option<String> = row.get(3)?;
+            let cwd: Option<String> = row.get(4)?;
+            let started: Option<f64> = row.get(5)?;
+            let last_act: Option<f64> = row.get(6)?;
+            let ended: Option<f64> = row.get(7)?;
+            let parent: Option<String> = row.get(8)?;
+            Ok((
+                id,
+                HermesSessionMeta {
+                    title: title
+                        .or(display_name)
+                        .map(|t| t.trim().to_string())
+                        .filter(|t| !t.is_empty())
+                        .map(|t| title_from_text(&t)),
+                    model: model
+                        .map(|m| m.trim().to_string())
+                        .filter(|m| !m.is_empty()),
+                    cwd: cwd.as_deref().and_then(bounded_project_workspace),
+                    created_at: started.and_then(hermes_epoch_to_rfc3339),
+                    updated_at: last_act
+                        .or(ended)
+                        .or(started)
+                        .and_then(hermes_epoch_to_rfc3339),
+                    parent_session_id: parent
+                        .map(|p| p.trim().to_string())
+                        .filter(|p| !p.is_empty()),
+                },
+            ))
+        })
+        .ok()?;
+    for item in s_rows.flatten() {
+        meta_by_id.insert(item.0, item.1);
+    }
+
+    let active_filter = if msg_cols.contains("active") {
+        " AND COALESCE(active, 1) != 0"
+    } else {
+        ""
+    };
+    let order_expr = if msg_cols.contains("display_order") {
+        "COALESCE(display_order, id) ASC, id ASC"
+    } else {
+        "id ASC"
+    };
+    let msg_sql = format!(
+        "SELECT id, session_id, role, {}, {}, {}, {}, {}, {}, {} \
+         FROM messages WHERE session_id IN ({}){} ORDER BY session_id ASC, {}",
+        opt_m("content"),
+        opt_m("reasoning"),
+        opt_m("reasoning_content"),
+        opt_m("tool_call_id"),
+        opt_m("tool_calls"),
+        opt_m("tool_name"),
+        opt_m("timestamp"),
+        placeholders,
+        active_filter,
+        order_expr,
+    );
+    let mut m_stmt = conn.prepare(&msg_sql).ok()?;
+    let m_rows = m_stmt
+        .query_map(params_refs.as_slice(), |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, Option<String>>(7)?,
+                row.get::<_, Option<String>>(8)?,
+                row.get::<_, Option<f64>>(9)?,
+            ))
+        })
+        .ok()?;
+
+    let mut messages_by_session = BTreeMap::<String, Vec<Value>>::new();
+    for item in m_rows.flatten() {
+        let (
+            row_id,
+            sess_id,
+            role,
+            content,
+            reasoning,
+            reasoning_content,
+            tool_call_id,
+            tool_calls_raw,
+            tool_name,
+            ts_raw,
+        ) = item;
+        let line = usize::try_from(row_id.max(0)).unwrap_or(0);
+        let ts = ts_raw.and_then(hermes_epoch_to_rfc3339);
+        let session_model = meta_by_id.get(&sess_id).and_then(|m| m.model.clone());
+        let list = messages_by_session.entry(sess_id).or_default();
+        if list.len() >= MAX_MATERIALIZED_MESSAGES {
+            continue;
+        }
+        let mut block_idx = 0usize;
+        match role.as_str() {
+            "user" => {
+                if let Some(text) = content.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                    && let Some(msg) = plain_history_message(
+                        HistoryAdapter::Hermes,
+                        path,
+                        line,
+                        block_idx,
+                        "user",
+                        text,
+                        ts,
+                    )
+                {
+                    list.push(msg);
+                }
+            }
+            "assistant" => {
+                let thinking = reasoning
+                    .as_deref()
+                    .or(reasoning_content.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(thinking) = thinking {
+                    list.push(structured_history_message(
+                        HistoryAdapter::Hermes,
+                        path,
+                        line,
+                        block_idx,
+                        HistoryMessageKind::Reasoning,
+                        "reasoning",
+                        &json!({ "thinking": thinking }),
+                        ts.clone(),
+                    ));
+                    block_idx += 1;
+                }
+                if let Some(text) = content.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                    && let Some(mut msg) = plain_history_message(
+                        HistoryAdapter::Hermes,
+                        path,
+                        line,
+                        block_idx,
+                        "agent",
+                        text,
+                        ts.clone(),
+                    )
+                {
+                    if let Some(ref m) = session_model {
+                        msg["model"] = json!(m);
+                    }
+                    list.push(msg);
+                    block_idx += 1;
+                }
+                if let Some(raw_calls) = tool_calls_raw
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    && let Ok(Value::Array(calls)) = serde_json::from_str::<Value>(raw_calls)
+                {
+                    for call in calls {
+                        let cid = call
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        let cname = call
+                            .get("function")
+                            .and_then(|f| f.get("name"))
+                            .or_else(|| call.get("name"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("tool");
+                        let cargs = call
+                            .get("function")
+                            .and_then(|f| f.get("arguments"))
+                            .or_else(|| call.get("arguments"))
+                            .cloned()
+                            .unwrap_or(Value::Null);
+                        list.push(structured_history_message(
+                            HistoryAdapter::Hermes,
+                            path,
+                            line,
+                            block_idx,
+                            HistoryMessageKind::ToolCall,
+                            cname,
+                            &json!({ "id": cid, "name": cname, "arguments": cargs }),
+                            ts.clone(),
+                        ));
+                        block_idx += 1;
+                    }
+                }
+            }
+            "tool" => {
+                let out = content.unwrap_or_default();
+                let cid = tool_call_id.unwrap_or_default();
+                let tname = tool_name.unwrap_or_else(|| "toolResult".to_string());
+                list.push(structured_history_message(
+                    HistoryAdapter::Hermes,
+                    path,
+                    line,
+                    block_idx,
+                    HistoryMessageKind::ToolResult,
+                    "toolResult",
+                    &json!({ "id": cid, "name": tname, "output": out }),
+                    ts,
+                ));
+            }
+            _ => {}
+        }
+    }
+
+    let mut out = Vec::new();
+    for sid in target_ids {
+        let Some(mut messages) = messages_by_session.remove(&sid) else {
+            continue;
+        };
+        if messages.is_empty() {
+            continue;
+        }
+        backfill_transcript_message_times(&mut messages, path);
+        let meta = meta_by_id.remove(&sid);
+        let title = meta.as_ref().and_then(|m| m.title.clone());
+        let mut session = session_from_messages_with_title(
+            HistoryAdapter::Hermes,
+            path,
+            metadata,
+            source_kind,
+            sid,
+            messages,
+            title,
+        );
+        if let (Some(object), Some(meta)) = (session.as_object_mut(), meta) {
+            if let Some(cwd) = meta.cwd {
+                object.insert("workingDirectory".to_string(), json!(cwd));
+            }
+            if let Some(model) = meta.model {
+                object.insert("model".to_string(), json!(model));
+            }
+            if let Some(created) = meta.created_at {
+                object.insert("createdAt".to_string(), json!(created));
+            }
+            if let Some(updated) = meta.updated_at {
+                object.insert("updatedAt".to_string(), json!(updated));
+            }
+            if let Some(parent) = meta.parent_session_id {
+                object.insert("parentSessionId".to_string(), json!(parent));
+            }
+        }
+        out.push(session);
+    }
+    Some(out)
 }
 
 #[cfg(test)]

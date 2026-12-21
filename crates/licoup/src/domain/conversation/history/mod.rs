@@ -54,6 +54,7 @@ mod codex;
 mod delegated_transcripts;
 mod execution_provenance;
 mod generic;
+pub(crate) mod grok_command_code;
 mod kimi;
 mod lico_agent;
 mod message_projection;
@@ -106,6 +107,7 @@ pub(crate) use acop_bridge::{
 };
 pub(crate) use catalog::stream_catalog_browse_page;
 pub(crate) use generic::{parse_json_sessions, parse_jsonl_sessions, parse_text_session};
+pub(crate) use grok_command_code::{parse_command_code_session, parse_grok_session};
 pub(crate) use lico_agent::parse_lico_agent_session;
 pub(crate) use query::browse_catalog_applies as browse_catalog_scan_applies;
 pub(crate) use query::{

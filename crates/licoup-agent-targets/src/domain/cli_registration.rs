@@ -157,7 +157,7 @@ mod tests {
         assert!(ids.contains(&"command-code"));
         let grok = packaged.iter().find(|item| item.id == "grok").unwrap();
         assert_eq!(grok.command, "grok");
-        assert_eq!(grok.stream_mode, StreamMode::Pty);
+        assert_eq!(grok.stream_mode, StreamMode::Stdio);
         assert!(registration_for("grok").is_some());
         assert!(registration_for("command-code").is_some());
         assert!(registration_for("cmdc").is_some());

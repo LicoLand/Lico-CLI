@@ -1,19 +1,19 @@
 schema_version = "lico.agent-cli-registration.v1"
 
-# Generic CLI/PTY fallback for catalog agents that have no dedicated
-# RuntimeAdapter. Dedicated *_driver adapters stay highest capability and
+# Generic CLI/Stdio registrations for catalog agents that run over standard
+# headless CLI flags. Dedicated *_driver adapters stay highest capability and
 # win in runtime_lane_for_agent before this table is consulted.
 
 [[agents]]
 id = "grok"
-label = "Grok CLI"
+label = "Grok Build"
 command = "grok"
-args = []
-stream_mode = "pty"
+args = ["-p", "{prompt}", "--output-format", "json"]
+stream_mode = "stdio"
 
 [[agents]]
 id = "command-code"
 label = "Command Code CLI"
 command = "command-code"
-args = []
-stream_mode = "pty"
+args = ["--print", "{prompt}", "--output-format", "json", "--trust", "--skip-onboarding", "--no-auto-update"]
+stream_mode = "stdio"

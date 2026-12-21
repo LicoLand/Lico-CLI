@@ -322,6 +322,66 @@ pub(super) fn model_catalog_for_target(
         sources.insert(deepseek::SOURCE.to_owned());
     }
 
+    if target == "grok" && model_catalog_fixture_for_target(target, params).is_none() {
+        let mut grok_added = false;
+        let grok_efforts = ["low", "medium", "high", "xhigh"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<BTreeSet<_>>();
+        if let Some(home) = home_dir_for_model_catalog(params) {
+            let cache_path = home.join(".grok").join("models_cache.json");
+            if cache_path.is_file() {
+                collect_model_catalog_from_model_collection_path(
+                    &cache_path,
+                    "grok-models-cache",
+                    &mut entries,
+                    &mut diagnostics,
+                );
+                if !entries.is_empty() {
+                    sources.insert("grok-models-cache".to_string());
+                    grok_added = true;
+                }
+            }
+        }
+        for fallback_model in ["grok-4.7", "grok-4.6", "grok-4.5"] {
+            add_model_catalog_entry(
+                &mut entries,
+                fallback_model,
+                "grok-cli:models",
+                grok_efforts.clone(),
+            );
+            grok_added = true;
+        }
+        if grok_added {
+            sources.insert("grok-cli:models".to_string());
+            if default_model.is_none() {
+                default_model = Some("grok-4.6".to_string());
+            }
+        }
+    }
+
+    if target == "command-code"
+        && model_catalog_fixture_for_target(target, params).is_none()
+        && let Some(home) = home_dir_for_model_catalog(params)
+    {
+        for rel in [".commandcode/config.json", ".commandcode/settings.json"] {
+            let p = home.join(rel);
+            if p.is_file() {
+                let d = collect_model_catalog_from_config_path(
+                    &p,
+                    "command-code-config",
+                    &mut entries,
+                    &mut global_efforts,
+                    &mut diagnostics,
+                );
+                if default_model.is_none() {
+                    default_model = d;
+                }
+                sources.insert("command-code-config".to_string());
+            }
+        }
+    }
+
     if !authoritative_native_catalog
         && param_bool(params, "includeHistoryModelCatalog") == Some(true)
     {

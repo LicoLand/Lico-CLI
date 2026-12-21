@@ -279,8 +279,23 @@ pub(super) fn read_hermes_sessions(
             "NULL".to_string()
         }
     };
+    let mut where_clauses = Vec::<&str>::new();
+    if columns.contains("hidden") {
+        where_clauses.push("COALESCE(hidden, 0) = 0");
+    }
+    if columns.contains("archived") {
+        where_clauses.push("COALESCE(archived, 0) = 0");
+    }
+    if columns.contains("message_count") {
+        where_clauses.push("COALESCE(message_count, 0) > 0");
+    }
+    let where_sql = if where_clauses.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", where_clauses.join(" AND "))
+    };
     let sql = format!(
-        "SELECT id, {}, {}, {}, {}, {}, {}, {}, {} FROM sessions",
+        "SELECT id, {}, {}, {}, {}, {}, {}, {}, {}{} FROM sessions{}",
         optional_column("title"),
         optional_column("display_name"),
         optional_column("model"),
@@ -289,7 +304,14 @@ pub(super) fn read_hermes_sessions(
         optional_column("last_activity_at"),
         optional_column("message_count"),
         optional_column("ended_at"),
+        if columns.contains("source") {
+            ", source"
+        } else {
+            ", NULL"
+        },
+        where_sql,
     );
+    let has_messages_table = sqlite_table_exists(&connection, "messages");
     let mut statement = connection
         .prepare(&sql)
         .map_err(|_| fail("hermes_state_schema_unrecognized"))?;
@@ -297,6 +319,14 @@ pub(super) fn read_hermes_sessions(
         .query_map([], |row| {
             let title: Option<String> = row.get(1)?;
             let display_name: Option<String> = row.get(2)?;
+            let started_raw: Option<f64> = row.get(5)?;
+            let last_activity_raw: Option<f64> = row.get(6)?;
+            let ended_raw: Option<f64> = row.get(8)?;
+            let created_at = started_raw.and_then(epoch_real_to_system_time);
+            let updated_at = last_activity_raw
+                .or(ended_raw)
+                .or(started_raw)
+                .and_then(epoch_real_to_system_time);
             Ok(CatalogSession {
                 native_session_id: row.get(0)?,
                 source_path: db_path.to_path_buf(),
@@ -304,12 +334,8 @@ pub(super) fn read_hermes_sessions(
                 title: title
                     .or(display_name)
                     .filter(|value| !value.trim().is_empty()),
-                created_at: row
-                    .get::<_, Option<f64>>(5)?
-                    .and_then(epoch_real_to_system_time),
-                updated_at: row
-                    .get::<_, Option<f64>>(6)?
-                    .and_then(epoch_real_to_system_time),
+                created_at,
+                updated_at,
                 working_directory: row
                     .get::<_, Option<String>>(4)?
                     .as_deref()
@@ -320,13 +346,12 @@ pub(super) fn read_hermes_sessions(
                 model: row
                     .get::<_, Option<String>>(3)?
                     .filter(|value| !value.trim().is_empty()),
-                running: row.get::<_, Option<f64>>(8)?.is_none(),
-                // The shared-store decode re-probes the whole container for
-                // every stored session; the row gate can also drop sessions
-                // whose fields hold no transcript vocabulary. The session
-                // table's own metadata is the complete browse projection —
-                // content hydration stays with the scoped exact read.
-                hydrate: CatalogHydration::None,
+                running: ended_raw.is_none() && last_activity_raw.is_some(),
+                hydrate: if has_messages_table {
+                    CatalogHydration::File(db_path.to_path_buf())
+                } else {
+                    CatalogHydration::None
+                },
             })
         })
         .map_err(|_| fail("hermes_state_read_failed"))?;

@@ -13,10 +13,12 @@ pub(crate) enum HistoryAdapter {
     ClaudeCode,
     Code,
     Codex,
+    CommandCode,
     Copilot,
     DeepSeekHarness,
     Devin,
     Factory,
+    Grok,
     Hermes,
     KiloCode,
     KimiCode,
@@ -44,10 +46,12 @@ impl HistoryAdapter {
             Self::ClaudeCode => "claude-code",
             Self::Code => "code",
             Self::Codex => "codex",
+            Self::CommandCode => "command-code",
             Self::Copilot => "copilot",
             Self::DeepSeekHarness => "deepseek-harness",
             Self::Devin => "devin",
             Self::Factory => "factory",
+            Self::Grok => "grok",
             Self::Hermes => "hermes",
             Self::KiloCode => "kilo-code",
             Self::KimiCode => "kimi-code",
@@ -68,10 +72,12 @@ impl HistoryAdapter {
             Self::ClaudeCode => "Claude Code CLI",
             Self::Code => "Visual Studio Code IDE",
             Self::Codex => "Codex CLI",
+            Self::CommandCode => "Command Code CLI",
             Self::Copilot => "GitHub Copilot Plugin",
             Self::DeepSeekHarness => "DeepSeek Harness CLI",
             Self::Devin => "Devin CLI",
             Self::Factory => "Factory Desktop",
+            Self::Grok => "Grok Build",
             Self::Hermes => "Hermes Agent CLI",
             Self::KiloCode => "Kilo Code CLI",
             Self::KimiCode => "Kimi Code CLI",
@@ -143,10 +149,55 @@ impl HistoryAdapter {
             Self::TraeAgent => matches!(extension, "json"),
             Self::Devin => path.file_name().and_then(|value| value.to_str()) == Some("sessions.db"),
             Self::Factory => matches!(extension, "json" | "jsonl"),
+            Self::Grok => {
+                path.file_name().and_then(|value| value.to_str()) == Some("chat_history.jsonl")
+            }
+            Self::CommandCode => {
+                extension == "jsonl"
+                    && !path
+                        .file_name()
+                        .and_then(|value| value.to_str())
+                        .is_some_and(|name| name.ends_with(".checkpoints.jsonl"))
+            }
+            Self::Hermes => {
+                let file_name = path
+                    .file_name()
+                    .and_then(|value| value.to_str())
+                    .unwrap_or_default();
+                if file_name.starts_with("request_dump_")
+                    || file_name.ends_with("_cache.json")
+                    || matches!(
+                        file_name,
+                        ".skills_prompt_snapshot.json"
+                            | "auth.json"
+                            | "channel_directory.json"
+                            | "desktop-build-stamp.json"
+                            | "gateway_state.json"
+                            | "processes.json"
+                            | "spawn-ledger.json"
+                            | "kanban.db"
+                            | "projects.db"
+                            | "shared-state.db"
+                    )
+                {
+                    return false;
+                }
+                if path.components().any(|component| {
+                    matches!(
+                        component.as_os_str().to_str(),
+                        Some("venv" | ".venv" | "site-packages" | "node_modules" | "__pycache__" | ".git")
+                    )
+                }) {
+                    return false;
+                }
+                matches!(
+                    extension,
+                    "jsonl" | "ndjson" | "json" | "sqlite" | "sqlite3" | "db"
+                )
+            }
             Self::KiloCode
             | Self::OpenCode
             | Self::OpenClaw
-            | Self::Hermes
             | Self::KimiCode
             | Self::Pi => matches!(
                 extension,
@@ -226,10 +277,16 @@ pub(crate) fn adapter_for_agent(agent_id: &str) -> Option<HistoryAdapter> {
         "claude" | "claude-code" => Some(HistoryAdapter::ClaudeCode),
         "code" | "vscode" | "vs-code" => Some(HistoryAdapter::Code),
         "codex" => Some(HistoryAdapter::Codex),
+        "command-code" | "commandcode" | "command_code" | "cmdc" => {
+            Some(HistoryAdapter::CommandCode)
+        }
         "copilot" | "github-copilot" => Some(HistoryAdapter::Copilot),
-        "deepseek-harness" => Some(HistoryAdapter::DeepSeekHarness),
+        "deepseek-harness" | "dsh" => Some(HistoryAdapter::DeepSeekHarness),
         "devin" | "devin-cli" => Some(HistoryAdapter::Devin),
         "factory" | "factory-droid" | "droid" => Some(HistoryAdapter::Factory),
+        "grok" | "grok-build" | "grok_build" | "grok-cli" | "xai-grok" => {
+            Some(HistoryAdapter::Grok)
+        }
         "hermes" | "hermes-agent" => Some(HistoryAdapter::Hermes),
         "kilo" | "kilo-code" => Some(HistoryAdapter::KiloCode),
         "kimi-code" | "kimi_code" | "kimicode" => Some(HistoryAdapter::KimiCode),
@@ -251,7 +308,10 @@ pub(crate) fn adapter_for_agent(agent_id: &str) -> Option<HistoryAdapter> {
 /// walks its multi-gigabyte store: `agent_usage_native` dispatches Devin to a
 /// dedicated watermark rollup before file discovery is ever consulted.
 pub(crate) fn usage_adapter_for_agent(agent_id: &str) -> Option<HistoryAdapter> {
-    adapter_for_agent(agent_id)
+    match adapter_for_agent(agent_id) {
+        Some(HistoryAdapter::Grok | HistoryAdapter::CommandCode) => None,
+        other => other,
+    }
 }
 
 /// Canonical immutable Harness generations. Temporary/backup artifacts are not

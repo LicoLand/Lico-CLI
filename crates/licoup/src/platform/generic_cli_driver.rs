@@ -41,16 +41,50 @@ pub(crate) fn execute(
     max_stdout: Option<usize>,
 ) -> Result<RunResult, RuntimeAdapterError> {
     let started_at = unix_millis();
-    // The generic CLI/PTY lane has no structured permission control. A
-    // profile that carries one must fail closed rather than silently drop it.
-    if text_setting(params, &["permissionMode", "permission_mode"]).is_some() {
+    // Structured headless registrations (`grok`, `command-code`) support
+    // `--permission-mode`, `-m`/`--model`, `--effort`, and `-r`/`--resume`.
+    // Pure generic PTY registrations without structured permission flags fail closed.
+    let supports_structured_flags = matches!(registration.id.as_str(), "grok" | "command-code");
+    let permission = text_setting(params, &["permissionMode", "permission_mode"]);
+    if permission.is_some() && !supports_structured_flags {
         return Err(RuntimeAdapterError::InvalidRuntimeSetting {
             field: "permissionMode",
         });
     }
     let model = text_setting(params, &["model"]);
     let effort = text_setting(params, &["reasoningEffort", "effort"]);
-    let (args, write_stdin) = substitute_args(&registration.args, text, model, effort);
+    let session_id = text_setting(params, &["sessionId", "session_id", "nativeSessionId"]);
+    let (mut args, write_stdin) = substitute_args(&registration.args, text, model, effort);
+    if supports_structured_flags {
+        if let Some(m) = model {
+            args.push("-m".to_string());
+            args.push(m.to_string());
+        }
+        if let Some(e) = effort {
+            args.push("--effort".to_string());
+            args.push(e.to_string());
+        }
+        if let Some(perm) = permission {
+            let mapped = match (registration.id.as_str(), perm) {
+                ("command-code", "bypassPermissions" | "danger-full-access" | "auto") => {
+                    "auto-accept"
+                }
+                ("command-code", "default" | "read-only") => "standard",
+                ("grok", "auto-accept" | "danger-full-access") => "bypassPermissions",
+                (_, other) => other,
+            };
+            args.push("--permission-mode".to_string());
+            args.push(mapped.to_string());
+        }
+        if let Some(sid) = session_id {
+            if registration.id == "command-code" {
+                args.push("--resume".to_string());
+            } else {
+                args.push("-r".to_string());
+            }
+            args.push(sid.to_string());
+        }
+    }
     let mut command = Command::new(executable);
     command.args(&args);
     if let Some(observer) = RawExecutionObserver::current() {
@@ -74,15 +108,45 @@ pub(crate) fn execute(
         StreamMode::Pty => run_pty(command, text, write_stdin, timeout_ms, max_stdout)?,
         StreamMode::Stdio => run_stdio(command, text, write_stdin, timeout_ms, max_stdout)?,
     };
+    let final_text = if supports_structured_flags {
+        extract_structured_cli_text(&output.text).unwrap_or(output.text)
+    } else {
+        output.text
+    };
     Ok(RunResult {
         ok: output.ok && !output.timed_out,
-        output: output.text,
+        output: final_text,
         status_code: output.status_code,
         timed_out: output.timed_out,
         stdout_truncated: output.truncated,
         started_at,
         runtime_protocol,
     })
+}
+
+fn extract_structured_cli_text(raw: &str) -> Option<String> {
+    let mut last_text: Option<String> = None;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('{') {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        for key in ["finalText", "result", "response", "output", "content", "message"] {
+            if let Some(s) = val
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                last_text = Some(s.to_string());
+                break;
+            }
+        }
+    }
+    last_text
 }
 
 pub(crate) fn resolve_executable(

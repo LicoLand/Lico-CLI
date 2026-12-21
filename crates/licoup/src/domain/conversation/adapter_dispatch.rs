@@ -55,6 +55,8 @@ fn parser_kind(adapter: HistoryAdapter, path: &Path) -> Option<HistoryParserKind
     match extension.as_str() {
         "jsonl" | "ndjson" => Some(match adapter {
             HistoryAdapter::LicoAgent => HistoryParserKind::LicoAgentJsonLines,
+            HistoryAdapter::CommandCode => HistoryParserKind::CommandCodeJsonLines,
+            HistoryAdapter::Grok => HistoryParserKind::GrokSession,
             _ => HistoryParserKind::GenericJsonLines,
         }),
         "json" => Some(HistoryParserKind::JsonDocument),
@@ -117,6 +119,8 @@ mod tests {
         }
         for adapter in [
             HistoryAdapter::Code,
+            HistoryAdapter::CommandCode,
+            HistoryAdapter::Grok,
             HistoryAdapter::LicoAgent,
             HistoryAdapter::WorkBuddy,
             HistoryAdapter::CodeBuddy,

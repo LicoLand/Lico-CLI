@@ -46,16 +46,19 @@ pub(super) fn collect_installed_model_catalog(
                 .clamp(100, 60_000),
         );
         let workdir = std::env::temp_dir().join("licoup-agent-probe");
-        if std::fs::create_dir_all(&workdir).is_ok()
-            && let a4aa::ModelProbe::Session(payload) = a4aa::probe_model_catalog_blocking(
+        if std::fs::create_dir_all(&workdir).is_ok() {
+            if let a4aa::ModelProbe::Session(payload) = a4aa::probe_model_catalog_blocking(
                 spec,
                 &ModelCatalog::RpcMethod("session/new"),
                 &workdir,
                 timeout,
-            )
-        {
-            let rows = collect_session_models(&payload);
-            added += merge_adapter_rows(entries, rows, LIVE_SOURCE);
+            ) {
+                let rows = collect_session_models(&payload);
+                added += merge_adapter_rows(entries, rows, LIVE_SOURCE);
+            }
+            if let Some(home) = home_dir_for_model_catalog(params) {
+                cleanup_dsh_probe_sessions(&home);
+            }
         }
     }
 
@@ -69,4 +72,22 @@ pub(super) fn collect_installed_model_catalog(
         return false;
     }
     true
+}
+
+fn cleanup_dsh_probe_sessions(home: &Path) {
+    let sessions_root = home.join(".dsh").join("sessions");
+    let Ok(entries) = std::fs::read_dir(sessions_root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir()
+            && path
+                .file_name()
+                .and_then(|v| v.to_str())
+                .is_some_and(|name| name.contains("licoup-agent-probe"))
+        {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
 }

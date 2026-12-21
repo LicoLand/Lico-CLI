@@ -279,6 +279,9 @@ pub fn inspect_native_session_facts(
     if !valid_session_token(session_id) {
         return None;
     }
+    if agent_id.eq_ignore_ascii_case("antigravity") {
+        return inspect_antigravity_session_facts(session_id);
+    }
     let ops = host_ops_for(agent_id)?;
     let m = ops
         .materialize(session_id, turn_id, ReadBounds::default())
@@ -292,6 +295,52 @@ pub fn inspect_native_session_facts(
         working_directory: m.working_directory,
         source_path: m.source_path,
     })
+}
+
+fn inspect_antigravity_session_facts(session_id: &str) -> Option<NativeSessionFacts> {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)?;
+    for app_dir in [".gemini/antigravity", ".gemini/antigravity-cli"] {
+        let base = home.join(app_dir);
+        let brain = base.join("brain").join(session_id);
+        let pb = base.join("conversations").join(format!("{session_id}.pb"));
+        if !brain.is_dir() && !pb.is_file() {
+            continue;
+        }
+        let mut observed_model = None;
+        let transcript = brain.join(".system_generated/logs/transcript.jsonl");
+        if let Ok(raw) = fs::read_to_string(&transcript) {
+            for line in raw.lines().rev().take(120) {
+                if let Ok(val) = serde_json::from_str::<Value>(line)
+                    && val.get("type").and_then(Value::as_str) == Some("PLANNER_RESPONSE")
+                    && let Some(m) = val
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                {
+                    observed_model = Some(m.replace("-tiered-", "-"));
+                    break;
+                }
+            }
+        }
+        let source_path = if brain.is_dir() {
+            Some(brain.display().to_string())
+        } else {
+            Some(pb.display().to_string())
+        };
+        return Some(NativeSessionFacts {
+            exists: true,
+            resumable: true,
+            model: observed_model,
+            reasoning_effort: None,
+            working_directory: None,
+            source_path,
+        });
+    }
+    None
 }
 
 /// The published A4AA artifact operator for one agent card, when a card exists.

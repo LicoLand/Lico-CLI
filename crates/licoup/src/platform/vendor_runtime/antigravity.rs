@@ -1083,6 +1083,9 @@ pub fn execute(
             false,
         );
     }
+    if is_antigravity_desktop_app_session(&config.requested_session_id) {
+        return execute_desktop_hub_turn(&config, timeout_ms, started_at);
+    }
     if let Err(failure) = ensure_authorized(executable) {
         return RunResult::failed(
             failure.with_session(Some(session_id)),
@@ -1621,7 +1624,7 @@ impl LaunchConfig {
             prompt: prompt.to_string(),
             requested_session_id,
             workspace,
-            model: text_param(params, &["model"]),
+            model: text_param(params, &["model"]).map(|m| normalize_antigravity_model_slug(&m)),
             reasoning_effort: text_param(params, &["reasoningEffort", "effort"]),
             sandbox: sandbox_flag(params)
                 .map_err(|failure| failure.with_session(Some(session_id)))?,
@@ -1677,7 +1680,7 @@ fn normalize_permission_policy(params: &Value) -> Result<Option<String>, Protoco
                 "",
             ));
         };
-        return if raw == DANGEROUS_SKIP_MODE {
+        return if raw == DANGEROUS_SKIP_MODE || raw == "bypassPermissions" || raw == "high" {
             Ok(Some(DANGEROUS_SKIP_MODE.to_string()))
         } else {
             Err(launch_failure(
@@ -1731,6 +1734,401 @@ fn timestamp() -> String {
         .unwrap_or_default()
         .as_millis()
         .to_string()
+}
+
+fn normalize_antigravity_model_slug(raw: &str) -> String {
+    let trimmed = raw.trim();
+    match trimmed {
+        "Gemini Neon (High)" => "gemini-4-neon-high".to_owned(),
+        "Gemini Neon (XHigh)" => "gemini-4-neon-xhigh".to_owned(),
+        "Gemini Neon (Medium)" => "gemini-4-neon-medium".to_owned(),
+        "Gemini Neon (Low)" => "gemini-4-neon-low".to_owned(),
+        "Gemini Carbon (High)" => "gemini-4-carbon-high".to_owned(),
+        "Gemini Carbon (Medium)" => "gemini-4-carbon-medium".to_owned(),
+        "Gemini Carbon (Low)" => "gemini-4-carbon-low".to_owned(),
+        "Gemini Helium (High)" => "gemini-helium-high".to_owned(),
+        "Gemini Helium (XHigh)" => "gemini-helium-xhigh".to_owned(),
+        "Gemini Helium (Medium)" => "gemini-helium-medium".to_owned(),
+        "Gemini Helium (Low)" => "gemini-helium-low".to_owned(),
+        "Gemini Hydrogen (High)" => "gemini-4-hydrogen-high".to_owned(),
+        "Gemini Hydrogen (XHigh)" => "gemini-4-hydrogen-xhigh".to_owned(),
+        "Gemini Hydrogen (Medium)" => "gemini-4-hydrogen-medium".to_owned(),
+        "Gemini Hydrogen (Low)" => "gemini-4-hydrogen-low".to_owned(),
+        "Orchestrator (Neon)" => "gemini-pro-orchestrator-neon".to_owned(),
+        "Orchestrator (Carbon)" => "gemini-pro-orchestrator".to_owned(),
+        "Claude Opus 5.5 (Low)" => "claude-opus-5-5-low".to_owned(),
+        "Claude Opus 5.5 (Medium)" => "claude-opus-5-5-medium".to_owned(),
+        "Claude Opus 5.5 (High)" => "claude-opus-5-5-high".to_owned(),
+        "Claude Sonnet 5.5 (Low)" => "claude-sonnet-5-5-low".to_owned(),
+        "Claude Sonnet 5.5 (Medium)" => "claude-sonnet-5-5-medium".to_owned(),
+        "Claude Sonnet 5.5 (High)" => "claude-sonnet-5-5-high".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+fn is_antigravity_desktop_app_session(session_id: &str) -> bool {
+    if session_id.trim().is_empty() || !valid_conversation_id(session_id) {
+        return false;
+    }
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return false;
+    };
+    let cli_brain = home.join(".gemini/antigravity-cli/brain").join(session_id);
+    let cli_pb = home
+        .join(".gemini/antigravity-cli/conversations")
+        .join(format!("{session_id}.pb"));
+    if cli_brain.is_dir() || cli_pb.is_file() {
+        return false;
+    }
+    let app_brain = home.join(".gemini/antigravity/brain").join(session_id);
+    let app_pb = home
+        .join(".gemini/antigravity/conversations")
+        .join(format!("{session_id}.pb"));
+    app_brain.is_dir() || app_pb.is_file()
+}
+
+struct DesktopHubConnection {
+    home: PathBuf,
+    http_port: u16,
+    csrf_token: String,
+    agentapi_bin: PathBuf,
+}
+
+fn discover_antigravity_desktop_hub() -> Option<DesktopHubConnection> {
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let agentapi_bin = home.join(".gemini/antigravity/bin/agentapi");
+    if !agentapi_bin.is_file() {
+        return None;
+    }
+    let daemon_dir = home.join(".gemini/antigravity/daemon");
+    let mut entries: Vec<(SystemTime, PathBuf)> = fs::read_dir(&daemon_dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            let name = path.file_name()?.to_str()?;
+            if !name.starts_with("hub_") || !name.ends_with(".json") {
+                return None;
+            }
+            let modified = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .unwrap_or(UNIX_EPOCH);
+            Some((modified, path))
+        })
+        .collect();
+    entries.sort_by_key(|b| std::cmp::Reverse(b.0));
+    for (_, path) in entries {
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(doc) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        let Some(pid) = doc.get("pid").and_then(Value::as_i64) else {
+            continue;
+        };
+        #[cfg(unix)]
+        {
+            let Ok(raw_pid) = i32::try_from(pid) else {
+                continue;
+            };
+            if raw_pid <= 0
+                || nix::sys::signal::kill(nix::unistd::Pid::from_raw(raw_pid), None).is_err()
+            {
+                continue;
+            }
+        }
+        let Some(port) = doc
+            .get("httpPort")
+            .and_then(Value::as_u64)
+            .and_then(|p| u16::try_from(p).ok())
+            .filter(|p| *p > 0)
+        else {
+            continue;
+        };
+        let Some(token) = doc
+            .get("csrfToken")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        return Some(DesktopHubConnection {
+            home,
+            http_port: port,
+            csrf_token: token,
+            agentapi_bin,
+        });
+    }
+    None
+}
+
+fn desktop_hub_get_run_state(hub: &DesktopHubConnection, session_id: &str) -> Option<String> {
+    use std::net::{SocketAddr, TcpStream};
+    let body = json!({ "conversationId": session_id }).to_string();
+    let addr = SocketAddr::from(([127, 0, 0, 1], hub.http_port));
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+    let req = format!(
+        "POST /product.v1.ConversationService/GetConversation HTTP/1.1\r\n\
+         Host: 127.0.0.1:{}\r\n\
+         Content-Type: application/json\r\n\
+         Connect-Protocol-Version: 1\r\n\
+         x-antigravity-csrf-token: {}\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\r\n{}",
+        hub.http_port,
+        hub.csrf_token,
+        body.len(),
+        body
+    );
+    stream.write_all(req.as_bytes()).ok()?;
+    let mut resp = String::new();
+    stream.read_to_string(&mut resp).ok()?;
+    let (_, payload) = resp.split_once("\r\n\r\n")?;
+    // Handle optional chunked transfer encoding by locating outer JSON braces.
+    let start = payload.find('{')?;
+    let end = payload.rfind('}')?;
+    let val: Value = serde_json::from_str(&payload[start..=end]).ok()?;
+    val.get("state")
+        .and_then(|s| s.get("runState"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+fn read_desktop_transcript_lines(home: &Path, session_id: &str) -> Vec<String> {
+    let logs_dir = home
+        .join(".gemini/antigravity/brain")
+        .join(session_id)
+        .join(".system_generated/logs");
+    let full = logs_dir.join("transcript_full.jsonl");
+    let compact = logs_dir.join("transcript.jsonl");
+    let target = if full.is_file() { full } else { compact };
+    fs::read_to_string(target)
+        .map(|s| s.lines().map(str::to_owned).collect())
+        .unwrap_or_default()
+}
+
+fn execute_desktop_hub_turn(
+    config: &LaunchConfig,
+    timeout_ms: u64,
+    started_at: String,
+) -> RunResult {
+    let session_id = config.requested_session_id.as_str();
+    let Some(hub) = discover_antigravity_desktop_hub() else {
+        return RunResult::failed(
+            ProtocolFailure::new(
+                "antigravity_desktop_hub_unavailable",
+                "Antigravity Desktop App is not currently running; open Antigravity App to continue this conversation.",
+                "process/start",
+            )
+            .with_session(Some(session_id)),
+            started_at,
+            false,
+            false,
+        );
+    };
+    let watermark = read_desktop_transcript_lines(&hub.home, session_id).len();
+    let turn_id = format!(
+        "agy-hub-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+    );
+
+    let mut cmd = Command::new(&hub.agentapi_bin);
+    user_shell_environment::apply_to_command(&mut cmd);
+    for inherited_var in [
+        "ANTIGRAVITY_CONVERSATION_ID",
+        "ANTIGRAVITY_ROOT_CONVERSATION_ID",
+        "ANTIGRAVITY_SOURCE_METADATA",
+        "ANTIGRAVITY_TRAJECTORY_ID",
+        "ANTIGRAVITY_AGENT",
+    ] {
+        cmd.env_remove(inherited_var);
+    }
+    cmd.arg("send-message")
+        .arg(session_id)
+        .arg(&config.prompt)
+        .current_dir(&config.workspace)
+        .env(
+            "ANTIGRAVITY_LS_ADDRESS",
+            format!("127.0.0.1:{}", hub.http_port),
+        )
+        .env("ANTIGRAVITY_CSRF_TOKEN", &hub.csrf_token)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let Some((send_ok, send_out)) = run_bounded(&mut cmd, Duration::from_secs(20), 32 * 1024)
+    else {
+        return RunResult::failed(
+            ProtocolFailure::new(
+                "antigravity_cli_start_failed",
+                "Antigravity Desktop agentapi send-message timed out.",
+                "process/start",
+            )
+            .with_session(Some(session_id)),
+            started_at,
+            false,
+            false,
+        );
+    };
+    let has_json_err = serde_json::from_str::<Value>(send_out.trim())
+        .ok()
+        .and_then(|v| {
+            v.get("error")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        });
+    if !send_ok || has_json_err.is_some() {
+        return RunResult::failed(
+            ProtocolFailure::new(
+                "antigravity_cli_failed",
+                "Antigravity Desktop agentapi rejected send-message for this conversation.",
+                "turn/execute",
+            )
+            .with_session(Some(session_id)),
+            started_at,
+            false,
+            false,
+        );
+    }
+
+    register_active_turn(session_id, std::process::id());
+    #[cfg(unix)]
+    {
+        turn_event_emit::emit_turn_event(
+            "agent.turn.accepted",
+            session_id,
+            &turn_id,
+            json!({ "evidenceKind": "native-event" }),
+        );
+    }
+
+    let deadline = if timeout_ms == 0 {
+        None
+    } else {
+        Some(Instant::now() + Duration::from_millis(timeout_ms))
+    };
+    let startup_grace = Instant::now() + Duration::from_secs(6);
+    let mut processed_idx = watermark;
+    let mut latest_content: Option<String> = None;
+    let mut saw_activity = false;
+    let mut timed_out = false;
+
+    loop {
+        #[cfg(unix)]
+        if cancel_claimed(session_id) {
+            clear_active_turn(session_id);
+            let _ = take_cancelled(session_id);
+            return RunResult::failed(
+                ProtocolFailure::new(
+                    "antigravity_cli_cancelled",
+                    "Antigravity Desktop turn was cancelled.",
+                    "turn/cancelled",
+                )
+                .with_session(Some(session_id))
+                .with_turn_status("cancelled"),
+                started_at,
+                false,
+                false,
+            );
+        }
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            timed_out = true;
+            break;
+        }
+
+        let lines = read_desktop_transcript_lines(&hub.home, session_id);
+        if lines.len() > processed_idx {
+            for line in &lines[processed_idx..] {
+                if let Ok(val) = serde_json::from_str::<Value>(line)
+                    && val.get("type").and_then(Value::as_str) == Some("PLANNER_RESPONSE")
+                {
+                    saw_activity = true;
+                    #[cfg(unix)]
+                    if val.get("tool_calls").is_some() || val.get("thinking").is_some() {
+                        turn_event_emit::emit_agent_processing(
+                            session_id,
+                            &turn_id,
+                            "activity",
+                            None,
+                        );
+                    }
+                    if let Some(content) = val
+                        .get("content")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        latest_content = Some(content.to_owned());
+                    }
+                }
+            }
+            processed_idx = lines.len();
+        }
+
+        let run_state = desktop_hub_get_run_state(&hub, session_id);
+        if run_state.as_deref() == Some("RUN_STATE_RUNNING") {
+            saw_activity = true;
+        }
+        if run_state.as_deref() == Some("RUN_STATE_IDLE")
+            && ((saw_activity && latest_content.is_some())
+                || (Instant::now() >= startup_grace && latest_content.is_some()))
+        {
+            break;
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+
+    clear_active_turn(session_id);
+
+    if timed_out && latest_content.is_none() {
+        return RunResult::failed(
+            ProtocolFailure::new(
+                "antigravity_cli_timeout",
+                "Antigravity Desktop conversation turn timed out.",
+                "turn/timeout",
+            )
+            .with_session(Some(session_id)),
+            started_at,
+            false,
+            false,
+        );
+    }
+
+    let output = latest_content.unwrap_or_default();
+    let transitions = super::wire_steps_to_transitions(cli_protocol::completed_transitions(&output));
+    #[cfg(unix)]
+    {
+        if !output.is_empty() {
+            turn_event_emit::emit_agent_message_chunk(session_id, &turn_id, &output);
+        }
+        turn_event_emit::emit_agent_message_completed(session_id, &turn_id, &output);
+    }
+    RunResult {
+        ok: true,
+        transitions,
+        output,
+        error: None,
+        session_id: session_id.to_owned(),
+        thread_id: session_id.to_owned(),
+        turn_id,
+        turn_status: "completed".to_owned(),
+        effective: config.effective_settings(),
+        status_code: Some(0),
+        stdout_truncated: false,
+        stderr_truncated: false,
+        started_at,
+    }
 }
 
 // ---------------------------------------------------------------------------

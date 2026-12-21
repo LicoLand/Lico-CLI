@@ -2,8 +2,8 @@
 
 pub(crate) use super::history::HistoryScanConfig;
 use super::history::{
-    parse_json_sessions, parse_jsonl_sessions, parse_lico_agent_session, parse_sqlite_sessions,
-    parse_text_session,
+    parse_command_code_session, parse_grok_session, parse_json_sessions, parse_jsonl_sessions,
+    parse_lico_agent_session, parse_sqlite_sessions, parse_text_session,
 };
 use super::source_catalog::HistoryAdapter;
 use serde_json::Value;
@@ -13,6 +13,8 @@ use std::path::Path;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum HistoryParserKind {
     LicoAgentJsonLines,
+    CommandCodeJsonLines,
+    GrokSession,
     GenericJsonLines,
     JsonDocument,
     TextTranscript,
@@ -34,6 +36,12 @@ pub(crate) fn parse_history(
                 .unwrap_or_else(|| {
                     parse_jsonl_sessions(adapter, path, source_kind, metadata, scan_config)
                 })
+        }
+        HistoryParserKind::CommandCodeJsonLines => {
+            parse_command_code_session(path, source_kind, metadata, &scan_config)
+        }
+        HistoryParserKind::GrokSession => {
+            parse_grok_session(path, source_kind, metadata, &scan_config)
         }
         HistoryParserKind::GenericJsonLines => {
             parse_jsonl_sessions(adapter, path, source_kind, metadata, scan_config)

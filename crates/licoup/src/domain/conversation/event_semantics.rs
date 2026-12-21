@@ -93,6 +93,9 @@ pub fn evidence_kind_from_source(source_kind: &str) -> &'static str {
         "jsonl"
         | "codex-session-store"
         | "codex-archived-session-store"
+        | "command-code-project-transcripts"
+        | "commandcode-transcripts"
+        | "grok-session-store"
         | "kimi-code-session-store"
         | "pi-session-store" => "jsonl",
         "json" | "claude-global-state" => "json",

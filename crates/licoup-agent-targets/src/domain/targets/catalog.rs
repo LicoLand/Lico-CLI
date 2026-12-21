@@ -107,7 +107,8 @@ pub(super) fn candidate_runtime_is_available(
     target: &str,
     executable: Option<&Path>,
 ) -> bool {
-    if (port.runtime_driver_profile)(target).is_none() {
+    let has_cli_registration = matches!(target, "grok" | "command-code");
+    if !has_cli_registration && (port.runtime_driver_profile)(target).is_none() {
         return false;
     }
     // Runtime admission depends on the installed official driver. Release
@@ -168,6 +169,9 @@ pub(super) fn adapter_capabilities_for(
             capabilities.conversation_consecutive_passes = consecutive_passes;
             capabilities.conversation_evidence_age = evidence_age_class;
         }
+    } else if matches!(target, "grok" | "command-code") {
+        capabilities.conversation_driver = "implemented".to_string();
+        capabilities.conversation_protocol = "cli-stdio-v1".to_string();
     }
     capabilities
 }
@@ -263,9 +267,9 @@ pub fn target_defs() -> Vec<TargetDef> {
         },
         TargetDef {
             id: "grok",
-            label: "Grok CLI",
+            label: "Grok Build",
             kind: "cli",
-            config_hint: "Grok CLI configuration",
+            config_hint: "Grok Build CLI configuration",
             binary_names: &["grok", "xai-grok-pager"],
             process_names: &["grok.exe", "grok", "xai-grok-pager.exe", "xai-grok-pager"],
         },
@@ -359,7 +363,8 @@ pub fn normalize_target(value: &str) -> String {
         "vscode" | "vs-code" | "vs_code" => "code".to_string(),
         "github-copilot" => "copilot".to_string(),
         "kimi_code" | "kimicode" => "kimi-code".to_string(),
-        "grok-cli" | "grok_cli" | "xai-grok" | "xai-grok-pager" => "grok".to_string(),
+        "grok-build" | "grok_build" | "grokbuild" | "grok-cli" | "grok_cli" | "xai-grok"
+        | "xai-grok-pager" => "grok".to_string(),
         "cmdc" | "command_code" | "commandcode" => "command-code".to_string(),
         "pi-agent" | "pi_agent" | "pi-coding-agent" | "pi_coding_agent" => "pi".to_string(),
         "dsh" | "deepseek_harness" => "deepseek-harness".to_string(),

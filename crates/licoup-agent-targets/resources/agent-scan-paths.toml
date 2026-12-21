@@ -118,14 +118,6 @@ config = [
   { oses = ["windows"], path = "{appdata}/Code/User/settings.json" },
   { oses = ["linux"], path = "{xdg_config}/Code/User/settings.json" },
 ]
-history = [
-  { path = "{home}/Library/Application Support/Code/User/workspaceStorage", kind = "vscode-workspace-storage" },
-  { path = "{home}/Library/Application Support/Code/User/globalStorage", kind = "vscode-global-storage" },
-  { path = "{appdata}/Code/User/workspaceStorage", kind = "vscode-workspace-storage" },
-  { path = "{appdata}/Code/User/globalStorage", kind = "vscode-global-storage" },
-  { path = "{xdg_config}/Code/User/workspaceStorage", kind = "vscode-workspace-storage" },
-  { path = "{xdg_config}/Code/User/globalStorage", kind = "vscode-global-storage" },
-]
 
 [[agents]]
 id = "codex"
@@ -294,24 +286,30 @@ history = [
 
 [[agents]]
 id = "grok"
+binaries = [
+  { path = "{home}/.grok/bin" },
+]
 config = [{ path = "{home}/.grok/config.toml" }]
 detection = [
   { path = "{home}/.grok/config.toml" },
   { path = "{home}/.grok" },
 ]
 history = [
-  { path = "{home}/.grok", kind = "grok-home" },
+  { path = "{home}/.grok/sessions", kind = "grok-session-store" },
 ]
 
 [[agents]]
 id = "command-code"
-config = [{ path = "{home}/.command-code/config.toml" }]
+config = [
+  { path = "{home}/.commandcode/config.json" },
+  { path = "{home}/.commandcode/settings.json" },
+]
 detection = [
-  { path = "{home}/.command-code/config.toml" },
-  { path = "{home}/.command-code" },
+  { path = "{home}/.commandcode/config.json" },
+  { path = "{home}/.commandcode" },
 ]
 history = [
-  { path = "{home}/.command-code", kind = "command-code-home" },
+  { path = "{home}/.commandcode/projects", kind = "command-code-project-transcripts" },
 ]
 
 [[agents]]
