@@ -119,7 +119,7 @@ pub(super) fn execute(
             None => crate::agent_port::send(params),
         }),
         RunStatus | ContextSearch | ContextSlice => {
-            let result = runs::read(store, operation, object, &actor)?;
+            let result = runs::read(store, operation, object, &actor, runtime)?;
             if operation == ContextSearch
                 && matches!(actor, PrismActor::Member { .. })
                 && let Some(hub) = runtime.and_then(|rt| rt.event_hub())

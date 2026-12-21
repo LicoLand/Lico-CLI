@@ -640,11 +640,18 @@ pub(crate) fn native_tree(scope: &RunReadScope<'_>, cursor: Option<&str>) -> Res
             .get(session)
             .ok_or_else(|| anyhow!(UNAVAILABLE))?;
         let tree_node = &acop_nodes[position];
+        let label = native
+            .label
+            .as_deref()
+            .map(|text| scrub(text.to_owned(), window))
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty())
+            .unwrap_or_else(|| tree_node.label.to_owned());
         let mut item = json!({
             "id": scope.node_id(native.id)?,
             "state": tree_node.state,
             "coverage": tree_node.coverage,
-            "label": tree_node.label,
+            "label": label,
         });
         if let Some(parent) = native.parent {
             item["parentId"] = json!(scope.node_id(parent)?);
@@ -760,6 +767,7 @@ mod tests {
         let root = Node {
             id: 0,
             parent: None,
+            label: None,
             state: NodeState::Completed,
             coverage: Coverage::Observed,
             usage: Some(Counters::Cumulative {
@@ -920,20 +928,20 @@ mod tests {
     #[test]
     fn tree_deduplicates_paginates_and_never_invents_usage_or_parent_edges() {
         let (mut ops, window) = fixture();
-        let root = ops.nodes[0];
+        let root = ops.nodes[0].clone();
         let child = Node {
             id: 1,
             parent: Some(0),
             accounting: Accounting::Additional,
-            ..root
+            ..root.clone()
         };
-        ops.nodes.extend([child, child]);
+        ops.nodes.extend([child.clone(), child]);
         for id in 2..40 {
             ops.nodes.push(Node {
                 id,
                 parent: Some(id - 1),
                 accounting: Accounting::Included,
-                ..root
+                ..root.clone()
             });
         }
         let scope = ops.scope(&window);
@@ -960,7 +968,7 @@ mod tests {
     #[test]
     fn native_tree_delegates_lineage_and_coverage_rollup_to_acop() {
         let (mut ops, window) = fixture();
-        let root = ops.nodes[0];
+        let root = ops.nodes[0].clone();
         ops.nodes.push(Node {
             id: 1,
             parent: Some(0),
@@ -970,7 +978,7 @@ mod tests {
                 cache_read: Some(1),
                 ..Usage::default()
             })),
-            ..root
+            ..root.clone()
         });
         ops.nodes.push(Node {
             id: 2,
@@ -981,7 +989,7 @@ mod tests {
                 cache_read: Some(2),
                 ..Usage::default()
             })),
-            ..root
+            ..root.clone()
         });
         ops.nodes.push(Node {
             id: 10,

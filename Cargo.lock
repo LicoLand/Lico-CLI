@@ -2930,8 +2930,10 @@ dependencies = [
  "acop-usage-core",
  "agents-with-profiles",
  "ahe",
+ "rusqlite",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "tokio",
  "virtual-agent",
 ]

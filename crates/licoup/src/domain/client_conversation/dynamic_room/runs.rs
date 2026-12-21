@@ -460,13 +460,69 @@ pub(super) fn read(
     operation: RoomOperation,
     object: &Map<String, Value>,
     actor: &PrismActor,
+    runtime: Option<&Arc<dyn PrismRuntime>>,
 ) -> Result<Value> {
     let room = required_str(object, "conversationId")?;
     let id = required_str(object, "runId")?;
     let mut run = store
         .prism_run(room, id, actor)?
         .ok_or_else(|| anyhow!("prism_run_not_found"))?;
-    let scope = prism::RunReadScope::new(&run.actor_id, room, id, &run.agent_id);
+    let live_snapshot = runtime
+        .and_then(|rt| rt.event_hub())
+        .and_then(|hub| hub.live_run(id))
+        .filter(|snap| snap.conversation_id == room);
+    let effective_session = run
+        .native_session
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            live_snapshot
+                .as_ref()
+                .and_then(|s| s.native_session_id.clone())
+                .filter(|s| !s.trim().is_empty())
+        });
+    let effective_turn = run
+        .native_turn
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            live_snapshot
+                .as_ref()
+                .and_then(|s| s.native_turn_id.clone())
+                .filter(|s| !s.trim().is_empty())
+        })
+        .unwrap_or_else(|| run.receipt.run_id.clone());
+    let resolved_window = effective_session.as_deref().and_then(|session_id| {
+        if let Some(raw) = run.context_window.as_deref()
+            && let Ok(parsed) = serde_json::from_str::<Value>(raw)
+            && let (Some(start), Some(end), Some(revision)) = (
+                parsed.get("start").and_then(Value::as_u64),
+                parsed.get("end").and_then(Value::as_u64),
+                parsed
+                    .get("revision")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty()),
+            )
+        {
+            return Some(licoup_a4aa_bridge::prism_artifacts::ArtifactScope {
+                session: session_id.to_owned(),
+                turn: effective_turn.clone(),
+                revision: revision.to_owned(),
+                start,
+                end,
+            });
+        }
+        licoup_a4aa_bridge::prism_artifacts::capture_window(
+            &run.agent_id,
+            session_id,
+            &effective_turn,
+            0,
+        )
+    });
+    let mut scope = prism::RunReadScope::new(&run.actor_id, room, id, &run.agent_id);
+    scope.window = resolved_window.as_ref();
     if operation == RoomOperation::RunStatus {
         if object.get("includeTree") == Some(&Value::Bool(true)) {
             run.status["nativeTree"] = prism::native_tree(&scope, optional_str(object, "cursor"))?;
@@ -850,6 +906,10 @@ fn drive(
         .then(|| start.prior.session.clone())
         .flatten()
         .filter(|id| !id.is_empty());
+    let pre_run_watermark = prior_session_id
+        .as_deref()
+        .and_then(|sid| licoup_a4aa_bridge::prism_artifacts::probe_watermark(agent_id, sid))
+        .unwrap_or(0);
     let board_rev_before = store
         .room_blackboard(conversation_id)
         .map(|b| b.revision)
@@ -1169,16 +1229,36 @@ fn drive(
         scrubbed.truncate(scrubbed.floor_char_boundary(32768));
         scrubbed
     });
+    let settled_session = returned_session_id
+        .as_deref()
+        .or(prior_session_id.as_deref());
+    let settled_context_window = settled_session
+        .and_then(|sid| {
+            let start_pos = if prior_session_id.as_deref() == Some(sid) {
+                pre_run_watermark
+            } else {
+                0
+            };
+            let turn_ref = native_turn.as_deref().unwrap_or(summon_id);
+            licoup_a4aa_bridge::prism_artifacts::capture_window(agent_id, sid, turn_ref, start_pos)
+        })
+        .map(|w| {
+            json!({
+                "start": w.start,
+                "end": w.end,
+                "revision": w.revision,
+            })
+            .to_string()
+        });
     let Some(event_id) = store.settle_prism_run(&PrismTerminal {
         run_id: summon_id,
         state,
         failure_code: failure.as_ref().and_then(|v| v["code"].as_str()),
         parts: &parts,
         private_result: private.as_deref(),
-        session: returned_session_id
-            .as_deref()
-            .or(prior_session_id.as_deref()),
+        session: settled_session,
         turn: native_turn.as_deref(),
+        context_window: settled_context_window.as_deref(),
         rotate: (!read_only && !dry_run && sandbox_id.is_none())
             .then_some((&start.prior, optional_str(object, "workingDirectory"))),
     })?
@@ -1514,6 +1594,7 @@ mod tests {
             RoomOperation::RunStatus,
             request.as_object().unwrap(),
             &assistant_actor,
+            None,
         )
         .unwrap();
         assert!(projected.get("pendingApprovals").is_some());
@@ -1530,6 +1611,7 @@ mod tests {
                 RoomOperation::RunStatus,
                 request.as_object().unwrap(),
                 &specialist_actor,
+                None,
             )
             .unwrap_err()
             .to_string(),
@@ -1545,11 +1627,18 @@ mod tests {
             let plain = run_capabilities(agent_id, false);
             assert_eq!(plain["hooks"], "available", "{agent_id}");
             assert_eq!(plain["descendants"], "unverified", "{agent_id}");
-            assert_eq!(plain["context"], "unavailable", "{agent_id}");
+            assert_eq!(plain["context"], "bounded", "{agent_id}");
             assert_eq!(plain["stop"], "unavailable", "{agent_id}");
 
             let verified = run_capabilities(agent_id, true);
             assert_eq!(verified["stop"], "outer-only", "{agent_id}");
+        }
+        for agent_id in ["codex", "opencode"] {
+            assert_eq!(
+                run_capabilities(agent_id, false)["context"],
+                "bounded",
+                "{agent_id}"
+            );
         }
 
         let factory = hooks_for("factory").expect("factory card and harness");
@@ -1578,7 +1667,7 @@ mod tests {
                 Evidence::Unknown => "unverified",
             }
         );
-        assert_eq!(cap["context"], "unavailable");
+        assert_eq!(cap["context"], "bounded");
         assert_eq!(cap["stop"], "unavailable");
         assert_eq!(run_capabilities("factory", true)["stop"], "outer-only");
 

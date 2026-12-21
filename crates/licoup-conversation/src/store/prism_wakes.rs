@@ -337,6 +337,7 @@ mod tests {
                 private_result: Some("secret"),
                 session: None,
                 turn: None,
+                context_window: None,
                 rotate: None,
             };
             let source = self.store.settle_prism_run(&terminal).unwrap().unwrap();

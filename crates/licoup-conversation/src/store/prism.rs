@@ -107,6 +107,7 @@ pub struct PrismTerminal<'a> {
     pub private_result: Option<&'a str>,
     pub session: Option<&'a str>,
     pub turn: Option<&'a str>,
+    pub context_window: Option<&'a str>,
     pub rotate: Option<(&'a PrismBinding, Option<&'a str>)>,
 }
 
@@ -510,6 +511,7 @@ impl ConversationStore {
                     private_result: None,
                     session: None,
                     turn: None,
+                    context_window: None,
                     rotate: None,
                 },
             )?
@@ -572,6 +574,7 @@ fn terminate(tx: &Connection, id: &str, state: &str, code: &str) -> StoreResult<
             private_result: None,
             session: None,
             turn: None,
+            context_window: None,
             rotate: None,
         },
     )?;
@@ -582,7 +585,7 @@ fn settle(tx: &Connection, end: &PrismTerminal<'_>) -> StoreResult<Option<String
     let now = now_ms();
     let event = new_id("event");
     let id = end.run_id;
-    if tx.execute("UPDATE prism_runs SET state=?2,failure_code=?3,private_result=?4,native_session_id=?5,native_turn_id=?6,result_event_id=?7,updated_at=?8,settled_at=?8,lineage_digest=NULL WHERE id=?1 AND settled_at IS NULL",params![id,end.state,end.failure_code,end.private_result,end.session,end.turn,event,now])?==0{return Ok(None)}
+    if tx.execute("UPDATE prism_runs SET state=?2,failure_code=?3,private_result=?4,native_session_id=?5,native_turn_id=?6,context_window=COALESCE(?9,context_window),result_event_id=?7,updated_at=?8,settled_at=?8,lineage_digest=NULL WHERE id=?1 AND settled_at IS NULL",params![id,end.state,end.failure_code,end.private_result,end.session,end.turn,event,now,end.context_window])?==0{return Ok(None)}
     let (room, seat, posture): (String, String, String) = tx.query_row(
         "SELECT conversation_id,seat_id,posture FROM prism_runs WHERE id=?1",
         [id],
@@ -769,6 +772,7 @@ mod tests {
                     private_result: None,
                     session: None,
                     turn: None,
+                    context_window: None,
                     rotate: None,
                 })
                 .unwrap()
@@ -870,6 +874,7 @@ mod tests {
                 private_result: None,
                 session: None,
                 turn: None,
+                context_window: None,
                 rotate: None,
             })
             .unwrap();

@@ -24,7 +24,11 @@ virtual-agent.workspace = true
 # only LicoUp crate that names A4AA, AHE or ACOP.
 ahe.workspace = true
 acop-usage-core.workspace = true
+rusqlite.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 sha2.workspace = true
 
 serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -251,6 +251,7 @@ fn prism_wake_waits_for_abandonment_and_dispatches_only_identifiers_once() {
             private_result: Some("not the wake either"),
             session: None,
             turn: None,
+            context_window: None,
             rotate: None,
         })
         .unwrap()
