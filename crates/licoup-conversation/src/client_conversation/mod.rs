@@ -61,6 +61,8 @@ pub struct Conversation {
     pub pinned: bool,
     pub is_group: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prism_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strategy_revision: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assistant_membership_id: Option<String>,
@@ -79,6 +81,8 @@ pub struct ConversationSummary {
     pub archived: bool,
     pub pinned: bool,
     pub is_group: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prism_session_id: Option<String>,
     pub revision: i64,
     pub updated_at_unix_ms: i64,
     pub membership_count: i64,
@@ -379,6 +383,12 @@ pub struct ConversationEvent {
     pub correlation_id: Option<String>,
     pub created_at_unix_ms: i64,
     pub finalized: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_permission_mode: Option<String>,
     pub parts: Vec<EventPart>,
 }
 

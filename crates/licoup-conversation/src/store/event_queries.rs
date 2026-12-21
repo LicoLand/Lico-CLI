@@ -42,12 +42,22 @@ pub(super) fn get_inner(connection: &impl CountedSqlite, id: &str) -> StoreResul
         return Err(anyhow!("conversation_not_found"));
     };
     let memberships = memberships(connection, &id)?;
+    let prism_session_id = if is_group {
+        if let Some(existing) = prism::read_prism_session_id_in(connection, &id)? {
+            Some(existing)
+        } else {
+            Some(prism::ensure_room_session_in(connection, &id, now_ms())?)
+        }
+    } else {
+        None
+    };
     Ok(Conversation {
         id,
         title,
         archived,
         pinned,
         is_group,
+        prism_session_id,
         strategy_revision,
         assistant_membership_id,
         revision,
@@ -103,9 +113,29 @@ pub(super) fn page_events_window_inner(
         .map(|event| event.id.clone())
         .collect::<Vec<_>>();
     let parts_by_event = parts_batch(connection, &event_ids)?;
+    let dispatch_meta = dispatch_runtime_profiles_batch(connection, &events)?;
+    let prism_meta = prism_run_runtime_profiles_batch(connection, &event_ids)?;
     for event in &mut events {
         if let Some(parts) = parts_by_event.get(&event.id) {
             event.parts.clone_from(parts);
+        }
+        if let Some(corr) = event.correlation_id.as_deref()
+            && let Some((m, e, p)) = dispatch_meta.get(corr)
+        {
+            event.runtime_model.clone_from(m);
+            event.runtime_reasoning_effort.clone_from(e);
+            event.runtime_permission_mode.clone_from(p);
+        }
+        if let Some((m, e, p)) = prism_meta.get(&event.id) {
+            if event.runtime_model.is_none() {
+                event.runtime_model.clone_from(m);
+            }
+            if event.runtime_reasoning_effort.is_none() {
+                event.runtime_reasoning_effort.clone_from(e);
+            }
+            if event.runtime_permission_mode.is_none() {
+                event.runtime_permission_mode.clone_from(p);
+            }
         }
     }
     let first_sequence = events.first().map(|event| event.sequence);
@@ -144,9 +174,29 @@ pub(super) fn search_inner(
         .map(|event| event.id.clone())
         .collect::<Vec<_>>();
     let parts_by_event = parts_batch(connection, &event_ids)?;
+    let dispatch_meta = dispatch_runtime_profiles_batch(connection, &events)?;
+    let prism_meta = prism_run_runtime_profiles_batch(connection, &event_ids)?;
     for event in &mut events {
         if let Some(parts) = parts_by_event.get(&event.id) {
             event.parts.clone_from(parts);
+        }
+        if let Some(corr) = event.correlation_id.as_deref()
+            && let Some((m, e, p)) = dispatch_meta.get(corr)
+        {
+            event.runtime_model.clone_from(m);
+            event.runtime_reasoning_effort.clone_from(e);
+            event.runtime_permission_mode.clone_from(p);
+        }
+        if let Some((m, e, p)) = prism_meta.get(&event.id) {
+            if event.runtime_model.is_none() {
+                event.runtime_model.clone_from(m);
+            }
+            if event.runtime_reasoning_effort.is_none() {
+                event.runtime_reasoning_effort.clone_from(e);
+            }
+            if event.runtime_permission_mode.is_none() {
+                event.runtime_permission_mode.clone_from(p);
+            }
         }
     }
     Ok(events)
@@ -421,8 +471,136 @@ pub(super) fn insert_event(
         correlation_id: correlation_id.map(str::to_owned),
         created_at_unix_ms: now,
         finalized,
+        runtime_model: None,
+        runtime_reasoning_effort: None,
+        runtime_permission_mode: None,
         parts: stored_parts,
     })
+}
+
+type DispatchRuntimeTriple = (Option<String>, Option<String>, Option<String>);
+
+fn prism_run_runtime_profiles_batch(
+    connection: &impl CountedSqlite,
+    event_ids: &[String],
+) -> StoreResult<HashMap<String, DispatchRuntimeTriple>> {
+    if event_ids.is_empty() || !table_exists(connection, "prism_runs")? {
+        return Ok(HashMap::new());
+    }
+    let placeholders = std::iter::repeat_n("?", event_ids.len())
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql = format!(
+        "SELECT notice_event_id, result_event_id, contract_json
+         FROM prism_runs
+         WHERE notice_event_id IN ({placeholders}) OR result_event_id IN ({placeholders})"
+    );
+    let mut stmt = connection.prepare(&sql)?;
+    let doubled = event_ids
+        .iter()
+        .map(String::as_str)
+        .chain(event_ids.iter().map(String::as_str));
+    let rows = stmt.query_map(params_from_iter(doubled), |row| {
+        Ok((
+            row.get::<_, Option<String>>(0)?,
+            row.get::<_, Option<String>>(1)?,
+            row.get::<_, Option<String>>(2)?,
+        ))
+    })?;
+    let mut map = HashMap::new();
+    for row in rows {
+        let (notice_id, result_id, contract_raw) = row?;
+        let Some(val) = contract_raw
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        else {
+            continue;
+        };
+        let pick = |key: &str| {
+            val.get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        let triple = (
+            pick("model"),
+            pick("reasoningEffort"),
+            pick("permissionMode"),
+        );
+        if triple.0.is_some() || triple.1.is_some() || triple.2.is_some() {
+            if let Some(id) = notice_id.filter(|s| !s.is_empty()) {
+                map.insert(id, triple.clone());
+            }
+            if let Some(id) = result_id.filter(|s| !s.is_empty()) {
+                map.insert(id, triple);
+            }
+        }
+    }
+    Ok(map)
+}
+
+fn dispatch_runtime_profiles_batch(
+    connection: &impl CountedSqlite,
+    events: &[ConversationEvent],
+) -> StoreResult<HashMap<String, DispatchRuntimeTriple>> {
+    let mut ids: Vec<&str> = events
+        .iter()
+        .filter_map(|e| e.correlation_id.as_deref())
+        .filter(|id| !id.trim().is_empty())
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.is_empty() || !table_exists(connection, "conversation_dispatches")? {
+        return Ok(HashMap::new());
+    }
+    let placeholders = std::iter::repeat_n("?", ids.len())
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql = format!(
+        "SELECT id, request_payload, terminal_payload
+         FROM conversation_dispatches WHERE id IN ({placeholders})"
+    );
+    let mut stmt = connection.prepare(&sql)?;
+    let rows = stmt.query_map(params_from_iter(ids), |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, Option<String>>(1)?,
+            row.get::<_, Option<String>>(2)?,
+        ))
+    })?;
+    let mut map = HashMap::new();
+    for row in rows {
+        let (id, req_raw, term_raw) = row?;
+        let req_val = req_raw
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<Value>(s).ok());
+        let term_val = term_raw
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<Value>(s).ok());
+        let pick = |keys: &[&str]| -> Option<String> {
+            for val in [&term_val, &req_val].into_iter().flatten() {
+                for k in keys {
+                    if let Some(s) = val
+                        .get(*k)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        return Some(s.to_owned());
+                    }
+                }
+            }
+            None
+        };
+        let model = pick(&["model", "preferredModel"]);
+        let effort = pick(&["reasoningEffort", "effort", "preferredReasoningEffort"]);
+        let perm = pick(&["permissionMode", "preferredPermissionMode"]);
+        if model.is_some() || effort.is_some() || perm.is_some() {
+            map.insert(id, (model, effort, perm));
+        }
+    }
+    Ok(map)
 }
 
 pub(super) fn enqueue_mention_turns_in_transaction(

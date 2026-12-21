@@ -523,6 +523,7 @@ pub(super) fn read(
     });
     let mut scope = prism::RunReadScope::new(&run.actor_id, room, id, &run.agent_id);
     scope.window = resolved_window.as_ref();
+    scope.unredacted = matches!(actor, PrismActor::Owner);
     if operation == RoomOperation::RunStatus {
         if object.get("includeTree") == Some(&Value::Bool(true)) {
             run.status["nativeTree"] = prism::native_tree(&scope, optional_str(object, "cursor"))?;
@@ -696,10 +697,32 @@ pub(super) fn summon(
         .map(str::to_owned)
         .unwrap_or_else(|| default_display_name(agent_id));
 
-    let notice = json!({
-        "kind":"dynamic-room.summon","agentId":agent_id,"displayName":display_label,"model":model,
-        "posture":posture.as_str(),"sandboxId":sandbox_id,"sourceEventIds":source_event_ids
+    let permission_mode = optional_str(object, "permissionMode");
+    let has_external_caller = object.contains_key("callerAgentId")
+        || object.contains_key("callerSessionId")
+        || object.contains_key("callerConversationId");
+    let notify_assistant = match actor {
+        PrismActor::Owner => object
+            .get("notifyAssistant")
+            .and_then(Value::as_bool)
+            .unwrap_or(!has_external_caller),
+        PrismActor::Member { .. } => true,
+    };
+    let mut notice = json!({
+        "kind":"dynamic-room.summon",
+        "agentId":agent_id,
+        "displayName":display_label,
+        "model":model,
+        "posture":posture.as_str(),
+        "sandboxId":sandbox_id,
+        "sourceEventIds":source_event_ids
     });
+    if let Some(effort) = reasoning_effort.filter(|s| !s.trim().is_empty()) {
+        notice["reasoningEffort"] = json!(effort);
+    }
+    if let Some(perm) = permission_mode.filter(|s| !s.trim().is_empty()) {
+        notice["permissionMode"] = json!(perm);
+    }
     let invitation = (posture != SummonPosture::Backstage).then(|| {
         let action = if posture == SummonPosture::Speech {
             "speak"
@@ -736,6 +759,8 @@ pub(super) fn summon(
             "allowBlocker": object.get("allowBlocker"),
             "model": model,
             "reasoningEffort": reasoning_effort,
+            "permissionMode": permission_mode,
+            "notifyAssistant": notify_assistant,
         }),
         capabilities: run_capabilities(agent_id, profile.is_some()),
     })?;
@@ -785,11 +810,6 @@ pub(super) fn summon(
         }
         return result;
     }
-    let notify_assistant = !matches!(actor, PrismActor::Owner)
-        || object
-            .get("notifyAssistant")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
     let runtime = runtime.ok_or_else(|| anyhow!("persistent_conversation_transport_required"))?;
     let host = runtime.clone();
     let room = conversation_id.to_owned();
@@ -1168,6 +1188,27 @@ fn drive(
     } else {
         None
     };
+    let settled_session = returned_session_id
+        .as_deref()
+        .or(prior_session_id.as_deref());
+    let observed_facts = settled_session.and_then(|sid| {
+        licoup_a4aa_bridge::prism_artifacts::inspect_native_session_facts(
+            agent_id,
+            sid,
+            native_turn.as_deref(),
+        )
+    });
+    let effective_model = model.or_else(|| {
+        observed_facts
+            .as_ref()
+            .and_then(|f| f.model.as_deref())
+    });
+    let effective_effort = reasoning_effort.or_else(|| {
+        observed_facts
+            .as_ref()
+            .and_then(|f| f.reasoning_effort.as_deref())
+    });
+    let permission_mode = optional_str(object, "permissionMode");
     let mut turn_meta = json!({
         "kind": "dynamic-room.specialist-turn",
         "summonId": summon_id,
@@ -1175,7 +1216,7 @@ fn drive(
         "agentId": agent_id,
         "displayName": display_label,
         "membershipId": membership_id,
-        "model": model,
+        "model": effective_model,
         "posture": posture.as_str(),
         "sandboxId": sandbox_id,
         "ok": ok,
@@ -1184,6 +1225,12 @@ fn drive(
         "changedFiles":changed.cloned().unwrap_or_else(||json!([])),
         "diffStat":stat.and_then(Value::as_str).unwrap_or_default(),
     });
+    if let Some(effort) = effective_effort.filter(|s| !s.trim().is_empty()) {
+        turn_meta["reasoningEffort"] = json!(effort);
+    }
+    if let Some(perm) = permission_mode.filter(|s| !s.trim().is_empty()) {
+        turn_meta["permissionMode"] = json!(perm);
+    }
     if let Some(eval) = aor_eval.as_ref() {
         turn_meta["aorVerdict"] = json!(eval.verdict);
         if let Some(code) = eval.primary_rejection_code() {
@@ -1229,9 +1276,6 @@ fn drive(
         scrubbed.truncate(scrubbed.floor_char_boundary(32768));
         scrubbed
     });
-    let settled_session = returned_session_id
-        .as_deref()
-        .or(prior_session_id.as_deref());
     let settled_context_window = settled_session
         .and_then(|sid| {
             let start_pos = if prior_session_id.as_deref() == Some(sid) {
@@ -1513,7 +1557,7 @@ mod tests {
             service.execute(request.clone()).unwrap_err().to_string(),
             "prism_session_busy"
         );
-        let store = service.store();
+        let store = service.store().clone();
         assert_eq!(store.recover_prism_runs().unwrap(), 1);
         assert_eq!(store.recover_prism_runs().unwrap(), 0);
         let status = store
@@ -1930,5 +1974,166 @@ mod tests {
             }))
             .unwrap();
         assert_eq!(status["state"], "cancelled");
+    }
+
+    #[test]
+    fn prism_unique_hash_id_caller_session_continuation_anonymous_context_and_silent_wakes() {
+        let (service, room, _) = fixture();
+        let store = service.store().clone();
+
+        // 1. Default Prism room has a real unique `prism-<hash>` dialogue ID, accepted as conversationId alias.
+        let fetched = service
+            .execute(json!({"action": "conversation.get", "conversationId": room}))
+            .unwrap();
+        let prism_id = fetched["prismSessionId"].as_str().unwrap().to_owned();
+        assert!(prism_id.starts_with("prism-") && prism_id.len() > 20);
+        let via_alias = service
+            .execute(json!({"action": "conversation.get", "conversationId": prism_id}))
+            .unwrap();
+        assert_eq!(via_alias["id"], room);
+
+        // 2. External async summon with notifyAssistant:false never enqueues cold prism_wakes.
+        let (launched, _launched_rx) = mpsc::channel();
+        let (kick, rx) = mpsc::channel();
+        let host = Arc::new(TestHost {
+            launched,
+            kick,
+            release: (Mutex::new(false), Condvar::new()),
+        });
+        let service = service.with_prism_runtime(host.clone());
+        let receipt = service
+            .execute(json!({
+                "action": "conversation.room.summon",
+                "conversationId": prism_id,
+                "agentId": "codex",
+                "model": "gpt-6.3-astra",
+                "reasoningEffort": "xhigh",
+                "posture": "workcard",
+                "mode": "async",
+                "notifyAssistant": false,
+                "prompt": "Check Prism architecture."
+            }))
+            .unwrap();
+        *host.release.0.lock().unwrap() = true;
+        host.release.1.notify_all();
+        let waited = service
+            .execute(json!({
+                "action": "conversation.room.wait",
+                "conversationId": prism_id,
+                "runIds": [receipt["runId"]],
+                "waitAllSettled": true,
+                "timeoutMs": 3000
+            }))
+            .unwrap();
+        assert_eq!(waited["wakeReason"], "settled");
+        assert!(rx.try_recv().is_err(), "notifyAssistant:false must not kick");
+        assert!(
+            store.reconcile_prism_wakes().unwrap().is_empty(),
+            "notifyAssistant:false must not insert pending prism_wakes"
+        );
+
+        // Verify settled specialist-turn event persisted both model and reasoningEffort.
+        let events = store.page_events(&room, None, 50).unwrap().events;
+        let settled_meta: Value = events
+            .iter()
+            .rev()
+            .find_map(|ev| {
+                ev.parts
+                    .iter()
+                    .find(|p| p.kind == EventPartKind::Metadata)
+                    .and_then(|p| serde_json::from_str::<Value>(&p.content).ok())
+                    .filter(|v| v["kind"] == "dynamic-room.specialist-turn")
+            })
+            .expect("settled specialist-turn event");
+        assert_eq!(settled_meta["model"], "gpt-6.3-astra");
+        assert_eq!(settled_meta["reasoningEffort"], "xhigh");
+
+        // 3. Identified external caller with a known native session binds Assistant continuation;
+        //    anonymous external caller clears binding and carries prior context forward.
+        let codex_seat = store
+            .get(&room)
+            .unwrap()
+            .memberships
+            .into_iter()
+            .find(|m| m.principal.agent_id.as_deref() == Some("codex"))
+            .unwrap()
+            .id;
+        let handoff_bound = store
+            .record_prism_external_caller(
+                &room,
+                Some(("codex", "Codex")),
+                Some("ext-codex-session-42"),
+                None,
+                Some("/tmp"),
+                Some("gpt-6.3-astra"),
+                Some("medium"),
+                None,
+                true,
+            )
+            .unwrap();
+        assert_eq!(handoff_bound["mode"], "bound");
+        assert_eq!(
+            store
+                .private_runtime_binding(&room, &codex_seat)
+                .unwrap()
+                .unwrap()
+                .runtime_session_id,
+            "ext-codex-session-42"
+        );
+        let inherited_profile = store.membership_profile(&codex_seat).unwrap().unwrap();
+        assert_eq!(
+            inherited_profile.preferred_model.as_deref(),
+            Some("gpt-6.3-astra")
+        );
+        assert_eq!(
+            inherited_profile.preferred_reasoning_effort.as_deref(),
+            Some("medium")
+        );
+
+        // Anonymous caller clears stale native binding and prepares prior room context carry-forward.
+        let handoff_anon = store
+            .record_prism_external_caller(&room, None, None, None, None, None, None, None, false)
+            .unwrap();
+        assert_eq!(handoff_anon["mode"], "anonymous");
+        assert!(store.private_runtime_binding(&room, &codex_seat).unwrap().is_none());
+        let carried = super::super::reconcile_prism_assistant_turn(
+            &store,
+            &room,
+            &codex_seat,
+            "codex",
+        )
+        .unwrap()
+        .expect("prior room context carried forward");
+        assert!(carried.contains("done\npassword=hidden"));
+
+        // 4. Reopening a group and resetting the default Prism room both mint brand-new `prism-*` hashes.
+        let archived = service
+            .execute(json!({
+                "action": "conversation.archive",
+                "conversationId": room,
+                "archived": true,
+                "reopen": true
+            }))
+            .unwrap();
+        let successor_prism = archived["successor"]["prismSessionId"].as_str().unwrap();
+        assert!(successor_prism.starts_with("prism-") && successor_prism != prism_id);
+
+        let default_room = store.ensure_default_local_group().unwrap();
+        let def_prism_1 = default_room.prism_session_id.as_deref().unwrap();
+        assert!(def_prism_1.starts_with("prism-"));
+        let def_reset = service
+            .execute(json!({
+                "action": "conversation.archive",
+                "conversationId": default_room.id,
+                "archived": true,
+                "reopen": true
+            }))
+            .unwrap();
+        assert_eq!(def_reset["resetInPlace"], true);
+        let after_reset = service
+            .execute(json!({"action": "conversation.get", "conversationId": default_room.id}))
+            .unwrap();
+        let def_prism_2 = after_reset["prismSessionId"].as_str().unwrap();
+        assert!(def_prism_2.starts_with("prism-") && def_prism_2 != def_prism_1);
     }
 }

@@ -299,6 +299,7 @@ pub(super) fn reset_reserved_default_group(
         [conversation_id],
     )?;
     rotate_assistant_membership(connection, conversation_id, now)?;
+    prism::rotate_room_session_in(connection, conversation_id, now)?;
     connection.execute(
         "UPDATE conversations
          SET archived=0, pinned=1, is_group=1,
@@ -344,6 +345,7 @@ pub(super) fn reopen_group_conversation(
          ) VALUES (?1, ?2, 0, 0, 1, ?3, 0, ?4, ?4)",
         params![successor_id, title, strategy_revision, now],
     )?;
+    prism::rotate_room_session_in(connection, &successor_id, now)?;
     let mut membership_statement = connection.prepare(
         "SELECT id, principal_id, access FROM memberships
          WHERE conversation_id=?1 AND status='active'

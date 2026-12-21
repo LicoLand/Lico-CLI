@@ -40,6 +40,7 @@ pub(crate) struct RunReadScope<'a> {
     run: &'a str,
     agent: &'a str,
     pub(crate) window: Option<&'a ArtifactScope>,
+    pub(crate) unredacted: bool,
     ops: Option<&'a dyn ArtifactOps>,
 }
 
@@ -56,6 +57,7 @@ impl<'a> RunReadScope<'a> {
             run: run_id,
             agent: agent_id,
             window: None,
+            unredacted: false,
             ops: artifacts_for(agent_id),
         }
     }
@@ -382,7 +384,11 @@ fn records(scope: &RunReadScope<'_>, object: &Object, query: Option<&str>) -> Re
         if !kinds.contains(kind) {
             continue;
         }
-        let text = scrub(row.text, window);
+        let text = if scope.unredacted {
+            row.text
+        } else {
+            scrub(row.text, window)
+        };
         if query.is_some_and(|q| !text.contains(q)) {
             continue;
         }
@@ -631,6 +637,14 @@ pub(crate) fn native_tree(scope: &RunReadScope<'_>, cursor: Option<&str>) -> Res
             ordered_sessions[*index] = Some(*child);
         }
     }
+    let details_map: BTreeMap<u64, ToolStepDetail> = if scope.unredacted {
+        ops.node_details(window, BOUNDS)
+            .unwrap_or_default()
+            .into_iter()
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
     ensure!(start < acop_nodes.len(), STALE);
     let mut page = Vec::new();
     let end = acop_nodes.len().min(start.saturating_add(PAGE));
@@ -640,13 +654,28 @@ pub(crate) fn native_tree(scope: &RunReadScope<'_>, cursor: Option<&str>) -> Res
             .get(session)
             .ok_or_else(|| anyhow!(UNAVAILABLE))?;
         let tree_node = &acop_nodes[position];
-        let label = native
-            .label
-            .as_deref()
-            .map(|text| scrub(text.to_owned(), window))
-            .map(|text| text.trim().to_owned())
-            .filter(|text| !text.is_empty())
-            .unwrap_or_else(|| tree_node.label.to_owned());
+        let detail = details_map.get(&native.id);
+        let label = if scope.unredacted {
+            detail
+                .map(|d| d.title.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    native
+                        .label
+                        .as_deref()
+                        .map(|t| t.trim().to_owned())
+                        .filter(|t| !t.is_empty())
+                })
+                .unwrap_or_else(|| tree_node.label.to_owned())
+        } else {
+            native
+                .label
+                .as_deref()
+                .map(|text| scrub(text.to_owned(), window))
+                .map(|text| text.trim().to_owned())
+                .filter(|text| !text.is_empty())
+                .unwrap_or_else(|| tree_node.label.to_owned())
+        };
         let mut item = json!({
             "id": scope.node_id(native.id)?,
             "state": tree_node.state,
@@ -659,6 +688,13 @@ pub(crate) fn native_tree(scope: &RunReadScope<'_>, cursor: Option<&str>) -> Res
         if let Some(usage) = tree_node.usage {
             put_usage(&mut item, "usage", usage);
         }
+        if let Some(d) = detail {
+            item["detail"] = json!({
+                "kind": d.kind,
+                "input": truncate_owner_field(&d.input, 12_000),
+                "output": d.output.as_deref().map(|o| truncate_owner_field(o, 16_000)),
+            });
+        }
         page.push(item);
     }
     let mut result = json!({
@@ -669,6 +705,34 @@ pub(crate) fn native_tree(scope: &RunReadScope<'_>, cursor: Option<&str>) -> Res
     if let Some(rollup) = rollup {
         put_usage(&mut result, "rollup", rollup);
     }
+    if scope.unredacted
+        && cursor.is_none()
+        && let Ok(root_rows) = checked(window, ops.read(window, 0, BOUNDS))
+    {
+        let mut records_json = Vec::new();
+        let mut total_record_bytes = 0usize;
+        for (index, row) in root_rows.into_iter().enumerate() {
+            if total_record_bytes >= 64_000 || records_json.len() >= 120 {
+                break;
+            }
+            let kind = match row.kind {
+                BodyKind::User => "user",
+                BodyKind::Assistant => "assistant",
+                BodyKind::ToolCall => "tool-call",
+                BodyKind::ToolResult => "tool-result",
+            };
+            let body = truncate_owner_field(&row.text, 8_000);
+            total_record_bytes = total_record_bytes.saturating_add(body.len());
+            records_json.push(json!({
+                "index": index,
+                "kind": kind,
+                "text": body,
+            }));
+        }
+        if !records_json.is_empty() {
+            result["records"] = Value::Array(records_json);
+        }
+    }
     if end < acop_nodes.len() {
         let next = Position {
             start: 0,
@@ -678,8 +742,18 @@ pub(crate) fn native_tree(scope: &RunReadScope<'_>, cursor: Option<&str>) -> Res
         };
         result["nextCursor"] = json!(next.encode(scope, &filter)?);
     }
-    ensure!(serde_json::to_vec(&result)?.len() <= 32768, BUDGET);
+    let max_tree_bytes = if scope.unredacted { 262_144 } else { 32_768 };
+    ensure!(serde_json::to_vec(&result)?.len() <= max_tree_bytes, BUDGET);
     Ok(result)
+}
+
+fn truncate_owner_field(raw: &str, max_bytes: usize) -> String {
+    if raw.len() <= max_bytes {
+        raw.to_owned()
+    } else {
+        let cut = raw.floor_char_boundary(max_bytes);
+        format!("{}…", &raw[..cut])
+    }
 }
 
 #[cfg(test)]

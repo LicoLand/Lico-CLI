@@ -653,7 +653,15 @@ impl ConversationStore {
                 .map(|value| blackboards::parse_import(&conversation, value))
                 .transpose()?;
             match self.get(&conversation.id) {
-                Ok(existing) if existing == conversation => {
+                Ok(existing)
+                    if {
+                        let mut cmp = existing.clone();
+                        if conversation.prism_session_id.is_none() {
+                            cmp.prism_session_id = None;
+                        }
+                        cmp == conversation
+                    } =>
+                {
                     let stored = self.room_blackboard(&conversation.id)?;
                     if self.all_events(&conversation.id)? != events
                         || board.as_ref() != (stored.revision > 0).then_some(&stored)
@@ -675,6 +683,16 @@ impl ConversationStore {
                 connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             for (conversation, events, board) in &parsed {
                 insert_import_entry(&transaction, conversation, events)?;
+                if let Some(ref prism_id) = conversation.prism_session_id
+                    && table_exists(&transaction, "prism_room_sessions")?
+                {
+                    transaction.execute(
+                        "INSERT INTO prism_room_sessions(conversation_id, prism_session_id, handoff_seq, updated_at)
+                         VALUES(?1, ?2, 0, ?3)
+                         ON CONFLICT(conversation_id) DO UPDATE SET prism_session_id=excluded.prism_session_id, updated_at=excluded.updated_at",
+                        params![conversation.id, prism_id, conversation.updated_at_unix_ms],
+                    )?;
+                }
                 if let Some(board) = board {
                     blackboards::restore(&transaction, &conversation.id, board)?;
                 }

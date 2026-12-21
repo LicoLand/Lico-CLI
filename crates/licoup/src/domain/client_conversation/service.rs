@@ -341,7 +341,13 @@ impl ConversationService {
         result
     }
 
-    fn execute_inner(&self, request: Value) -> Result<Value> {
+    fn execute_inner(&self, mut request: Value) -> Result<Value> {
+        if let Some(raw_room) = request.get("conversationId").and_then(Value::as_str)
+            && raw_room.starts_with("prism-")
+            && let Ok(resolved) = self.store.resolve_conversation_id(raw_room)
+        {
+            request["conversationId"] = Value::String(resolved);
+        }
         let object = request
             .as_object()
             .ok_or_else(|| anyhow!("invalid_request"))?;
@@ -596,6 +602,7 @@ impl ConversationService {
             }
             "conversation.get" => {
                 let conversation_id = required_string(object, "conversationId")?;
+                let _ = self.store.ensure_prism_assistant_inherited(conversation_id);
                 let mut value = serde_json::to_value(self.store.get(conversation_id)?)?;
                 if object
                     .get("includeNativeSessionReferences")
@@ -627,6 +634,12 @@ impl ConversationService {
                 object.get("limit").and_then(Value::as_u64).unwrap_or(50) as usize,
             )?)?),
             "conversation.event.append" => {
+                if object.contains_key("callerAgentId")
+                    || object.contains_key("callerSessionId")
+                    || object.contains_key("callerConversationId")
+                {
+                    let _ = super::dynamic_room::record_owner_caller_handoff(&self.store, object);
+                }
                 let parts = object
                     .get("parts")
                     .and_then(Value::as_array)
@@ -1880,6 +1893,20 @@ impl ConversationService {
         }
         // User-authored Event text stays exact. Generated guidance follows the
         // adapter's declared ephemeral policy and never enters Event/Part.
+        if context.is_assistant
+            && let Ok(Some(room_context)) = super::dynamic_room::reconcile_prism_assistant_turn(
+                &self.store,
+                &context.turn.conversation_id,
+                &context.turn.membership_id,
+                &context.agent_id,
+            )
+            && !room_context.trim().is_empty()
+        {
+            if !guidance.is_empty() {
+                guidance.push_str("\n\n");
+            }
+            guidance.push_str(&room_context);
+        }
         if let Some(board) = super::dynamic_room::format_blackboard_context(
             &self.store,
             &context.turn.conversation_id,
@@ -2288,6 +2315,9 @@ fn ensure_allowed_fields(action: &str, object: &serde_json::Map<String, Value>) 
             "causationId",
             "correlationId",
             "finalized",
+            "callerAgentId",
+            "callerSessionId",
+            "callerConversationId",
         ],
         "conversation.message.post" => &[
             "action",
@@ -2298,6 +2328,9 @@ fn ensure_allowed_fields(action: &str, object: &serde_json::Map<String, Value>) 
             "mentionedMembershipIds",
             "mentions",
             "attachments",
+            "callerAgentId",
+            "callerSessionId",
+            "callerConversationId",
         ],
         "conversation.message.delete" => {
             &["action", "conversationId", "eventId", "ownerMembershipId"]

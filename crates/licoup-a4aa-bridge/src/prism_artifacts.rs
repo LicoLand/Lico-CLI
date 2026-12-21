@@ -113,6 +113,24 @@ pub struct Node {
     pub accounting: Accounting,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolStepDetail {
+    pub title: String,
+    pub kind: String,
+    pub input: String,
+    pub output: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NativeSessionFacts {
+    pub exists: bool,
+    pub resumable: bool,
+    pub model: Option<String>,
+    pub reasoning_effort: Option<String>,
+    pub working_directory: Option<String>,
+    pub source_path: Option<String>,
+}
+
 /// Implementations must verify pinned identity, read-only non-symlink containment,
 /// exact window and descendant evidence, and enforce bounds before materializing
 /// any rows. Return Budget instead of incomplete records or an unproven bound.
@@ -128,6 +146,13 @@ pub trait ArtifactOps: Send + Sync {
         scope: &ArtifactScope,
         bounds: ReadBounds,
     ) -> Result<Snapshot<Vec<Node>>, OperatorError>;
+    fn node_details(
+        &self,
+        _scope: &ArtifactScope,
+        _bounds: ReadBounds,
+    ) -> Result<Vec<(u64, ToolStepDetail)>, OperatorError> {
+        Ok(Vec::new())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -244,6 +269,31 @@ pub fn capture_window(
         .ok()
 }
 
+/// Probe a native session store for existence, resumability, and persisted
+/// model / reasoning effort / working directory facts.
+pub fn inspect_native_session_facts(
+    agent_id: &str,
+    session_id: &str,
+    turn_id: Option<&str>,
+) -> Option<NativeSessionFacts> {
+    if !valid_session_token(session_id) {
+        return None;
+    }
+    let ops = host_ops_for(agent_id)?;
+    let m = ops
+        .materialize(session_id, turn_id, ReadBounds::default())
+        .ok()?;
+    let can_resume = crate::card_for(agent_id).is_some();
+    Some(NativeSessionFacts {
+        exists: true,
+        resumable: can_resume,
+        model: m.observed_model,
+        reasoning_effort: m.observed_effort,
+        working_directory: m.working_directory,
+        source_path: m.source_path,
+    })
+}
+
 /// The published A4AA artifact operator for one agent card, when a card exists.
 pub fn upstream_artifact_ops(agent_id: &str) -> Option<&'static dyn a4aa::artifact::ArtifactOps> {
     crate::card_for(agent_id).map(|card| card as &'static dyn a4aa::artifact::ArtifactOps)
@@ -332,6 +382,10 @@ struct ChildSessionMaterialized {
 
 struct ToolStepMaterialized {
     label: String,
+    plaintext_title: String,
+    kind: String,
+    input: String,
+    output: Option<String>,
     state: NodeState,
     position: u64,
     text: String,
@@ -347,6 +401,10 @@ struct MaterializedSession {
     largest_row: usize,
     child_sessions: Vec<ChildSessionMaterialized>,
     explicit_tools: Vec<ToolStepMaterialized>,
+    observed_model: Option<String>,
+    observed_effort: Option<String>,
+    working_directory: Option<String>,
+    source_path: Option<String>,
 }
 
 fn valid_session_token(id: &str) -> bool {
@@ -488,6 +546,89 @@ fn first_command_hint(raw_cmd: &str) -> Option<String> {
     Some(base.to_owned())
 }
 
+fn extract_tool_args_object(body: &Value) -> Option<serde_json::Map<String, Value>> {
+    for key in ["arguments", "input", "rawInput", "params"] {
+        match body.get(key) {
+            Some(Value::Object(map)) => return Some(map.clone()),
+            Some(Value::String(raw)) if raw.trim_start().starts_with('{') => {
+                if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(raw) {
+                    return Some(map);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn format_tool_plaintext_input(body: &Value) -> String {
+    if let Some(map) = extract_tool_args_object(body) {
+        for cmd_key in ["cmd", "command", "CommandLine"] {
+            if let Some(cmd) = map.get(cmd_key).and_then(Value::as_str)
+                && !cmd.trim().is_empty()
+            {
+                return cmd.trim().to_owned();
+            }
+        }
+        if let Ok(pretty) = serde_json::to_string_pretty(&Value::Object(map)) {
+            return pretty;
+        }
+    }
+    for key in ["arguments", "input"] {
+        if let Some(Value::String(raw)) = body.get(key)
+            && !raw.trim().is_empty()
+        {
+            return raw.trim().to_owned();
+        }
+    }
+    serde_json::to_string_pretty(body).unwrap_or_default()
+}
+
+fn summarize_tool_plaintext_title(body: &Value) -> String {
+    let name = body
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("tool");
+    if let Some(map) = extract_tool_args_object(body) {
+        for cmd_key in ["cmd", "command", "CommandLine"] {
+            if let Some(cmd) = map.get(cmd_key).and_then(Value::as_str) {
+                let first_line = cmd
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or_default()
+                    .trim();
+                if !first_line.is_empty() {
+                    return format!("{name} · {}", truncate_clean_label(first_line, 110));
+                }
+            }
+        }
+        for path_key in ["file_path", "path", "Path", "TargetFile", "directory", "cwd"] {
+            if let Some(p) = map.get(path_key).and_then(Value::as_str)
+                && !p.trim().is_empty()
+            {
+                return format!("{name} · {}", truncate_clean_label(p.trim(), 110));
+            }
+        }
+        for q_key in ["query", "pattern", "search", "url"] {
+            if let Some(q) = map.get(q_key).and_then(Value::as_str)
+                && !q.trim().is_empty()
+            {
+                return format!("{name} · {}", truncate_clean_label(q.trim(), 110));
+            }
+        }
+    }
+    for key in ["arguments", "input"] {
+        if let Some(Value::String(raw)) = body.get(key)
+            && !raw.trim().is_empty()
+        {
+            return format!("{name} · {}", truncate_clean_label(raw.trim(), 110));
+        }
+    }
+    name.to_owned()
+}
+
 fn summarize_tool_call_label(body: &Value) -> String {
     let name = body
         .get("name")
@@ -495,20 +636,27 @@ fn summarize_tool_call_label(body: &Value) -> String {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("tool");
-    let args_val = body.get("arguments");
-    let parsed_obj = match args_val {
-        Some(Value::Object(map)) => Some(Value::Object(map.clone())),
-        Some(Value::String(raw)) if raw.trim_start().starts_with('{') => {
-            serde_json::from_str::<Value>(raw).ok()
-        }
-        _ => None,
-    };
-    if let Some(Value::Object(ref map)) = parsed_obj {
-        for cmd_key in ["cmd", "command"] {
+    if let Some(map) = extract_tool_args_object(body) {
+        for cmd_key in ["cmd", "command", "CommandLine"] {
             if let Some(cmd) = map.get(cmd_key).and_then(Value::as_str)
                 && let Some(hint) = first_command_hint(cmd)
             {
                 return format!("{name} · {hint}");
+            }
+        }
+        for path_key in ["file_path", "path", "Path", "TargetFile"] {
+            if let Some(p) = map.get(path_key).and_then(Value::as_str) {
+                let base = p.trim().rsplit(['/', '\\']).next().unwrap_or(p.trim());
+                if !base.is_empty() {
+                    return format!("{name} · {}", truncate_clean_label(base, 48));
+                }
+            }
+        }
+        for q_key in ["query", "pattern"] {
+            if let Some(q) = map.get(q_key).and_then(Value::as_str)
+                && !q.trim().is_empty()
+            {
+                return format!("{name} · {}", truncate_clean_label(q.trim(), 48));
             }
         }
     }
@@ -537,6 +685,9 @@ struct CodexExtraFacts {
     usage: Option<Usage>,
     state: NodeState,
     subagent_label: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+    cwd: Option<String>,
 }
 
 fn scan_codex_rollout_extras(
@@ -559,6 +710,9 @@ fn scan_codex_rollout_extras(
     let mut turn_usages = Vec::<Usage>::new();
     let mut state = NodeState::Completed;
     let mut subagent_label = None;
+    let mut observed_model = None;
+    let mut observed_effort = None;
+    let mut observed_cwd = None;
     let wanted_turn = turn_id.map(str::trim).filter(|s| !s.is_empty());
 
     loop {
@@ -585,6 +739,14 @@ fn scan_codex_rollout_extras(
         match row.get("type").and_then(Value::as_str) {
             Some("session_meta") => {
                 let payload = &row["payload"];
+                if let Some(cwd) = payload
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    observed_cwd = Some(cwd.to_owned());
+                }
                 for key in ["agent_nickname", "agentNickname", "agent_role", "agentRole"] {
                     if let Some(role) = payload
                         .pointer(&format!("/source/subagent/thread_spawn/{key}"))
@@ -598,6 +760,36 @@ fn scan_codex_rollout_extras(
                             Some(format!("Subagent · {}", truncate_clean_label(role, 40)));
                         break;
                     }
+                }
+            }
+            Some("turn_context") => {
+                let payload = &row["payload"];
+                if let Some(m) = payload
+                    .get("model")
+                    .or_else(|| payload.pointer("/collaboration_mode/settings/model"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    observed_model = Some(m.to_owned());
+                }
+                if let Some(e) = payload
+                    .get("effort")
+                    .or_else(|| payload.get("reasoning_effort"))
+                    .or_else(|| payload.pointer("/collaboration_mode/settings/reasoning_effort"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    observed_effort = Some(e.to_owned());
+                }
+                if let Some(cwd) = payload
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    observed_cwd = Some(cwd.to_owned());
                 }
             }
             Some("event_msg") => {
@@ -665,6 +857,9 @@ fn scan_codex_rollout_extras(
         usage: (!sum.is_empty()).then_some(sum),
         state,
         subagent_label,
+        model: observed_model,
+        effort: observed_effort,
+        cwd: observed_cwd,
     })
 }
 
@@ -989,6 +1184,10 @@ impl HostArtifactOps {
                     largest_row,
                     child_sessions,
                     explicit_tools: Vec::new(),
+                    observed_model: extras.model,
+                    observed_effort: extras.effort,
+                    working_directory: extras.cwd,
+                    source_path: Some(root_path.to_string_lossy().into_owned()),
                 })
             }
             StoreDriver::Claude => {
@@ -1097,6 +1296,7 @@ impl HostArtifactOps {
                     }
                 }
 
+                let (claude_model, claude_cwd) = scan_jsonl_model_and_cwd(&root_path, bounds);
                 Ok(MaterializedSession {
                     all_records,
                     root_usage,
@@ -1105,6 +1305,10 @@ impl HostArtifactOps {
                     largest_row,
                     child_sessions,
                     explicit_tools: Vec::new(),
+                    observed_model: claude_model,
+                    observed_effort: None,
+                    working_directory: claude_cwd,
+                    source_path: Some(root_path.to_string_lossy().into_owned()),
                 })
             }
             StoreDriver::Factory => {
@@ -1144,6 +1348,7 @@ impl HostArtifactOps {
                     )
                     .map_err(map_artifact_error)?;
                 let (all_records, largest_row) = project_raw_records(&page.records, bounds)?;
+                let (factory_model, factory_cwd) = scan_jsonl_model_and_cwd(&root_path, bounds);
                 Ok(MaterializedSession {
                     all_records,
                     root_usage: sum_reported_tokens(&page.usage),
@@ -1152,6 +1357,10 @@ impl HostArtifactOps {
                     largest_row,
                     child_sessions: Vec::new(),
                     explicit_tools: Vec::new(),
+                    observed_model: factory_model,
+                    observed_effort: None,
+                    working_directory: factory_cwd,
+                    source_path: Some(root_path.to_string_lossy().into_owned()),
                 })
             }
             StoreDriver::Devin => {
@@ -1203,7 +1412,7 @@ impl HostArtifactOps {
 
                 let mut explicit_tools = Vec::new();
                 if let Ok(mut stmt) = conn.prepare(
-                    "SELECT substr(COALESCE(tool_call_json,''), 1, 4096), substr(COALESCE(tool_call_update_json,''), 1, 4096)
+                    "SELECT substr(COALESCE(tool_call_json,''), 1, 32768), substr(COALESCE(tool_call_update_json,''), 1, 65536)
                      FROM tool_call_state
                      WHERE session_id = ?1
                      ORDER BY rowid ASC
@@ -1217,28 +1426,45 @@ impl HostArtifactOps {
                     for (call_raw, update_raw) in rows.flatten() {
                         let call_val = serde_json::from_str::<Value>(&call_raw).ok();
                         let update_val = serde_json::from_str::<Value>(&update_raw).ok();
-                        let title = call_val
+                        let raw_title = call_val
                             .as_ref()
                             .and_then(|v| v.get("title").and_then(Value::as_str))
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
-                            .map(|s| truncate_clean_label(s, 72))
-                            .or_else(|| {
-                                update_val
-                                    .as_ref()
-                                    .and_then(|v| {
-                                        v.pointer("/_meta/cognition.ai~1inferenceToolName")
-                                            .and_then(Value::as_str)
-                                    })
-                                    .map(|name| format!("Tool · {}", truncate_clean_label(name, 32)))
+                            .map(str::to_owned);
+                        let tool_name = update_val
+                            .as_ref()
+                            .and_then(|v| {
+                                v.pointer("/_meta/cognition.ai~1inferenceToolName")
+                                    .and_then(Value::as_str)
                             })
                             .or_else(|| {
                                 call_val
                                     .as_ref()
                                     .and_then(|v| v.get("kind").and_then(Value::as_str))
-                                    .map(|kind| format!("Tool · {}", truncate_clean_label(kind, 32)))
                             })
-                            .unwrap_or_else(|| "Tool".to_owned());
+                            .unwrap_or("tool");
+                        let title = raw_title
+                            .as_deref()
+                            .map(|s| truncate_clean_label(s, 72))
+                            .unwrap_or_else(|| format!("Tool · {}", truncate_clean_label(tool_name, 32)));
+                        let plaintext_title = raw_title
+                            .clone()
+                            .unwrap_or_else(|| title.clone());
+                        let input = call_val
+                            .as_ref()
+                            .and_then(|v| v.get("rawInput"))
+                            .filter(|v| !v.is_null())
+                            .and_then(|v| serde_json::to_string_pretty(v).ok())
+                            .or_else(|| {
+                                call_val
+                                    .as_ref()
+                                    .and_then(|v| v.get("locations"))
+                                    .filter(|v| !v.is_null())
+                                    .and_then(|v| serde_json::to_string_pretty(v).ok())
+                            })
+                            .unwrap_or_else(|| plaintext_title.clone());
+                        let output = update_val.as_ref().and_then(extract_devin_tool_output);
                         let state = match update_val
                             .as_ref()
                             .and_then(|v| v.get("status").and_then(Value::as_str))
@@ -1249,13 +1475,38 @@ impl HostArtifactOps {
                             None => NodeState::Completed,
                         };
                         explicit_tools.push(ToolStepMaterialized {
-                            text: title.clone(),
+                            text: if let Some(ref out) = output {
+                                format!("{plaintext_title}\n{input}\n---\n{out}")
+                            } else {
+                                format!("{plaintext_title}\n{input}")
+                            },
                             label: title,
+                            plaintext_title,
+                            kind: tool_name.to_owned(),
+                            input,
+                            output,
                             state,
                             position: anchor_pos,
                         });
                     }
                 }
+
+                let devin_model = conn
+                    .query_row(
+                        "SELECT chat_message FROM message_nodes WHERE session_id = ?1 ORDER BY node_id DESC LIMIT 10",
+                        [session_id],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .ok()
+                    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                    .and_then(|v| {
+                        v.get("model")
+                            .or_else(|| v.get("model_id"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                    });
 
                 Ok(MaterializedSession {
                     all_records,
@@ -1265,6 +1516,10 @@ impl HostArtifactOps {
                     largest_row,
                     child_sessions,
                     explicit_tools,
+                    observed_model: devin_model,
+                    observed_effort: None,
+                    working_directory: None,
+                    source_path: None,
                 })
             }
             StoreDriver::OpenCode => {
@@ -1336,6 +1591,23 @@ impl HostArtifactOps {
                     }
                 }
 
+                let opencode_model = conn
+                    .query_row(
+                        "SELECT data FROM message WHERE session_id = ?1 ORDER BY time_created DESC LIMIT 1",
+                        [session_id],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .ok()
+                    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                    .and_then(|v| {
+                        v.get("modelID")
+                            .or_else(|| v.pointer("/model/modelID"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                    });
+
                 Ok(MaterializedSession {
                     all_records,
                     root_usage: sum_reported_tokens(&page.usage),
@@ -1344,6 +1616,10 @@ impl HostArtifactOps {
                     largest_row,
                     child_sessions,
                     explicit_tools: Vec::new(),
+                    observed_model: opencode_model,
+                    observed_effort: None,
+                    working_directory: None,
+                    source_path: None,
                 })
             }
         }
@@ -1546,6 +1822,138 @@ impl ArtifactOps for HostArtifactOps {
             data: nodes,
         })
     }
+
+    fn node_details(
+        &self,
+        scope: &ArtifactScope,
+        bounds: ReadBounds,
+    ) -> Result<Vec<(u64, ToolStepDetail)>, OperatorError> {
+        let m = self.materialize(&scope.session, Some(&scope.turn), bounds)?;
+        let slice = self.verified_slice(scope, &m)?;
+        let tool_steps = collect_tool_steps(scope, slice, &m.explicit_tools);
+        let mut details = Vec::new();
+        let mut next_id = 1u64;
+        for child in &m.child_sessions {
+            if next_id as usize >= bounds.nodes {
+                break;
+            }
+            let transcript = child
+                .records
+                .iter()
+                .map(|r| {
+                    let role = match r.kind {
+                        BodyKind::User => "[User]",
+                        BodyKind::Assistant => "[Assistant]",
+                        BodyKind::ToolCall => "[Tool Call]",
+                        BodyKind::ToolResult => "[Tool Result]",
+                    };
+                    format!("{role}\n{}", r.text)
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            details.push((
+                next_id,
+                ToolStepDetail {
+                    title: child
+                        .label
+                        .clone()
+                        .unwrap_or_else(|| "Subagent".to_owned()),
+                    kind: "subagent".to_owned(),
+                    input: String::new(),
+                    output: (!transcript.trim().is_empty()).then_some(transcript),
+                },
+            ));
+            next_id += 1;
+        }
+        for tool in &tool_steps {
+            if next_id as usize >= bounds.nodes {
+                break;
+            }
+            details.push((
+                next_id,
+                ToolStepDetail {
+                    title: tool.plaintext_title.clone(),
+                    kind: tool.kind.clone(),
+                    input: tool.input.clone(),
+                    output: tool.output.clone(),
+                },
+            ));
+            next_id += 1;
+        }
+        Ok(details)
+    }
+}
+
+fn scan_jsonl_model_and_cwd(path: &Path, bounds: ReadBounds) -> (Option<String>, Option<String>) {
+    let Ok(file) = File::open(path) else {
+        return (None, None);
+    };
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
+    let mut total = 0usize;
+    let mut model = None;
+    let mut cwd = None;
+    while let Ok(n) = reader.read_until(b'\n', &mut line) {
+        if n == 0 || n > bounds.row_bytes {
+            break;
+        }
+        total = total.saturating_add(n);
+        if total > bounds.bytes {
+            break;
+        }
+        if let Ok(row) = serde_json::from_slice::<Value>(&line) {
+            if let Some(m) = row
+                .pointer("/message/model")
+                .or_else(|| row.get("model"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != "<synthetic>")
+            {
+                model = Some(m.to_owned());
+            }
+            if let Some(c) = row
+                .get("cwd")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                cwd = Some(c.to_owned());
+            }
+        }
+        line.clear();
+    }
+    (model, cwd)
+}
+
+fn extract_devin_tool_output(update: &Value) -> Option<String> {
+    if let Some(raw_out) = update.get("rawOutput")
+        && !raw_out.is_null()
+    {
+        if let Some(s) = raw_out.as_str() {
+            if !s.trim().is_empty() {
+                return Some(s.to_owned());
+            }
+        } else if let Ok(pretty) = serde_json::to_string_pretty(raw_out) {
+            return Some(pretty);
+        }
+    }
+    if let Some(arr) = update.get("content").and_then(Value::as_array) {
+        let mut parts = Vec::new();
+        for item in arr {
+            if let Some(t) = item
+                .pointer("/content/text")
+                .or_else(|| item.get("text"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                parts.push(t.to_owned());
+            }
+        }
+        if !parts.is_empty() {
+            return Some(parts.join("\n"));
+        }
+    }
+    None
 }
 
 fn collect_tool_steps(
@@ -1559,6 +1967,10 @@ fn collect_tool_steps(
             .iter()
             .map(|t| ToolStepMaterialized {
                 label: t.label.clone(),
+                plaintext_title: t.plaintext_title.clone(),
+                kind: t.kind.clone(),
+                input: t.input.clone(),
+                output: t.output.clone(),
                 state: t.state,
                 position: t
                     .position
@@ -1571,8 +1983,23 @@ fn collect_tool_steps(
     let mut out = Vec::new();
     for (offset, (kind, text, raw_body)) in slice.iter().enumerate() {
         if *kind == BodyKind::ToolCall {
+            let name = raw_body
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("tool")
+                .to_owned();
+            let input = format_tool_plaintext_input(raw_body);
+            let output = slice
+                .get(offset + 1)
+                .filter(|(next_kind, _, _)| *next_kind == BodyKind::ToolResult)
+                .map(|(_, out_text, _)| out_text.clone())
+                .filter(|s| !s.trim().is_empty());
             out.push(ToolStepMaterialized {
                 label: summarize_tool_call_label(raw_body),
+                plaintext_title: summarize_tool_plaintext_title(raw_body),
+                kind: name,
+                input,
+                output,
                 state: NodeState::Completed,
                 position: scope.start + offset as u64,
                 text: text.clone(),
@@ -1607,6 +2034,7 @@ fn visible_value(kind: a4aa::artifact::ArtifactKind, value: &serde_json::Value) 
                 .unwrap_or_default();
             let arguments = map
                 .get("arguments")
+                .or_else(|| map.get("input"))
                 .map(|arguments| match arguments {
                     serde_json::Value::String(text) => text.clone(),
                     other => other.to_string(),

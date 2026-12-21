@@ -426,6 +426,7 @@ fn validate_owner_contract(connection: &Connection) -> StoreResult<()> {
                 | "room_blackboard_sections"
                 | "prism_runs"
                 | "prism_wakes"
+                | "prism_room_sessions"
         ) && !actual_tables.contains(table)
         {
             continue;
@@ -740,6 +741,8 @@ fn normalize_existing_groups(connection: &Connection) -> StoreResult<()> {
          )",
         params![DEFAULT_LOCAL_AGENT_GROUP_ID],
     )?;
+    connection.execute_batch(prism::TABLES)?;
+    prism::backfill_room_sessions(connection)?;
     Ok(())
 }
 

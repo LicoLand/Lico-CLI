@@ -518,6 +518,7 @@ pub(super) fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<ConversationSu
         archived: row.get::<_, i64>(2)? != 0,
         pinned: row.get::<_, i64>(3)? != 0,
         is_group: row.get::<_, i64>(4)? != 0,
+        prism_session_id: row.get(11).ok().flatten(),
         revision: row.get(5)?,
         updated_at_unix_ms: row.get(6)?,
         membership_count: row.get(7)?,
@@ -569,6 +570,9 @@ pub(super) fn event_from_row(row: &Row<'_>) -> rusqlite::Result<ConversationEven
         correlation_id: row.get(6)?,
         created_at_unix_ms: row.get(7)?,
         finalized: row.get::<_, i64>(8)? != 0,
+        runtime_model: None,
+        runtime_reasoning_effort: None,
+        runtime_permission_mode: None,
         parts: Vec::new(),
     })
 }

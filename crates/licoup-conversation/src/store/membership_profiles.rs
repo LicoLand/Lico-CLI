@@ -197,6 +197,9 @@ impl ConversationStore {
                     now,
                 )?;
             }
+            if is_group {
+                prism::ensure_room_session_in(&transaction, &id, now)?;
+            }
             if !members.is_empty() {
                 bump_revision(&transaction, &id, now)?;
             }
@@ -256,6 +259,9 @@ impl ConversationStore {
             )?;
             if owner.kind == PrincipalKind::Agent {
                 ensure_membership_profile_default(&transaction, &owner_membership_id, now)?;
+            }
+            if is_group {
+                prism::ensure_room_session_in(&transaction, id, now)?;
             }
             transaction.commit()?;
             self.get(id)
@@ -548,6 +554,12 @@ impl ConversationStore {
                     ProfileResponsibility::Assistant,
                     now,
                 )?;
+                prism::inherit_prism_assistant_profile_in(
+                    &transaction,
+                    conversation_id,
+                    next,
+                    now,
+                )?;
             }
             let changed = transaction.execute(
                 "UPDATE conversations
@@ -620,6 +632,7 @@ impl ConversationStore {
             if !active {
                 return Err(anyhow!("membership_not_found"));
             }
+            ensure_membership_profile_default(&transaction, membership_id, now_ms())?;
             let current: Option<ProfileIntent> = transaction
                 .query_row(
                     "SELECT revision, responsibility, required_capabilities,

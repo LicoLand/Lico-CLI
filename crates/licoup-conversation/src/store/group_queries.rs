@@ -349,6 +349,22 @@ fn move_group_rows(connection: &Connection, source: &str) -> StoreResult<()> {
             }
         }
     }
+    if table_exists(connection, "prism_room_sessions")? {
+        connection.execute(
+            "INSERT OR IGNORE INTO prism_room_sessions(
+               conversation_id, prism_session_id, handoff_mode, handoff_agent_id,
+               handoff_session_id, handoff_source_path, handoff_cwd, handoff_seq, updated_at
+             )
+             SELECT ?2, prism_session_id, handoff_mode, handoff_agent_id,
+                    handoff_session_id, handoff_source_path, handoff_cwd, handoff_seq, updated_at
+             FROM prism_room_sessions WHERE conversation_id=?1",
+            params![source, target],
+        )?;
+        connection.execute(
+            "DELETE FROM prism_room_sessions WHERE conversation_id=?1",
+            [source],
+        )?;
+    }
     connection.execute("DELETE FROM conversations WHERE id=?1", [source])?;
     Ok(())
 }
@@ -597,6 +613,7 @@ pub(super) fn ensure_default_local_group_inner(
     if membership_changed && !conversation_changed {
         bump_revision(&transaction, DEFAULT_LOCAL_AGENT_GROUP_ID, now)?;
     }
+    prism::ensure_room_session_in(&transaction, DEFAULT_LOCAL_AGENT_GROUP_ID, now)?;
     transaction.commit()?;
     self::get_inner(connection, DEFAULT_LOCAL_AGENT_GROUP_ID)
 }
@@ -817,7 +834,13 @@ pub(super) fn list_inner(
     connection: &impl CountedSqlite,
     include_archived: bool,
 ) -> StoreResult<Vec<ConversationSummary>> {
-    let mut statement = connection.prepare(
+    let has_prism_sessions = table_exists(connection, "prism_room_sessions")?;
+    let prism_expr = if has_prism_sessions {
+        "(SELECT prs.prism_session_id FROM prism_room_sessions prs WHERE prs.conversation_id=c.id)"
+    } else {
+        "NULL"
+    };
+    let sql = format!(
         "SELECT c.id, c.title, c.archived, c.pinned, c.is_group, c.revision, c.updated_at,
          (SELECT COUNT(*) FROM memberships m WHERE m.conversation_id=c.id AND m.status='active'),
          (SELECT COUNT(*) FROM events e WHERE e.conversation_id=c.id),
@@ -829,10 +852,12 @@ pub(super) fn list_inner(
          (SELECT EXISTS(SELECT 1 FROM memberships lm
            JOIN principals lp ON lp.id=lm.principal_id
            WHERE lm.conversation_id=c.id AND lm.status='active'
-             AND lp.kind='human' AND lm.access='owner'))
+             AND lp.kind='human' AND lm.access='owner')),
+         {prism_expr}
          FROM conversations c WHERE (?1=1 OR c.archived=0)
-         ORDER BY c.pinned DESC, c.updated_at DESC, c.id DESC",
-    )?;
+         ORDER BY c.pinned DESC, c.updated_at DESC, c.id DESC"
+    );
+    let mut statement = connection.prepare(&sql)?;
     let rows = statement.query_map(params![include_archived as i64], summary_from_row)?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(Into::into)

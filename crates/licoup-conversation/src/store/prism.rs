@@ -35,7 +35,271 @@ CREATE TABLE IF NOT EXISTS prism_wakes (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS prism_wake_queue ON prism_wakes(conversation_id,assistant_id,status,created_at);
+CREATE TABLE IF NOT EXISTS prism_room_sessions (
+  conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+  prism_session_id TEXT NOT NULL UNIQUE,
+  handoff_mode TEXT,
+  handoff_agent_id TEXT,
+  handoff_session_id TEXT,
+  handoff_source_path TEXT,
+  handoff_cwd TEXT,
+  handoff_seq INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+);
 ";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PrismHandoffState {
+    pub prism_session_id: String,
+    pub mode: Option<String>,
+    pub agent_id: Option<String>,
+    pub session_id: Option<String>,
+    pub source_path: Option<String>,
+    pub working_directory: Option<String>,
+    pub seq: i64,
+}
+
+pub fn new_prism_session_id() -> String {
+    format!("prism-{}", Uuid::new_v4().simple())
+}
+
+pub(super) fn read_prism_session_id_in(
+    db: &impl CountedSqlite,
+    room: &str,
+) -> StoreResult<Option<String>> {
+    if !table_exists(db, "prism_room_sessions")? {
+        return Ok(None);
+    }
+    db.query_row(
+        "SELECT prism_session_id FROM prism_room_sessions WHERE conversation_id=?1",
+        [room],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+pub(super) fn ensure_room_session_in(
+    db: &impl CountedSqlite,
+    room: &str,
+    now: i64,
+) -> StoreResult<String> {
+    if !table_exists(db, "prism_room_sessions")? {
+        return Ok(new_prism_session_id());
+    }
+    if let Some(existing) = read_prism_session_id_in(db, room)?
+        && existing.starts_with("prism-")
+        && existing.len() > 10
+    {
+        return Ok(existing);
+    }
+    let generated = new_prism_session_id();
+    db.execute(
+        "INSERT INTO prism_room_sessions(conversation_id, prism_session_id, handoff_seq, updated_at)
+         VALUES(?1, ?2, 0, ?3)
+         ON CONFLICT(conversation_id) DO UPDATE SET prism_session_id=excluded.prism_session_id, updated_at=excluded.updated_at",
+        params![room, generated, now],
+    )?;
+    Ok(generated)
+}
+
+pub(super) fn rotate_room_session_in(
+    db: &impl CountedSqlite,
+    room: &str,
+    now: i64,
+) -> StoreResult<String> {
+    let generated = new_prism_session_id();
+    if !table_exists(db, "prism_room_sessions")? {
+        return Ok(generated);
+    }
+    db.execute(
+        "INSERT INTO prism_room_sessions(
+           conversation_id, prism_session_id, handoff_mode, handoff_agent_id,
+           handoff_session_id, handoff_source_path, handoff_cwd, handoff_seq, updated_at
+         ) VALUES(?1, ?2, NULL, NULL, NULL, NULL, NULL, 0, ?3)
+         ON CONFLICT(conversation_id) DO UPDATE SET
+           prism_session_id=excluded.prism_session_id,
+           handoff_mode=NULL,
+           handoff_agent_id=NULL,
+           handoff_session_id=NULL,
+           handoff_source_path=NULL,
+           handoff_cwd=NULL,
+           handoff_seq=0,
+           updated_at=excluded.updated_at",
+        params![room, generated, now],
+    )?;
+    Ok(generated)
+}
+
+pub(super) fn backfill_room_sessions(db: &Connection) -> StoreResult<()> {
+    if table_exists(db, "prism_room_sessions")? {
+        let mut stmt = db.prepare(
+            "SELECT c.id FROM conversations c
+             LEFT JOIN prism_room_sessions prs ON prs.conversation_id=c.id
+             WHERE c.is_group=1 AND (prs.prism_session_id IS NULL OR prs.prism_session_id NOT GLOB 'prism-*')",
+        )?;
+        let missing: Vec<String> = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(stmt);
+        let now = now_ms();
+        for room in missing {
+            let _ = ensure_room_session_in(db, &room, now)?;
+        }
+    }
+    if table_exists(db, "prism_wakes")? && table_exists(db, "prism_runs")? {
+        db.execute(
+            "UPDATE prism_wakes SET status='obsolete'
+             WHERE status='pending' AND EXISTS (
+               SELECT 1 FROM prism_runs r
+               WHERE r.id=prism_wakes.run_id
+                 AND COALESCE(CASE WHEN json_valid(r.contract_json) THEN json_extract(r.contract_json,'$.notifyAssistant') END, 1) = 0
+             )",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn inherit_prism_assistant_profile_in(
+    db: &impl CountedSqlite,
+    conversation_id: &str,
+    membership_id: &str,
+    now: i64,
+) -> StoreResult<()> {
+    let Some(agent_id): Option<String> = db
+        .query_row(
+            "SELECT p.agent_id FROM memberships m
+             JOIN principals p ON p.id=m.principal_id
+             WHERE m.id=?1 AND m.conversation_id=?2 AND p.kind='agent'",
+            params![membership_id, conversation_id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten()
+    else {
+        return Ok(());
+    };
+    let current: Option<(Option<String>, Option<String>, Option<String>)> = db
+        .query_row(
+            "SELECT preferred_model, preferred_reasoning_effort, preferred_permission_mode
+             FROM membership_profiles WHERE membership_id=?1",
+            [membership_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((cur_model, cur_effort, cur_perm)) = current else {
+        return Ok(());
+    };
+    if cur_model.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+        return Ok(());
+    }
+    // 1. Check most recent explicit membership_profile for the same agent in any group/Prism room, then any conversation.
+    let mut inherited: Option<(Option<String>, Option<String>, Option<String>)> = db
+        .query_row(
+            "SELECT mp.preferred_model, mp.preferred_reasoning_effort, mp.preferred_permission_mode
+             FROM membership_profiles mp
+             JOIN memberships m ON m.id=mp.membership_id
+             JOIN principals p ON p.id=m.principal_id
+             JOIN conversations c ON c.id=m.conversation_id
+             WHERE p.agent_id=?1 AND mp.membership_id<>?2
+               AND mp.preferred_model IS NOT NULL AND trim(mp.preferred_model)<>''
+             ORDER BY c.is_group DESC, (mp.responsibility='assistant') DESC, mp.updated_at DESC
+             LIMIT 1",
+            params![agent_id, membership_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    // 2. Fallback to most recent conversation_dispatches request_payload for this agent.
+    if inherited.is_none()
+        && let Some(raw_req) = db
+            .query_row(
+                "SELECT cd.request_payload
+                 FROM conversation_dispatches cd
+                 JOIN memberships m ON m.id=cd.membership_id
+                 JOIN principals p ON p.id=m.principal_id
+                 WHERE p.agent_id=?1 AND cd.request_payload IS NOT NULL AND json_valid(cd.request_payload)
+                   AND COALESCE(trim(json_extract(cd.request_payload,'$.model')),'')<>''
+                 ORDER BY cd.updated_at DESC LIMIT 1",
+                [&agent_id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        && let Ok(val) = serde_json::from_str::<Value>(&raw_req)
+    {
+        let m = val
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let e = val
+            .get("reasoningEffort")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let p = val
+            .get("permissionMode")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if m.is_some() {
+            inherited = Some((m, e, p));
+        }
+    }
+    // 3. Fallback to most recent prism_runs contract_json for this agent.
+    if inherited.is_none()
+        && table_exists(db, "prism_runs")?
+        && let Some(raw_contract) = db
+            .query_row(
+                "SELECT contract_json FROM prism_runs
+                 WHERE agent_id=?1 AND contract_json IS NOT NULL AND json_valid(contract_json)
+                   AND COALESCE(trim(json_extract(contract_json,'$.model')),'')<>''
+                 ORDER BY updated_at DESC LIMIT 1",
+                [&agent_id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        && let Ok(val) = serde_json::from_str::<Value>(&raw_contract)
+    {
+        let m = val
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let e = val
+            .get("reasoningEffort")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if m.is_some() {
+            inherited = Some((m, e, None));
+        }
+    }
+    if let Some((inh_model, inh_effort, inh_perm)) = inherited {
+        let next_effort = cur_effort
+            .filter(|s| !s.trim().is_empty())
+            .or(inh_effort);
+        let next_perm = cur_perm
+            .filter(|s| !s.trim().is_empty())
+            .or(inh_perm);
+        db.execute(
+            "UPDATE membership_profiles
+             SET preferred_model=?2,
+                 preferred_reasoning_effort=COALESCE(?3, preferred_reasoning_effort),
+                 preferred_permission_mode=COALESCE(?4, preferred_permission_mode),
+                 revision=revision+1,
+                 updated_at=?5
+             WHERE membership_id=?1",
+            params![membership_id, inh_model, next_effort, next_perm, now],
+        )?;
+    }
+    Ok(())
+}
 
 pub(super) fn refuse_active(db: &impl CountedSqlite, room: &str) -> StoreResult<()> {
     if table_exists(db, "prism_runs")? {
@@ -223,6 +487,292 @@ fn existing(
 }
 
 impl ConversationStore {
+    pub fn resolve_conversation_id(&self, id: &str) -> StoreResult<String> {
+        let trimmed = id.trim();
+        if !trimmed.starts_with("prism-") {
+            return Ok(trimmed.to_owned());
+        }
+        self.with_connection(|db| {
+            let direct: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1)",
+                [trimmed],
+                |r| r.get(0),
+            )?;
+            if direct || !table_exists(db, "prism_room_sessions")? {
+                return Ok(trimmed.to_owned());
+            }
+            let mapped: Option<String> = db
+                .query_row(
+                    "SELECT conversation_id FROM prism_room_sessions WHERE prism_session_id=?1",
+                    [trimmed],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(mapped.unwrap_or_else(|| trimmed.to_owned()))
+        })
+    }
+
+    pub fn prism_handoff_state(&self, room: &str) -> StoreResult<Option<PrismHandoffState>> {
+        self.with_connection(|db| {
+            if !table_exists(db, "prism_room_sessions")? {
+                return Ok(None);
+            }
+            db.query_row(
+                "SELECT prism_session_id, handoff_mode, handoff_agent_id, handoff_session_id,
+                        handoff_source_path, handoff_cwd, handoff_seq
+                 FROM prism_room_sessions WHERE conversation_id=?1",
+                [room],
+                |r| {
+                    Ok(PrismHandoffState {
+                        prism_session_id: r.get(0)?,
+                        mode: r.get(1)?,
+                        agent_id: r.get(2)?,
+                        session_id: r.get(3)?,
+                        source_path: r.get(4)?,
+                        working_directory: r.get(5)?,
+                        seq: r.get(6)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Into::into)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_prism_external_caller(
+        &self,
+        room: &str,
+        caller_agent: Option<(&str, &str)>,
+        caller_session_id: Option<&str>,
+        source_path: Option<&str>,
+        working_directory: Option<&str>,
+        probed_model: Option<&str>,
+        probed_effort: Option<&str>,
+        probed_permission: Option<&str>,
+        resumable: bool,
+    ) -> StoreResult<Value> {
+        let now = now_ms();
+        self.with_connection(|db| {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            ensure_conversation(&tx, room)?;
+            let prism_id = ensure_room_session_in(&tx, room, now)?;
+            let latest_seq: i64 = tx.query_row(
+                "SELECT COALESCE(MAX(sequence), 0) FROM events WHERE conversation_id=?1",
+                [room],
+                |r| r.get(0),
+            )?;
+            let current_assistant: Option<(String, Option<String>)> = tx
+                .query_row(
+                    "SELECT c.assistant_membership_id, p.agent_id
+                     FROM conversations c
+                     LEFT JOIN memberships m ON m.id=c.assistant_membership_id AND m.status='active'
+                     LEFT JOIN principals p ON p.id=m.principal_id
+                     WHERE c.id=?1",
+                    [room],
+                    |r| {
+                        Ok((
+                            r.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                            r.get::<_, Option<String>>(1)?,
+                        ))
+                    },
+                )
+                .optional()?
+                .filter(|(mid, _)| !mid.is_empty());
+
+            if resumable
+                && let (Some((agent_id, display_name)), Some(session_id)) = (
+                    caller_agent,
+                    caller_session_id.map(str::trim).filter(|s| !s.is_empty()),
+                )
+            {
+                let principal = Principal {
+                    id: format!("agent:{agent_id}"),
+                    kind: PrincipalKind::Agent,
+                    display_name: display_name.to_owned(),
+                    agent_id: Some(agent_id.to_owned()),
+                    created_at_unix_ms: now,
+                };
+                let seat = Self::admit_specialist_in(
+                    &tx,
+                    room,
+                    None,
+                    &principal,
+                    &ProfileIntentUpdate::default(),
+                    working_directory,
+                )?;
+                ensure_membership_profile_default(&tx, &seat, now)?;
+                let adopt_as_assistant = match &current_assistant {
+                    None => true,
+                    Some((_, Some(cur_agent))) if cur_agent.eq_ignore_ascii_case(agent_id) => true,
+                    Some(_) => true,
+                };
+                if adopt_as_assistant {
+                    if let Some((prev_id, _)) = &current_assistant
+                        && prev_id != &seat
+                    {
+                        set_profile_responsibility(&tx, prev_id, ProfileResponsibility::Member, now)?;
+                    }
+                    set_profile_responsibility(&tx, &seat, ProfileResponsibility::Assistant, now)?;
+                    tx.execute(
+                        "UPDATE conversations SET assistant_membership_id=?2, revision=revision+1, updated_at=?3 WHERE id=?1",
+                        params![room, seat, now],
+                    )?;
+                }
+                if probed_model.is_some() || probed_effort.is_some() || probed_permission.is_some() {
+                    tx.execute(
+                        "UPDATE membership_profiles
+                         SET preferred_model=COALESCE(?2, preferred_model),
+                             preferred_reasoning_effort=COALESCE(?3, preferred_reasoning_effort),
+                             preferred_permission_mode=COALESCE(?4, preferred_permission_mode),
+                             revision=revision+1,
+                             updated_at=?5
+                         WHERE membership_id=?1",
+                        params![seat, probed_model, probed_effort, probed_permission, now],
+                    )?;
+                }
+                inherit_prism_assistant_profile_in(&tx, room, &seat, now)?;
+                native_sessions::record_native_session(&tx, room, &seat, session_id)?;
+                tx.execute(
+                    "INSERT INTO runtime_bindings(
+                       id, conversation_id, membership_id, lane, availability, safe_reason,
+                       runtime_session_id, runtime_conversation_path, working_directory
+                     ) VALUES (?1, ?2, ?3, 'conversation', 'available', NULL, ?4, ?5, ?6)
+                     ON CONFLICT(conversation_id, membership_id, lane) DO UPDATE SET
+                       availability='available', safe_reason=NULL,
+                       runtime_session_id=excluded.runtime_session_id,
+                       runtime_conversation_path=COALESCE(excluded.runtime_conversation_path, runtime_bindings.runtime_conversation_path),
+                       working_directory=COALESCE(excluded.working_directory, runtime_bindings.working_directory)",
+                    params![new_id("runtime"), room, seat, session_id, source_path, working_directory],
+                )?;
+                tx.execute(
+                    "UPDATE prism_room_sessions
+                     SET handoff_mode='bound',
+                         handoff_agent_id=?2,
+                         handoff_session_id=?3,
+                         handoff_source_path=?4,
+                         handoff_cwd=?5,
+                         handoff_seq=?6,
+                         updated_at=?7
+                     WHERE conversation_id=?1",
+                    params![room, agent_id, session_id, source_path, working_directory, latest_seq, now],
+                )?;
+                tx.commit()?;
+                return Ok(json!({
+                    "prismSessionId": prism_id,
+                    "mode": "bound",
+                    "agentId": agent_id,
+                    "membershipId": seat,
+                }));
+            }
+
+            // Anonymous caller or unresumable external caller: allow the operation,
+            // retire any stale Assistant native session binding so the next GUI turn
+            // opens a clean fresh conversation carrying prior room context forward.
+            if let Some((assistant_seat, _)) = &current_assistant {
+                tx.execute(
+                    "DELETE FROM runtime_bindings WHERE conversation_id=?1 AND membership_id=?2 AND lane='conversation'",
+                    params![room, assistant_seat],
+                )?;
+                inherit_prism_assistant_profile_in(&tx, room, assistant_seat, now)?;
+            }
+            let current_mode: Option<(Option<String>, i64)> = tx
+                .query_row(
+                    "SELECT handoff_mode, handoff_seq FROM prism_room_sessions WHERE conversation_id=?1",
+                    [room],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let watermark = match current_mode {
+                Some((Some(ref m), seq)) if m == "anonymous" => seq,
+                _ => latest_seq,
+            };
+            tx.execute(
+                "UPDATE prism_room_sessions
+                 SET handoff_mode='anonymous',
+                     handoff_agent_id=?2,
+                     handoff_session_id=NULL,
+                     handoff_source_path=NULL,
+                     handoff_cwd=NULL,
+                     handoff_seq=?3,
+                     updated_at=?4
+                 WHERE conversation_id=?1",
+                params![
+                    room,
+                    caller_agent.map(|(id, _)| id),
+                    watermark,
+                    now,
+                ],
+            )?;
+            tx.commit()?;
+            Ok(json!({
+                "prismSessionId": prism_id,
+                "mode": "anonymous",
+            }))
+        })
+    }
+
+    pub fn clear_prism_assistant_binding(&self, room: &str, membership_id: &str) -> StoreResult<()> {
+        let now = now_ms();
+        self.with_connection(|db| {
+            db.execute(
+                "DELETE FROM runtime_bindings WHERE conversation_id=?1 AND membership_id=?2 AND lane='conversation'",
+                params![room, membership_id],
+            )?;
+            if table_exists(db, "prism_room_sessions")? {
+                db.execute(
+                    "UPDATE prism_room_sessions
+                     SET handoff_mode='anonymous', handoff_session_id=NULL, updated_at=?2
+                     WHERE conversation_id=?1",
+                    params![room, now],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn mark_prism_handoff_bridged(&self, room: &str) -> StoreResult<()> {
+        let now = now_ms();
+        self.with_connection(|db| {
+            if !table_exists(db, "prism_room_sessions")? {
+                return Ok(());
+            }
+            let latest_seq: i64 = db.query_row(
+                "SELECT COALESCE(MAX(sequence), 0) FROM events WHERE conversation_id=?1",
+                [room],
+                |r| r.get(0),
+            )?;
+            db.execute(
+                "UPDATE prism_room_sessions
+                 SET handoff_mode=CASE WHEN handoff_mode='anonymous' THEN NULL ELSE handoff_mode END,
+                     handoff_seq=?2,
+                     updated_at=?3
+                 WHERE conversation_id=?1",
+                params![room, latest_seq, now],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn ensure_prism_assistant_inherited(&self, room: &str) -> StoreResult<()> {
+        let now = now_ms();
+        self.with_connection(|db| {
+            let assistant: Option<String> = db
+                .query_row(
+                    "SELECT assistant_membership_id FROM conversations WHERE id=?1 AND is_group=1",
+                    [room],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .flatten();
+            if let Some(seat) = assistant {
+                ensure_membership_profile_default(db, &seat, now)?;
+                inherit_prism_assistant_profile_in(db, room, &seat, now)?;
+            }
+            Ok(())
+        })
+    }
+
     pub fn prism_actor_scope(
         &self,
         room: &str,
@@ -619,7 +1169,7 @@ fn settle(tx: &Connection, end: &PrismTerminal<'_>) -> StoreResult<Option<String
         false,
         now,
     )?;
-    tx.execute("INSERT INTO prism_wakes(run_id,conversation_id,assistant_id,designation_epoch,source_event_id,status,created_at) SELECT id,conversation_id,assistant_id,designation_epoch,result_event_id,'pending',?2 FROM prism_runs WHERE id=?1 AND mode='async' AND dry_run=0",params![id,now])?;
+    tx.execute("INSERT INTO prism_wakes(run_id,conversation_id,assistant_id,designation_epoch,source_event_id,status,created_at) SELECT id,conversation_id,assistant_id,designation_epoch,result_event_id,'pending',?2 FROM prism_runs WHERE id=?1 AND mode='async' AND dry_run=0 AND COALESCE(CASE WHEN json_valid(contract_json) THEN json_extract(contract_json,'$.notifyAssistant') END, 1) != 0",params![id,now])?;
     Ok(Some(event))
 }
 #[cfg(test)]

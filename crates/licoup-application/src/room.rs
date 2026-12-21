@@ -223,7 +223,13 @@ pub const CAPABILITIES: &[RoomCapability] = &[
         name: "lico_prism_sandbox_promote",
         effect: true,
         description: "Apply the checked, in-scope patch from a worktree to its original checkout.",
-        fields: &[("conversationId", Text), ("sandboxId", Text)],
+        fields: &[
+            ("conversationId", Text),
+            ("sandboxId", Text),
+            ("callerAgentId", Text),
+            ("callerSessionId", Text),
+            ("callerConversationId", Text),
+        ],
         required: &["sandboxId"],
     },
     RoomCapability {
@@ -256,6 +262,9 @@ pub const CAPABILITIES: &[RoomCapability] = &[
             ("clear", Flag),
             ("expectedRevision", Timeout),
             ("authorMembershipId", Text),
+            ("callerAgentId", Text),
+            ("callerSessionId", Text),
+            ("callerConversationId", Text),
         ],
         required: &["conversationId"],
     },
@@ -272,6 +281,9 @@ pub const CAPABILITIES: &[RoomCapability] = &[
             ("remove", Flag),
             ("expectedSectionRevision", Timeout),
             ("expectedRevision", Timeout),
+            ("callerAgentId", Text),
+            ("callerSessionId", Text),
+            ("callerConversationId", Text),
         ],
         required: &["conversationId", "key"],
     },
@@ -378,6 +390,12 @@ pub const fn with_room_names<const N: usize>(base: &[&'static str]) -> [&'static
     names
 }
 
+const CALLER_FIELDS: &[(&str, Field)] = &[
+    ("callerAgentId", Text),
+    ("callerSessionId", Text),
+    ("callerConversationId", Text),
+];
+
 impl RoomCapability {
     pub fn by_action(action: &str) -> Option<&'static Self> {
         CAPABILITIES.iter().find(|op| op.action == action)
@@ -395,6 +413,7 @@ impl RoomCapability {
                 }
                 self.fields
                     .iter()
+                    .chain(CALLER_FIELDS.iter())
                     .any(|(field, kind)| key == field && kind.accepts(value))
             })
             && match self.operation {
@@ -439,6 +458,7 @@ impl RoomCapability {
         let properties: Map<_, _> = self
             .fields
             .iter()
+            .chain(CALLER_FIELDS.iter())
             .map(|(name, kind)| ((*name).to_owned(), kind.schema()))
             .collect();
         json!({"name":self.name,"description":self.description,

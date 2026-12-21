@@ -22,6 +22,12 @@ pub(super) fn execute(
     runtime: Option<&Arc<dyn runs::PrismRuntime>>,
 ) -> Result<Value> {
     use RoomOperation::*;
+    if let Some(raw_room) = request.get("conversationId").and_then(Value::as_str)
+        && raw_room.starts_with("prism-")
+        && let Ok(resolved) = store.resolve_conversation_id(raw_room)
+    {
+        request["conversationId"] = Value::String(resolved);
+    }
     let actor = if request["action"] == "conversation.room.mcp" {
         ensure!(
             runtime.is_some(),
@@ -71,6 +77,14 @@ pub(super) fn execute(
         .ok_or_else(|| anyhow!("invalid_request"))?;
     ensure!(capability.accepts(object, true), "invalid_request");
     let operation = capability.operation;
+    if matches!(actor, PrismActor::Owner)
+        && matches!(
+            operation,
+            Summon | BlackboardWrite | BlackboardPatch | Promote
+        )
+    {
+        let _ = record_owner_caller_handoff(store, object);
+    }
     let mut author = None;
     let mut delegated = None;
     if let PrismActor::Member {
@@ -159,6 +173,9 @@ pub(super) fn execute(
         BlackboardPatch => {
             let mut patch = object.clone();
             patch.remove("action");
+            patch.remove("callerAgentId");
+            patch.remove("callerSessionId");
+            patch.remove("callerConversationId");
             let mut patch: SectionPatch = serde_json::from_value(Value::Object(patch))?;
             patch.author_membership_id = author;
             patch.delegated_run_id = delegated;
@@ -263,12 +280,239 @@ fn default_display_name(agent_id: &str) -> String {
         "codex" => "Codex".to_owned(),
         "claude-code" => "Claude Code".to_owned(),
         "antigravity" => "Antigravity".to_owned(),
+        "devin" => "Devin".to_owned(),
+        "factory" => "Factory".to_owned(),
         "opencode" => "OpenCode".to_owned(),
         "pi" => "Pi Agent".to_owned(),
         "kimi-code" => "Kimi Code".to_owned(),
         "kilo-code" => "Kilo Code".to_owned(),
         other => other.to_owned(),
     }
+}
+
+pub(super) fn probe_external_caller_session(
+    store: &ConversationStore,
+    agent_id: &str,
+    session_id: &str,
+) -> licoup_a4aa_bridge::prism_artifacts::NativeSessionFacts {
+    if let Some(facts) =
+        licoup_a4aa_bridge::prism_artifacts::inspect_native_session_facts(agent_id, session_id, None)
+    {
+        return facts;
+    }
+    // Also check if this exact (agent_id, session_id) is already a known native session
+    // recorded by LicoUp's own runtime dispatch for an A4AA-backed adapter.
+    if licoup_a4aa_bridge::card_for(agent_id).is_some()
+        && let Ok(refs) = store.list(true)
+    {
+        for summary in refs {
+            if let Ok(native_refs) = store.native_session_references(&summary.id)
+                && native_refs
+                    .iter()
+                    .any(|r| r.agent_id == agent_id && r.native_session_id == session_id)
+            {
+                return licoup_a4aa_bridge::prism_artifacts::NativeSessionFacts {
+                    exists: true,
+                    resumable: true,
+                    ..Default::default()
+                };
+            }
+        }
+    }
+    licoup_a4aa_bridge::prism_artifacts::NativeSessionFacts::default()
+}
+
+pub(super) fn record_owner_caller_handoff(
+    store: &ConversationStore,
+    object: &Map<String, Value>,
+) -> Result<Option<Value>> {
+    let Some(room) = optional_str(object, "conversationId") else {
+        return Ok(None);
+    };
+    let caller_agent = optional_str(object, "callerAgentId");
+    let caller_session = optional_str(object, "callerSessionId")
+        .or_else(|| optional_str(object, "callerConversationId"));
+    if let (Some(agent_id), Some(session_id)) = (caller_agent, caller_session) {
+        let facts = probe_external_caller_session(store, agent_id, session_id);
+        let display = default_display_name(agent_id);
+        let outcome = store.record_prism_external_caller(
+            room,
+            Some((agent_id, &display)),
+            Some(session_id),
+            facts.source_path.as_deref(),
+            facts
+                .working_directory
+                .as_deref()
+                .or_else(|| optional_str(object, "workingDirectory")),
+            facts.model.as_deref(),
+            facts.reasoning_effort.as_deref(),
+            None,
+            facts.exists && facts.resumable,
+        )?;
+        return Ok(Some(outcome));
+    }
+    let display_pair = caller_agent.map(|id| (id, default_display_name(id)));
+    let outcome = store.record_prism_external_caller(
+        room,
+        display_pair.as_ref().map(|(id, name)| (*id, name.as_str())),
+        None,
+        None,
+        optional_str(object, "workingDirectory"),
+        None,
+        None,
+        None,
+        false,
+    )?;
+    Ok(Some(outcome))
+}
+
+pub(super) fn reconcile_prism_assistant_turn(
+    store: &ConversationStore,
+    conversation_id: &str,
+    membership_id: &str,
+    agent_id: &str,
+) -> Result<Option<String>> {
+    let conv = store.get(conversation_id)?;
+    if !conv.is_group {
+        return Ok(None);
+    }
+    let handoff = store.prism_handoff_state(conversation_id)?;
+    if let Some(ref state) = handoff {
+        match state.mode.as_deref() {
+            Some("bound") => {
+                let target_agent = state.agent_id.as_deref().unwrap_or(agent_id);
+                let target_session = state.session_id.as_deref().unwrap_or_default();
+                let probed = if target_agent.eq_ignore_ascii_case(agent_id)
+                    && !target_session.trim().is_empty()
+                {
+                    probe_external_caller_session(store, agent_id, target_session)
+                } else {
+                    Default::default()
+                };
+                if probed.exists && probed.resumable {
+                    let delta = compose_prism_prior_context(store, conversation_id, state.seq)?;
+                    let _ = store.mark_prism_handoff_bridged(conversation_id);
+                    return Ok(delta);
+                }
+                // Probe failed or Assistant switched to a different Agent: start a clean
+                // native conversation and carry prior room context forward.
+                store.clear_prism_assistant_binding(conversation_id, membership_id)?;
+                let full = compose_prism_prior_context(store, conversation_id, 0)?;
+                let _ = store.mark_prism_handoff_bridged(conversation_id);
+                return Ok(full);
+            }
+            Some("anonymous") => {
+                store.clear_prism_assistant_binding(conversation_id, membership_id)?;
+                let full = compose_prism_prior_context(store, conversation_id, 0)?;
+                let _ = store.mark_prism_handoff_bridged(conversation_id);
+                return Ok(full);
+            }
+            _ => {}
+        }
+    }
+    // Even without an explicit handoff marker, include any specialist workcards
+    // settled after this Assistant membership's most recent message in the room.
+    let events = store.page_events(conversation_id, None, 100)?.events;
+    let last_assistant_seq = events
+        .iter()
+        .rev()
+        .find(|e| {
+            e.kind == EventKind::Message
+                && e.author_membership_id.as_deref() == Some(membership_id)
+                && e.finalized
+        })
+        .map(|e| e.sequence)
+        .unwrap_or(0);
+    compose_prism_prior_context(store, conversation_id, last_assistant_seq)
+}
+
+fn compose_prism_prior_context(
+    store: &ConversationStore,
+    conversation_id: &str,
+    after_seq: i64,
+) -> Result<Option<String>> {
+    let conv = store.get(conversation_id)?;
+    let member_names: std::collections::HashMap<String, String> = conv
+        .memberships
+        .into_iter()
+        .map(|m| (m.id, m.principal.display_name))
+        .collect();
+    let page = store.page_events(
+        conversation_id,
+        (after_seq > 0).then_some(after_seq),
+        60,
+    )?;
+    let mut lines = Vec::new();
+    let mut total_bytes = 0usize;
+    for ev in page.events {
+        if !ev.finalized || ev.kind != EventKind::Message {
+            continue;
+        }
+        let mut meta_obj = None;
+        let mut text_buf = String::new();
+        for p in &ev.parts {
+            match p.kind {
+                EventPartKind::Metadata => {
+                    if meta_obj.is_none()
+                        && let Ok(v) = serde_json::from_str::<Value>(&p.content)
+                        && v.get("kind").and_then(Value::as_str).is_some_and(|k| k.starts_with("dynamic-room."))
+                    {
+                        meta_obj = Some(v);
+                    }
+                }
+                EventPartKind::Text => {
+                    text_buf.push_str(&p.content);
+                }
+                _ => {}
+            }
+        }
+        let trimmed = text_buf.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let speaker = if let Some(ref m) = meta_obj {
+            let label = m
+                .get("displayName")
+                .or_else(|| m.get("agentId"))
+                .and_then(Value::as_str)
+                .unwrap_or("Specialist");
+            let model = m
+                .get("model")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty());
+            match model {
+                Some(mod_name) => format!("[Specialist {label} ({mod_name})]"),
+                None => format!("[Specialist {label}]"),
+            }
+        } else if let Some(ref author_id) = ev.author_membership_id {
+            let name = member_names
+                .get(author_id)
+                .map(String::as_str)
+                .unwrap_or("Participant");
+            format!("[{name}]")
+        } else {
+            "[Room]".to_owned()
+        };
+        let excerpt: String = if trimmed.len() <= 1600 {
+            trimmed.to_owned()
+        } else {
+            let cut = trimmed.floor_char_boundary(1600);
+            format!("{}…", &trimmed[..cut])
+        };
+        let entry = format!("{speaker}: {excerpt}");
+        total_bytes = total_bytes.saturating_add(entry.len());
+        lines.push(entry);
+        if total_bytes >= 16_000 {
+            break;
+        }
+    }
+    if lines.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "## Prior Prism Room Context\nThe following room activity occurred prior to this turn:\n\n{}",
+        lines.join("\n\n")
+    )))
 }
 
 pub(super) fn post_targets(raw: Option<&Value>) -> Result<Vec<(Principal, ProfileIntentUpdate)>> {
