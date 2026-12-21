@@ -451,8 +451,8 @@ mod tests {
                 licoup_application::room::RoomCapability::by_name(entry["name"].as_str()?)
             })
             .collect::<Vec<_>>();
-        assert_eq!(rooms.len(), 13);
-        assert_eq!(rooms.iter().filter(|room| !room.effect).count(), 6);
+        assert_eq!(rooms.len(), 16);
+        assert_eq!(rooms.iter().filter(|room| !room.effect).count(), 8);
         assert_eq!(
             catalog
                 .iter()

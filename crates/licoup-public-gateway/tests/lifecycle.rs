@@ -148,7 +148,7 @@ fn gateway_registers_and_routes_the_complete_room_catalog() {
         json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}),
     );
     let published = listed["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 13);
+    assert_eq!(tools.len(), 16);
     assert_eq!(published.len(), 5 + tools.len());
     for tool in tools {
         assert!(

@@ -46,7 +46,7 @@ fn execute_request(id: &str, args: &[&str]) -> Value {
 #[test]
 fn blocked_scan_quota_and_key_migration_leave_the_same_rpc_frame_loop_responsive() {
     for request in [
-        execute_request("blocked", &["targets", "scan"]),
+        execute_request("blocked", &["resource-usage", "scan"]),
         execute_request("blocked", &["provider-quota", "snapshot", "--json"]),
         execute_request("blocked", &["llm-gateway", "credentials", "migrate"]),
     ] {
@@ -57,7 +57,7 @@ fn blocked_scan_quota_and_key_migration_leave_the_same_rpc_frame_loop_responsive
         let worker_executor: Arc<Executor> = Arc::new(move |command| {
             assert!(matches!(
                 command.path(),
-                ["targets", "scan"]
+                ["resource-usage", "scan"]
                     | ["provider-quota", "snapshot"]
                     | ["llm-gateway", "credentials", "migrate"]
             ));
