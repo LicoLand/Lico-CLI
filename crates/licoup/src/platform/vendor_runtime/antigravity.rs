@@ -2057,10 +2057,7 @@ fn execute_desktop_hub_turn(
                     #[cfg(unix)]
                     if val.get("tool_calls").is_some() || val.get("thinking").is_some() {
                         turn_event_emit::emit_agent_processing(
-                            session_id,
-                            &turn_id,
-                            "activity",
-                            None,
+                            session_id, &turn_id, "activity", None,
                         );
                     }
                     if let Some(content) = val
@@ -2106,7 +2103,8 @@ fn execute_desktop_hub_turn(
     }
 
     let output = latest_content.unwrap_or_default();
-    let transitions = super::wire_steps_to_transitions(cli_protocol::completed_transitions(&output));
+    let transitions =
+        super::wire_steps_to_transitions(cli_protocol::completed_transitions(&output));
     #[cfg(unix)]
     {
         if !output.is_empty() {

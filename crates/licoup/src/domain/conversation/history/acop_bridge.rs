@@ -66,7 +66,12 @@ pub(crate) fn sessions_from_store(
         && path
             .extension()
             .and_then(|e| e.to_str())
-            .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "db" | "sqlite" | "sqlite3"))
+            .is_some_and(|ext| {
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "db" | "sqlite" | "sqlite3"
+                )
+            })
         && let Some(hermes_sessions) =
             decode_hermes_sqlite_store(path, source_kind, metadata, scan_config)
     {
@@ -784,7 +789,10 @@ fn hermes_epoch_to_rfc3339(ts: f64) -> Option<String> {
     let nanos = (ts * 1_000_000_000.0) as i128;
     time::OffsetDateTime::from_unix_timestamp_nanos(nanos)
         .ok()
-        .and_then(|dt| dt.format(&time::format_description::well_known::Rfc3339).ok())
+        .and_then(|dt| {
+            dt.format(&time::format_description::well_known::Rfc3339)
+                .ok()
+        })
 }
 
 fn decode_hermes_sqlite_store(
@@ -885,8 +893,10 @@ fn decode_hermes_sqlite_store(
         opt_s("parent_session_id"),
         placeholders,
     );
-    let params_refs: Vec<&dyn rusqlite::ToSql> =
-        target_ids.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+    let params_refs: Vec<&dyn rusqlite::ToSql> = target_ids
+        .iter()
+        .map(|s| s as &dyn rusqlite::ToSql)
+        .collect();
     let mut meta_by_id = BTreeMap::<String, HermesSessionMeta>::new();
     let mut s_stmt = conn.prepare(&session_sql).ok()?;
     let s_rows = s_stmt
@@ -1051,10 +1061,7 @@ fn decode_hermes_sqlite_store(
                     && let Ok(Value::Array(calls)) = serde_json::from_str::<Value>(raw_calls)
                 {
                     for call in calls {
-                        let cid = call
-                            .get("id")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default();
+                        let cid = call.get("id").and_then(Value::as_str).unwrap_or_default();
                         let cname = call
                             .get("function")
                             .and_then(|f| f.get("name"))

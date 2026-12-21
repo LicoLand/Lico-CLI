@@ -339,10 +339,7 @@ pub(crate) fn parse_grok_session(
                 }
                 if let Some(calls) = record.get("tool_calls").and_then(Value::as_array) {
                     for call in calls {
-                        let call_id = call
-                            .get("id")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default();
+                        let call_id = call.get("id").and_then(Value::as_str).unwrap_or_default();
                         let name = call
                             .get("function")
                             .and_then(|f| f.get("name"))
@@ -606,7 +603,11 @@ pub(crate) fn parse_command_code_session(
         let Ok(record) = serde_json::from_str::<Value>(trimmed) else {
             continue;
         };
-        match record.get("type").and_then(Value::as_str).unwrap_or_default() {
+        match record
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+        {
             "model_change" => {
                 if let Some(m) = record
                     .get("model")
@@ -702,16 +703,11 @@ pub(crate) fn parse_command_code_session(
                                     }
                                 }
                                 "tool_use" => {
-                                    let call_id = block
-                                        .get("id")
-                                        .and_then(Value::as_str)
-                                        .unwrap_or_default();
-                                    let name = block
-                                        .get("name")
-                                        .and_then(Value::as_str)
-                                        .unwrap_or("tool");
-                                    let input =
-                                        block.get("input").cloned().unwrap_or(Value::Null);
+                                    let call_id =
+                                        block.get("id").and_then(Value::as_str).unwrap_or_default();
+                                    let name =
+                                        block.get("name").and_then(Value::as_str).unwrap_or("tool");
+                                    let input = block.get("input").cloned().unwrap_or(Value::Null);
                                     messages.push(structured_history_message(
                                         HistoryAdapter::CommandCode,
                                         path,

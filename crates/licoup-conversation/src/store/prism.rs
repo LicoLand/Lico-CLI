@@ -281,12 +281,8 @@ pub(super) fn inherit_prism_assistant_profile_in(
         }
     }
     if let Some((inh_model, inh_effort, inh_perm)) = inherited {
-        let next_effort = cur_effort
-            .filter(|s| !s.trim().is_empty())
-            .or(inh_effort);
-        let next_perm = cur_perm
-            .filter(|s| !s.trim().is_empty())
-            .or(inh_perm);
+        let next_effort = cur_effort.filter(|s| !s.trim().is_empty()).or(inh_effort);
+        let next_perm = cur_perm.filter(|s| !s.trim().is_empty()).or(inh_perm);
         db.execute(
             "UPDATE membership_profiles
              SET preferred_model=?2,
@@ -712,7 +708,11 @@ impl ConversationStore {
         })
     }
 
-    pub fn clear_prism_assistant_binding(&self, room: &str, membership_id: &str) -> StoreResult<()> {
+    pub fn clear_prism_assistant_binding(
+        &self,
+        room: &str,
+        membership_id: &str,
+    ) -> StoreResult<()> {
         let now = now_ms();
         self.with_connection(|db| {
             db.execute(

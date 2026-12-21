@@ -146,7 +146,9 @@ pub(crate) fn conversation_list_from_catalog_inner(
     let mut hydration_skipped = Vec::new();
     let mut sessions = Vec::new();
     let mut cursor = offset.min(total_sessions);
-    let chunk_size = target_count.unwrap_or_else(|| total_sessions.saturating_sub(cursor)).max(1);
+    let chunk_size = target_count
+        .unwrap_or_else(|| total_sessions.saturating_sub(cursor))
+        .max(1);
     while cursor < total_sessions {
         let remaining_needed = target_count.map(|limit| limit.saturating_sub(sessions.len()));
         if remaining_needed == Some(0) {

@@ -653,7 +653,14 @@ fn summarize_tool_plaintext_title(body: &Value) -> String {
                 }
             }
         }
-        for path_key in ["file_path", "path", "Path", "TargetFile", "directory", "cwd"] {
+        for path_key in [
+            "file_path",
+            "path",
+            "Path",
+            "TargetFile",
+            "directory",
+            "cwd",
+        ] {
             if let Some(p) = map.get(path_key).and_then(Value::as_str)
                 && !p.trim().is_empty()
             {
@@ -1903,10 +1910,7 @@ impl ArtifactOps for HostArtifactOps {
             details.push((
                 next_id,
                 ToolStepDetail {
-                    title: child
-                        .label
-                        .clone()
-                        .unwrap_or_else(|| "Subagent".to_owned()),
+                    title: child.label.clone().unwrap_or_else(|| "Subagent".to_owned()),
                     kind: "subagent".to_owned(),
                     input: String::new(),
                     output: (!transcript.trim().is_empty()).then_some(transcript),

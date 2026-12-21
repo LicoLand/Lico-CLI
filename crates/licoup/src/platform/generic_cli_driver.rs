@@ -134,7 +134,14 @@ fn extract_structured_cli_text(raw: &str) -> Option<String> {
         let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
             continue;
         };
-        for key in ["finalText", "result", "response", "output", "content", "message"] {
+        for key in [
+            "finalText",
+            "result",
+            "response",
+            "output",
+            "content",
+            "message",
+        ] {
             if let Some(s) = val
                 .get(key)
                 .and_then(Value::as_str)

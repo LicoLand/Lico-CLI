@@ -1198,11 +1198,8 @@ fn drive(
             native_turn.as_deref(),
         )
     });
-    let effective_model = model.or_else(|| {
-        observed_facts
-            .as_ref()
-            .and_then(|f| f.model.as_deref())
-    });
+    let effective_model =
+        model.or_else(|| observed_facts.as_ref().and_then(|f| f.model.as_deref()));
     let effective_effort = reasoning_effort.or_else(|| {
         observed_facts
             .as_ref()
@@ -2026,7 +2023,10 @@ mod tests {
             }))
             .unwrap();
         assert_eq!(waited["wakeReason"], "settled");
-        assert!(rx.try_recv().is_err(), "notifyAssistant:false must not kick");
+        assert!(
+            rx.try_recv().is_err(),
+            "notifyAssistant:false must not kick"
+        );
         assert!(
             store.reconcile_prism_wakes().unwrap().is_empty(),
             "notifyAssistant:false must not insert pending prism_wakes"
@@ -2095,15 +2095,16 @@ mod tests {
             .record_prism_external_caller(&room, None, None, None, None, None, None, None, false)
             .unwrap();
         assert_eq!(handoff_anon["mode"], "anonymous");
-        assert!(store.private_runtime_binding(&room, &codex_seat).unwrap().is_none());
-        let carried = super::super::reconcile_prism_assistant_turn(
-            &store,
-            &room,
-            &codex_seat,
-            "codex",
-        )
-        .unwrap()
-        .expect("prior room context carried forward");
+        assert!(
+            store
+                .private_runtime_binding(&room, &codex_seat)
+                .unwrap()
+                .is_none()
+        );
+        let carried =
+            super::super::reconcile_prism_assistant_turn(&store, &room, &codex_seat, "codex")
+                .unwrap()
+                .expect("prior room context carried forward");
         assert!(carried.contains("done\npassword=hidden"));
 
         // 4. Reopening a group and resetting the default Prism room both mint brand-new `prism-*` hashes.

@@ -185,7 +185,14 @@ impl HistoryAdapter {
                 if path.components().any(|component| {
                     matches!(
                         component.as_os_str().to_str(),
-                        Some("venv" | ".venv" | "site-packages" | "node_modules" | "__pycache__" | ".git")
+                        Some(
+                            "venv"
+                                | ".venv"
+                                | "site-packages"
+                                | "node_modules"
+                                | "__pycache__"
+                                | ".git"
+                        )
                     )
                 }) {
                     return false;
@@ -195,14 +202,20 @@ impl HistoryAdapter {
                     "jsonl" | "ndjson" | "json" | "sqlite" | "sqlite3" | "db"
                 )
             }
-            Self::KiloCode
-            | Self::OpenCode
-            | Self::OpenClaw
-            | Self::KimiCode
-            | Self::Pi => matches!(
-                extension,
-                "jsonl" | "ndjson" | "json" | "md" | "txt" | "log" | "sqlite" | "sqlite3" | "db"
-            ),
+            Self::KiloCode | Self::OpenCode | Self::OpenClaw | Self::KimiCode | Self::Pi => {
+                matches!(
+                    extension,
+                    "jsonl"
+                        | "ndjson"
+                        | "json"
+                        | "md"
+                        | "txt"
+                        | "log"
+                        | "sqlite"
+                        | "sqlite3"
+                        | "db"
+                )
+            }
         }
     }
 

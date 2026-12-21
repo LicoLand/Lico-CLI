@@ -297,9 +297,9 @@ pub(super) fn probe_external_caller_session(
     agent_id: &str,
     session_id: &str,
 ) -> licoup_a4aa_bridge::prism_artifacts::NativeSessionFacts {
-    if let Some(facts) =
-        licoup_a4aa_bridge::prism_artifacts::inspect_native_session_facts(agent_id, session_id, None)
-    {
+    if let Some(facts) = licoup_a4aa_bridge::prism_artifacts::inspect_native_session_facts(
+        agent_id, session_id, None,
+    ) {
         return facts;
     }
     // Also check if this exact (agent_id, session_id) is already a known native session
@@ -454,11 +454,7 @@ fn compose_prism_prior_context(
         .into_iter()
         .map(|m| (m.id, m.principal.display_name))
         .collect();
-    let page = store.page_events(
-        conversation_id,
-        (after_seq > 0).then_some(after_seq),
-        60,
-    )?;
+    let page = store.page_events(conversation_id, (after_seq > 0).then_some(after_seq), 60)?;
     let mut lines = Vec::new();
     let mut total_bytes = 0usize;
     for ev in page.events {
@@ -472,7 +468,9 @@ fn compose_prism_prior_context(
                 EventPartKind::Metadata => {
                     if meta_obj.is_none()
                         && let Ok(v) = serde_json::from_str::<Value>(&p.content)
-                        && v.get("kind").and_then(Value::as_str).is_some_and(|k| k.starts_with("dynamic-room."))
+                        && v.get("kind")
+                            .and_then(Value::as_str)
+                            .is_some_and(|k| k.starts_with("dynamic-room."))
                     {
                         meta_obj = Some(v);
                     }
