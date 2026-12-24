@@ -79,7 +79,7 @@ mod tests {
             "--source".into(),
             "github".into(),
             "--repo".into(),
-            "LicoLand/LicoUp".into(),
+            "LicoLand/Lico".into(),
             "--staging-root".into(),
             "/fixture-root/licoup-staging".into(),
             "--state-root".into(),
@@ -155,7 +155,7 @@ mod tests {
             "--source".into(),
             "github".into(),
             "--repo".into(),
-            "LicoLand/LicoUp".into(),
+            "LicoLand/Lico".into(),
             "--target-release-track".into(),
             "stable".into(),
         ])
@@ -199,7 +199,7 @@ mod tests {
             "--source-path".into(),
             "/fixture-root/artifact.zip".into(),
             "--repo".into(),
-            "LicoLand/LicoUp".into(),
+            "LicoLand/Lico".into(),
         ]);
         assert_eq!(
             admission_code(&result),

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * One-click: add LicoUp LLM Gateway to Pi Agent.
+ * One-click: add Lico LLM Gateway to Pi Agent.
  * Writes models.licoup-gateway.json sidecar, then merges only
  * providers.licoup-gateway into models.json (never wipes other providers).
  *
@@ -218,7 +218,7 @@ function mergeIntoModelsJson({ configRoot, provider }) {
 }
 
 function printUsage() {
-  process.stdout.write(`Add LicoUp LLM Gateway to Pi Agent (sidecar + merge into models.json).
+  process.stdout.write(`Add Lico LLM Gateway to Pi Agent (sidecar + merge into models.json).
 
 Usage:
   npm run client:pi:add-gateway
@@ -299,7 +299,7 @@ function main() {
     process.stdout.write(`Provider ids now: ${merged.providerIds.join(", ")}\n`);
   }
   process.stdout.write(
-    `Pick provider licoup-gateway in Pi (/model). Ensure LicoUp LLM Gateway is running (default ${DEFAULT_GATEWAY_ORIGIN}).\n`,
+    `Pick provider licoup-gateway in Pi (/model). Ensure Lico LLM Gateway is running (default ${DEFAULT_GATEWAY_ORIGIN}).\n`,
   );
 }
 

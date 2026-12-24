@@ -30,7 +30,7 @@ pub fn run(params: &Value) -> Result<Value> {
     let exe = std::env::current_exe().context("CLI executable unavailable")?;
     if crate::domain::product_identity::desktop_managed_cli(&exe)? {
         return Ok(json!({"ok":false,"errorCode":"desktop_managed","error":{
-            "code":"desktop_managed","message":"Bundled CLI updates are managed by the LicoUp desktop client."
+            "code":"desktop_managed","message":"Bundled CLI updates are managed by the Lico desktop client."
         },"publicMetadataOnly":true}));
     }
     let exe = std::fs::canonicalize(exe).context("CLI executable unavailable")?;

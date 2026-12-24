@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * One-click: add a LicoUp LLM Gateway provider sidecar for OpenCode.
+ * One-click: add a Lico LLM Gateway provider sidecar for OpenCode.
  * Never rewrites opencode.json / opencode.jsonc — writes opencode.licoup-gateway.json only.
  *
  * Usage:
@@ -199,7 +199,7 @@ function applyGatewaySidecar({ cli, configRoot, port, allowEmpty = false }) {
 }
 
 function printUsage() {
-  process.stdout.write(`Add a LicoUp LLM Gateway OpenCode provider sidecar (does not overwrite opencode.json/jsonc).
+  process.stdout.write(`Add a Lico LLM Gateway OpenCode provider sidecar (does not overwrite opencode.json/jsonc).
 
 Usage:
   npm run client:opencode:add-gateway
@@ -260,7 +260,7 @@ function main() {
   process.stdout.write("Enable it by merging via OPENCODE_CONFIG (session):\n");
   process.stdout.write(`  export OPENCODE_CONFIG=${JSON.stringify(destination)}\n\n`);
   process.stdout.write("Then start OpenCode and pick provider licoup-gateway / a listed model.\n");
-  process.stdout.write(`Ensure LicoUp LLM Gateway is running first (default ${DEFAULT_GATEWAY_ORIGIN}).\n`);
+  process.stdout.write(`Ensure Lico LLM Gateway is running first (default ${DEFAULT_GATEWAY_ORIGIN}).\n`);
 }
 
 try {

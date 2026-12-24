@@ -1,4 +1,4 @@
-# LicoUp CLI documentation
+# Lico CLI documentation
 
 - [Desktop process contract](CLI-JSONRPC-CONTRACT.md) — command envelopes, JSON-RPC framing and [Dynamic Room](CLI-JSONRPC-CONTRACT.md#dynamic-room).
 
