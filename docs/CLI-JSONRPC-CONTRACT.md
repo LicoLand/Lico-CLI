@@ -1,6 +1,6 @@
 # Desktop process contract
 
-Launch the installed `licoup` executable directly with `argv = ["serve", "--stdio"]`.
+Launch the installed `lico` executable directly with `argv = ["serve", "--stdio"]`.
 The default data directory is `~/.lico-up`. To select a different store, pass
 `LICOUP_HOME` as an absolute path in the child environment. Automated tests
 must use fresh temporary stores (`0700` on Unix), never the default directory. Do not interpolate a shell command. A
@@ -54,7 +54,7 @@ with `data.code = "response_too_large"`.
 
 `?` marks optional fields below. Unless indicated, the result is the
 operation's JSON document, not a stdout string or a second transport envelope.
-`licoup commands --json` returns the installed inventory in `rpc.methods` and
+`lico commands --json` returns the installed inventory in `rpc.methods` and
 the command schemas in `commands`.
 
 | Method | `params` | `result` or observation |
@@ -103,7 +103,7 @@ respective application ports. Do not pass a client-selected data root per call.
 ### Dynamic Room
 
 Use `client.conversation.execute` with an `action` below, or pass the same
-object on stdin to `licoup conversation execute --stdin-json true --json`.
+object on stdin to `lico conversation execute --stdin-json true --json`.
 
 - The reserved group `lico-group-default` is named `Prism`. An empty bootstrap
   can adopt the newest populated Prism group on open. Existing messages and
@@ -121,7 +121,7 @@ object on stdin to `licoup conversation execute --stdin-json true --json`.
   boundary rather than being dropped by a text-only steer.
 - `conversation.room.capabilities` returns a closed `flr.catalog.v1` document
   at `/result` of the application envelope. The same thirteen tool schemas
-  are available through `licoup mcp stdio --caller <provider>` and the
+  are available through `lico mcp stdio --caller <provider>` and the
   optional public gateway: six observers (`roster`, `blackboard_read`,
   `run_status`, `sandbox_inspect`, `context_search`, `context_slice`) marked
   `effect: false`, and seven mutators (`summon`, `sandbox_prepare`,
@@ -280,12 +280,12 @@ or `rpc.cancel` with the in-flight `send` ID on its originating connection.
 ## CLI and exclusive operations
 
 ```sh
-licoup state get --collection settings --json
-licoup state set --collection settings --document '{"items":[]}' --json
-licoup state set --collection settings --stdin --json < document.json
-licoup catalog list --params '{"partitionKey":"local"}' --json
-licoup conversation execute --params '{"action":"conversation.list"}' --json
-licoup rpc call agent.conversation.active --stdin-json true < params.json
+lico state get --collection settings --json
+lico state set --collection settings --document '{"items":[]}' --json
+lico state set --collection settings --stdin --json < document.json
+lico catalog list --params '{"partitionKey":"local"}' --json
+lico conversation execute --params '{"action":"conversation.list"}' --json
+lico rpc call agent.conversation.active --stdin-json true < params.json
 ```
 
 `--params` and `--input-json` supply the existing structured JSON input;
@@ -350,7 +350,7 @@ the launcher.
 ## Signed updates
 
 `update.status`, `update.check`, `update.download`, `update.verify`, and `update.apply`
-mirror `licoup update <action> --json`. Use camelCase CLI option names in RPC
+mirror `lico update <action> --json`. Use camelCase CLI option names in RPC
 params. Status and verify accept an optional absolute `dataRoot`; live apply
 requires it. Without a track override the target is stable. `update.check`
 accepts `force: true` (`--force`) to discard the GitHub release cache.
@@ -364,9 +364,9 @@ identifies the installation's live data for maintenance admission, not a
 download location. On macOS the replacement bundle is expanded under that
 live root and must be on the same volume as the installed application.
 
-`cli.selfUpdate` mirrors `licoup self-update [--check] [--force] [--repo owner/name]
+`cli.selfUpdate` mirrors `lico self-update [--check] [--force] [--repo owner/name]
 [--manifest-path FILE] --json`.
-Both operate on the running standalone `licoup`, never a desktop-managed
+Both operate on the running standalone `lico`, never a desktop-managed
 bundle (`ok: false`, `error.code: desktop_managed`). `check` validates the signed
 metadata and advances the local anti-replay checkpoint without downloading or
 installing an executable. `force` requests fresh upstream metadata; it never
@@ -386,8 +386,8 @@ The manifest contains `schemaVersion:
 semver `version`, `artifacts`, and `signatures`. Each artifact has `targetId`
 (Rust triple), `fileName` (`licoup-<version>-<targetId>.tar.gz`), byte `size`,
 and hex `sha256`. Archives live in the `v<version>` release, or beside an
-explicit local manifest. The supported tar members are the regular `licoup`
-(`licoup.exe` on Windows) and optional packager `contract.json`.
+explicit local manifest. The supported tar members are the regular `lico`
+(`lico.exe` on Windows) and optional packager `contract.json`.
 
 Both trusted roles sign sorted-key compact UTF-8 JSON excluding the top-level
 `signatures` field. Entries carry `keyId`, `algorithm: "Ed25519"` and base64

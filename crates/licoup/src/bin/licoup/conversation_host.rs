@@ -179,7 +179,7 @@ fn is_licoup_executable_pid(pid: i32) -> bool {
         return false;
     };
     let path = Path::new(std::str::from_utf8(&buf[..len.min(buf.len())]).unwrap_or(""));
-    path.file_name().and_then(|name| name.to_str()) == Some("licoup")
+    path.file_name().and_then(|name| name.to_str()) == Some("lico")
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -188,7 +188,7 @@ fn is_licoup_executable_pid(pid: i32) -> bool {
         .ok()
         .and_then(|path| path.file_name().and_then(|n| n.to_str()).map(str::to_owned))
         .as_deref()
-        == Some("licoup")
+        == Some("lico")
 }
 
 fn host_generation_path(root: &Path) -> PathBuf {
@@ -1517,7 +1517,7 @@ mod tests {
         assert!(parse_client_pid("0").is_none());
         assert!(parse_client_pid("1").is_none());
         assert!(parse_client_pid("").is_none());
-        assert!(parse_client_pid("/bin/licoup").is_none());
+        assert!(parse_client_pid("/bin/lico").is_none());
         assert_eq!(process_liveness(std::process::id()), ProcessLiveness::Alive);
         assert_eq!(process_liveness(0), ProcessLiveness::Dead);
     }

@@ -59,11 +59,11 @@ function defaultOpenCodeConfigRoot() {
 function resolveLicoupCli() {
   const candidates = [
     process.env.LICO_CLIENT_PATH,
-    join(repoRoot, "build", "crates", "licoup", "target", "debug", "licoup"),
-    join(repoRoot, "crates", "licoup", "target", "debug", "licoup"),
-    join(repoRoot, "target", "debug", "licoup"),
-    join(repoRoot, "build", "crates", "licoup", "target", "release", "licoup"),
-    join(repoRoot, "target", "release", "licoup"),
+    join(repoRoot, "build", "crates", "licoup", "target", "debug", "lico"),
+    join(repoRoot, "crates", "licoup", "target", "debug", "lico"),
+    join(repoRoot, "target", "debug", "lico"),
+    join(repoRoot, "build", "crates", "licoup", "target", "release", "lico"),
+    join(repoRoot, "target", "release", "lico"),
     join(
       repoRoot,
       "build",
@@ -75,7 +75,7 @@ function resolveLicoupCli() {
       "LicoUp.app",
       "Contents",
       "MacOS",
-      "licoup",
+      "lico",
     ),
   ].filter(Boolean);
   return candidates.find((path) => existsSync(path)) || "";
@@ -89,7 +89,7 @@ function buildLicoupCli() {
       "--manifest-path",
       "crates/licoup/Cargo.toml",
       "--bin",
-      "licoup",
+      "lico",
     ],
     { cwd: repoRoot, encoding: "utf8", stdio: "inherit" },
   );

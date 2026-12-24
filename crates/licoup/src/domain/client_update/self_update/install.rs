@@ -199,7 +199,7 @@ pub(super) fn installed_version(path: &Path) -> Result<semver::Version> {
     );
     std::str::from_utf8(&bytes)?
         .trim_end()
-        .strip_prefix("licoup ")
+        .strip_prefix("lico ")
         .and_then(|v| semver::Version::parse(v).ok())
         .context("CLI version check failed")
 }

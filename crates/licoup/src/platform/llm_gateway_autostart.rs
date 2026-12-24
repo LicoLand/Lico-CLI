@@ -858,12 +858,12 @@ mod tests {
         let marker = AutostartMarker {
             enabled: true,
             port: 15722,
-            program: "/Applications/LicoUp.app/Contents/MacOS/licoup".into(),
+            program: "/Applications/LicoUp.app/Contents/MacOS/lico".into(),
         };
         let restored = AutostartMarker::from_json(&marker.to_json()).unwrap();
         assert!(restored.enabled);
         assert_eq!(restored.port, 15722);
-        assert!(restored.program.contains("licoup"));
+        assert!(restored.program.contains("lico"));
     }
 
     #[test]
@@ -924,7 +924,7 @@ mod tests {
         LoginItemHost::synthetic(
             root.join("login-home"),
             root.join("llm-gateway"),
-            root.join("licoup"),
+            root.join("lico"),
         )
     }
 

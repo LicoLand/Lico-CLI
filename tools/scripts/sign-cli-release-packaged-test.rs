@@ -29,7 +29,7 @@ fn packaged_cli_accepts_produced_manifest_and_rejects_tampering() -> Result<()> 
             .write_all(&STANDARD.decode(signers["keys"][id]["seedBase64"].as_str().unwrap())?)?;
         seeds.push(path);
     }
-    let cli = format!("licoup{}", std::env::consts::EXE_SUFFIX);
+    let cli = format!("lico{}", std::env::consts::EXE_SUFFIX);
     let packed = Command::new("node")
         .current_dir(&repo)
         .args(["tools/scripts/package-cli-release.mjs", "--binary"])
@@ -93,7 +93,7 @@ fn check_desktop_fixture(root: &Path, verifier: &Path, signers: &Value, track: &
     let run_root = root.join(track);
     let contents = run_root.join("Fixture.app/Contents");
     fs::create_dir_all(contents.join("MacOS"))?;
-    let cli = contents.join("MacOS/licoup");
+    let cli = contents.join("MacOS/lico");
     fs::copy(verifier, &cli)?;
     fs::write(
         contents.join("Info.plist"),

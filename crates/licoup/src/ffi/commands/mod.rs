@@ -389,7 +389,7 @@ impl CommandTable {
                 } else {
                     format!("  — {}", definition.help)
                 };
-                format!("  licoup {path}{required}{options}{help}")
+                format!("  lico {path}{required}{options}{help}")
             })
             .collect()
     }

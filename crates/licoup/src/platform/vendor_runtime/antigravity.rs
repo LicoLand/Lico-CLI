@@ -668,10 +668,10 @@ fn hook_command_for(path: &Path) -> String {
 
 fn package_program_path() -> Option<PathBuf> {
     let executable = std::env::current_exe().ok()?;
-    if executable.file_stem().is_some_and(|name| name == "licoup") {
+    if executable.file_stem().is_some_and(|name| name == "lico") {
         return Some(executable);
     }
-    let licoup_name = format!("licoup{}", std::env::consts::EXE_SUFFIX);
+    let licoup_name = format!("lico{}", std::env::consts::EXE_SUFFIX);
     let legacy_name = format!("{LEGACY_PACKAGE_PROGRAM}{}", std::env::consts::EXE_SUFFIX);
     let mut candidates = Vec::new();
     if let Some(directory) = paths::packaged_binary_directory(&executable) {

@@ -247,7 +247,7 @@ mod tests {
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         let bundle = root.join("LicoUp.app/Contents");
         let helper = bundle.join("Helpers/LicoUpCustody.app/Contents");
-        let exe = helper.join("MacOS/licoup");
+        let exe = helper.join("MacOS/lico");
         fs::create_dir_all(exe.parent().unwrap()).unwrap();
         let xml = r#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>2.1.0</string><key>LicoReleaseTrack</key><string>stable</string></dict></plist>"#;
         fs::write(helper.join("Info.plist"), xml.replace("2.1.0", "1.0.0")).unwrap();
@@ -278,7 +278,7 @@ mod tests {
             r#"{"productVersion":"2.3.4","releaseTrack":"stable"}"#,
         )
         .unwrap();
-        for exe in ["bin/licoup", "licoup"] {
+        for exe in ["bin/lico", "lico"] {
             assert_eq!(
                 packaged_identity(&root.join(exe)).unwrap(),
                 Some(("2.3.4".into(), ReleaseTrack::Stable))

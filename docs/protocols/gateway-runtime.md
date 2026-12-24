@@ -2,7 +2,7 @@
 
 English (normative) · [简体中文](gateway-runtime.zh-CN.md)
 
-The Private Gateway Runtime is one local process (`licoup gateway run`) owning one
+The Private Gateway Runtime is one local process (`lico gateway run`) owning one
 layer:
 
 1. **LLM Gateway** — loopback HTTP model-protocol routing and credential
@@ -14,8 +14,8 @@ Telegram channel is the `org.licoland.channel.telegram` package's own process
 
 ## Process
 
-- Binary: `licoup` — the gateway service is a process entry of the single
-  client binary (`licoup gateway run`). The optional gateway
+- Binary: `lico` — the gateway service is a process entry of the single
+  client binary (`lico gateway run`). The optional gateway
   package declares its staged copy of the same binary as
   `runtime.entry = "bin/licoup"`; the kernel declares no gateway target.
 - Start: the program itself. It accepts `--port`, `--config`, `--usage`,

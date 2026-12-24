@@ -4221,7 +4221,7 @@ mod recovery_cli {
         current_dir: Option<&Path>,
         environment: &[(&str, &str)],
     ) -> Output {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_licoup"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_lico"));
         command
             .args(args)
             .env("HOME", home)
@@ -4754,7 +4754,7 @@ impl SyntheticCliHome {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_licoup"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_lico"));
         command
             .env("HOME", &self.home)
             .env("USERPROFILE", &self.home)

@@ -51,7 +51,7 @@ impl Home {
         Self(home)
     }
     fn command(&self) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_licoup"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_lico"));
         cmd.env("HOME", &self.0)
             .env("USERPROFILE", &self.0)
             .env("LICOUP_HOME", self.0.join("selected"))
@@ -147,7 +147,7 @@ fn offline_quota_catalog_and_scan_complete_on_fresh_home_and_clean_eof() {
             0o700
         );
     }
-    let binary = PathBuf::from(env!("CARGO_BIN_EXE_licoup"))
+    let binary = PathBuf::from(env!("CARGO_BIN_EXE_lico"))
         .canonicalize()
         .unwrap();
     let mut cmd = Command::new("/usr/bin/sandbox-exec");

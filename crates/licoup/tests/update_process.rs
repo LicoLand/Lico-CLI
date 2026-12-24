@@ -18,8 +18,8 @@ impl Fixture {
         licoup_foundation::platform::file_security::ensure_private_dir(root.path()).unwrap();
         let cli = root
             .path()
-            .join(format!("licoup{}", std::env::consts::EXE_SUFFIX));
-        fs::copy(env!("CARGO_BIN_EXE_licoup"), &cli).unwrap();
+            .join(format!("lico{}", std::env::consts::EXE_SUFFIX));
+        fs::copy(env!("CARGO_BIN_EXE_lico"), &cli).unwrap();
         Self { root, cli }
     }
 
@@ -70,7 +70,7 @@ fn dangling_portable_metadata_and_symlinked_bundle_cli_are_desktop_managed() {
         let broken = dir.join(parts);
         fs::create_dir_all(broken.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink("missing", broken).unwrap();
-        let cli = dir.join("licoup");
+        let cli = dir.join("lico");
         fs::copy(&f.cli, &cli).unwrap();
         let alias = dir.join("alias");
         std::os::unix::fs::symlink(cli, &alias).unwrap();

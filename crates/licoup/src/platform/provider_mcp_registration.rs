@@ -427,7 +427,7 @@ fn is_licoup_cli_connector(connector: &Path) -> bool {
     connector
         .file_stem()
         .and_then(|stem| stem.to_str())
-        .is_some_and(|stem| stem.eq_ignore_ascii_case("licoup"))
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("lico"))
 }
 
 fn is_known_mcp_connector_name(command: &Path) -> bool {
@@ -435,7 +435,7 @@ fn is_known_mcp_connector_name(command: &Path) -> bool {
         .file_stem()
         .and_then(|stem| stem.to_str())
         .is_some_and(|stem| {
-            stem.eq_ignore_ascii_case("lico-subagent-mcp") || stem.eq_ignore_ascii_case("licoup")
+            stem.eq_ignore_ascii_case("lico-subagent-mcp") || stem.eq_ignore_ascii_case("lico")
         })
 }
 

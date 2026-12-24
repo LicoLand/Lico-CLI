@@ -23,7 +23,7 @@ fn run_with_isolated_home(args: &[&str]) -> (Output, IsolatedHome) {
     );
     assert!(!home.0.exists(), "test data home must start absent");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_licoup"))
+    let output = Command::new(env!("CARGO_BIN_EXE_lico"))
         .args(args)
         .env("LICOUP_HOME", &home.0)
         .output()
@@ -42,7 +42,7 @@ fn version_flag_reports_the_package_version_without_opening_data_home() {
     );
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim(),
-        format!("licoup {}", env!("CARGO_PKG_VERSION"))
+        format!("lico {}", env!("CARGO_PKG_VERSION"))
     );
     assert!(
         !home.0.exists(),
@@ -60,7 +60,7 @@ fn serve_help_is_available_without_opening_data_home() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("Usage: licoup serve --stdio"));
+    assert!(stdout.contains("Usage: lico serve --stdio"));
     assert!(stdout.contains("JSON-RPC 2.0"));
     assert!(
         !home.0.exists(),

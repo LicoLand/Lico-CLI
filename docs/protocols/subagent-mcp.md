@@ -52,7 +52,7 @@ The server is `lico-up-subagents` version `0.14.0`. It negotiates revision
 | `lico_subagent_continue` | Continue through the private native runtime binding |
 | `lico_subagent_cancel` | Request cancellation of the exact active claim |
 
-Tool schemas come from `licoup subagents catalog`; the independent adapter
+Tool schemas come from `lico subagents catalog`; the independent adapter
 selects exactly these five names and rejects every other operation. All input
 schemas are closed. The connector declares its provider with `--caller` or
 `LICOUP_MCP_CALLER_PROVIDER`. The native adapter registry supplies the admitted
@@ -69,7 +69,7 @@ The executable `lico-subagent-mcp` is the payload of the optional
 `org.licoland.feature.mcp` package, not a bundled part of the client. The client
 neither ships a copy nor starts the service on its own: the package declares
 `on-demand` activation, so a caller starts it, and an absent or switched-off
-package starts no process and publishes no endpoint. `licoup mcp start`, `stop`,
+package starts no process and publishes no endpoint. `lico mcp start`, `stop`,
 `status`, and `reload` remain the local native façade for that process; `start`
 and `reload` accept `--binary` to select a separately built module executable.
 They ensure the native host is available without requiring Flutter.
@@ -78,7 +78,7 @@ For independent module development:
 
 ```sh
 cargo build -p licoup-public-gateway
-licoup mcp reload --binary <built-lico-subagent-mcp>
+lico mcp reload --binary <built-lico-subagent-mcp>
 ```
 
 A release fills the package's declared native entry before that directory is

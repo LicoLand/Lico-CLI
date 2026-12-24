@@ -418,8 +418,8 @@ fn reviewed_candidate_matching_is_exact_and_canonical() {
 fn codex_toml_registration_preserves_existing_settings_and_supports_licoup_stdio() {
     let root = std::env::temp_dir().join(format!("licoup-codex-toml-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&root).unwrap();
-    let connector = root.join("licoup");
-    fs::write(&connector, b"synthetic licoup").unwrap();
+    let connector = root.join("lico");
+    fs::write(&connector, b"synthetic lico").unwrap();
     let connector = fs::canonicalize(&connector).unwrap();
     let config_path = root.join("config.toml");
     let existing_toml = b"model = \"gpt-5\"\n\n[mcp_servers.other]\ncommand = \"other-mcp\"\n";

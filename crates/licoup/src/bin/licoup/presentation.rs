@@ -9,12 +9,12 @@ pub(super) fn print_json(value: &Value) {
 
 pub(super) fn print_usage() {
     eprintln!(
-        "Usage:\n  licoup help\n  licoup rpc stdio  # local native command bridge\n  licoup rpc conversation  # durable native host; bidirectional licoup.stdio.v1 NDJSON\n\nCommands (generated from native admission):"
+        "Usage:\n  lico help\n  lico rpc stdio  # local native command bridge\n  lico rpc conversation  # durable native host; bidirectional licoup.stdio.v1 NDJSON\n\nCommands (generated from native admission):"
     );
     for line in licoup::ffi::commands::cli_command_help() {
         eprintln!("{line}");
     }
     eprintln!(
-        "\nUse `licoup commands` for exact option kinds, requirements, constraints, and RPC methods.\nUse --stdin-json true to read one private JSON object from stdin instead of argv.\nCanonical conversation and strategy execution use the durable native host."
+        "\nUse `lico commands` for exact option kinds, requirements, constraints, and RPC methods.\nUse --stdin-json true to read one private JSON object from stdin instead of argv.\nCanonical conversation and strategy execution use the durable native host."
     );
 }

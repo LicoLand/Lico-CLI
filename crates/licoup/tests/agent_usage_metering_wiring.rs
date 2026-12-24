@@ -128,7 +128,7 @@ fn codex_rollout(codex_home: &Path) {
 /// Run the real client binary with an isolated home, exactly as the desktop
 /// client drives it.
 fn run_cli(home: &Path, codex_home: &Path, args: &[&str]) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_licoup"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_lico"));
     command
         .args(args)
         .env("HOME", home)

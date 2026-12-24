@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const CLI: &str = env!("CARGO_BIN_EXE_licoup");
+const CLI: &str = env!("CARGO_BIN_EXE_lico");
 
 #[test]
 fn dedicated_process_copies_wal_and_commits_the_saved_root_without_removing_source() {

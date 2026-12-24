@@ -39,7 +39,7 @@ MCP 传输凭据继续由独立的 `private_state` 模块负责，不是 Foundat
 | `lico_subagent_continue` | 通过私有原生绑定继续轮次 |
 | `lico_subagent_cancel` | 请求取消准确的活动分派声明 |
 
-工具模式来自 `licoup subagents catalog`，独立适配器仅选择上述五个名字并拒绝
+工具模式来自 `lico subagents catalog`，独立适配器仅选择上述五个名字并拒绝
 其余操作。输入模式全部封闭。连接器通过 `--caller` 或
 `LICOUP_MCP_CALLER_PROVIDER` 声明 Provider；准入调用方集合来自原生适配器注册表，
 服务及连接器不维护第二份 Provider 清单。
@@ -53,13 +53,13 @@ Assistant Profiles、Assistant 工作流、完整 Conversation 及其他原生�
 可执行文件 `lico-subagent-mcp` 是可选包 `org.licoland.feature.mcp` 的负载，
 不是客户端捆绑的一部分。客户端既不分发副本，也不自行启动该服务：包声明
 `on-demand` 激活，因此由调用方启动；包缺失或关闭时不启动任何进程，也不发布
-任何端点。`licoup mcp start`、`stop`、`status`、`reload` 仍是该进程的本地原生
+任何端点。`lico mcp start`、`stop`、`status`、`reload` 仍是该进程的本地原生
 门面；`start` 和 `reload` 支持 `--binary` 选择独立构建的模块。命令确保原生宿主
 可用，无需 Flutter。
 
 ```sh
 cargo build -p licoup-public-gateway
-licoup mcp reload --binary <built-lico-subagent-mcp>
+lico mcp reload --binary <built-lico-subagent-mcp>
 ```
 
 发布时会在打包该目录前填充包声明的原生入口，因此仓库中提交的入口是暂存占位符，
