@@ -8,7 +8,7 @@
 
 本仓库承载 LicoUp CLI 工作区：`licoup`
 背后的 Rust crate 集合及其 schemas、SDK 与组件。Flutter 桌面客户端与产品级
-指南位于 LicoUp monorepo；本页只索引本仓库保留的架构文档。
+指南位于 [Lico](https://github.com/LicoLand/Lico) monorepo；本页只索引本仓库保留的架构文档。
 
 ## 架构文档索引
 
@@ -20,7 +20,7 @@
 | [CONVERSATION-VERTICAL-CONTRACT.md](CONVERSATION-VERTICAL-CONTRACT.md) | Conversation 垂直切片的 L1–L6 接口规范 |
 | [AGENT-ADAPTERS-ARCHITECTURE.zh-CN.md](AGENT-ADAPTERS-ARCHITECTURE.zh-CN.md) | Agent 适配器分类与协议归一（ACP、app-server、RPC、CLI） |
 | [RUST-INFRASTRUCTURE-LAYER.zh-CN.md](RUST-INFRASTRUCTURE-LAYER.zh-CN.md) | SQLite 存储、动态配置、密钥保管、传输、PTY/TTY |
-| [SECURITY-AND-DATA-BOUNDARY.zh-CN.md](SECURITY-AND-DATA-BOUNDARY.zh-CN.md) | 虚拟机探测隔离、LicoArc 设备边界、平台密钥保管与数据零信任规则 |
+| [SECURITY-AND-DATA-BOUNDARY.zh-CN.md](SECURITY-AND-DATA-BOUNDARY.zh-CN.md) | 虚拟机探测隔离、Cordinary 设备边界、平台密钥保管与数据零信任规则 |
 | [MODEL-REGISTRY.zh-CN.md](MODEL-REGISTRY.zh-CN.md) | 标准模型身份、动态目录与用量控制 |
 | [EXTENSION-PLATFORM.md](EXTENSION-PLATFORM.md) | 扩展契约、profiles、生命周期与内核裁决 |
 | [DEPLOYMENT-PROFILES.md](DEPLOYMENT-PROFILES.md) | 安装 profile、安装闭环与各能力归属 |

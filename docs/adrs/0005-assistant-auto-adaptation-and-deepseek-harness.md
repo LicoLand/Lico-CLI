@@ -39,7 +39,7 @@
     recorded, and does not veto an installed official runtime.
     Historical token usage is independently supported through the installed
     read-only session persistence API; its source, compression, retry, and fork
-    boundaries are defined in [desktop usage](https://github.com/LicoLand/LicoUp/blob/release/docs/functionality/CLIENT-DESKTOP.md#scenario-s-05--desktop-token-usage).
+    boundaries are defined in [desktop usage](https://github.com/LicoLand/Lico/blob/release/docs/functionality/CLIENT-DESKTOP.md#scenario-s-05--desktop-token-usage).
 - `rationale` — This preserves the existing Conversation, Profile, Adaptive
   Flywheel, discovery-cache, and runtime-adapter authorities. One batch removes
   repeated startup, diagnostics make requests repairable, and DeepSeek uses the

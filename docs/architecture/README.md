@@ -9,7 +9,7 @@
 This repository owns the LicoUp CLI workspace: the Rust crates behind
 `licoup`, plus their schemas, SDK and
 components. The Flutter desktop client and the product-level guides live in the
-LicoUp monorepo; this page indexes only the architecture documentation kept in
+[Lico](https://github.com/LicoLand/Lico) monorepo; this page indexes only the architecture documentation kept in
 this tree.
 
 ## Architecture document index
@@ -22,7 +22,7 @@ this tree.
 | [CONVERSATION-VERTICAL-CONTRACT.md](CONVERSATION-VERTICAL-CONTRACT.md) | L1–L6 interface specification for the conversation vertical |
 | [AGENT-ADAPTERS-ARCHITECTURE.md](AGENT-ADAPTERS-ARCHITECTURE.md) | Agent adapter taxonomy and protocol normalization (ACP, app-server, RPC, CLI) |
 | [RUST-INFRASTRUCTURE-LAYER.md](RUST-INFRASTRUCTURE-LAYER.md) | SQLite storage, dynamic configuration, secret custody, transport, PTY/TTY |
-| [SECURITY-AND-DATA-BOUNDARY.md](SECURITY-AND-DATA-BOUNDARY.md) | VM discovery isolation, LicoArc device boundary, platform secret custody, zero-trust data rules |
+| [SECURITY-AND-DATA-BOUNDARY.md](SECURITY-AND-DATA-BOUNDARY.md) | VM discovery isolation, Cordinary device boundary, platform secret custody, zero-trust data rules |
 | [MODEL-REGISTRY.md](MODEL-REGISTRY.md) | Canonical model identity, dynamic directory, usage controls |
 | [EXTENSION-PLATFORM.md](EXTENSION-PLATFORM.md) | Extension contract, profiles, lifecycle and the kernel decision |
 | [DEPLOYMENT-PROFILES.md](DEPLOYMENT-PROFILES.md) | Installation profiles, install closure, per-capability ownership |

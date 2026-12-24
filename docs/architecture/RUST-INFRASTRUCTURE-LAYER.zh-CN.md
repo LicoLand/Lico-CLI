@@ -30,7 +30,7 @@ flowchart TB
         DB["1. 数据库存储 (Database Storage)<br/>SQLite/WAL 引擎 · 事务隔离 · 迁移机制 · 索引检索"]
         CONFIG["2. 配置文件系统 (Dynamic Configuration)<br/>动态加载与热重载 · 默认值合并 · 环境优先级覆盖"]
         SECRETS["3. 密钥管理门面 (Secret & Key Custody)<br/>加解密抽象 · 会话建钥 · 叠加在系统原生层之上"]
-        NETWORK["4. 网络通信与传输 (Network & Transport)<br/>HTTP/HTTPS · SSE 流 · RPC Client · SSH 隧道 · LicoArc 设备邮箱"]
+        NETWORK["4. 网络通信与传输 (Network & Transport)<br/>HTTP/HTTPS · SSE 流 · RPC Client · SSH 隧道 · Cordinary 设备邮箱"]
         PTY["5. PTY / TTY 伪终端与交互子进程管理 (PTY / TTY & Subprocess)<br/>伪终端 Master/Slave · 窗口尺寸同步 · 控制字符注入 · 进程退出监督"]
     end
 
@@ -54,7 +54,7 @@ flowchart TB
 ## 2. 五大核心底层模块规范
 
 ### 模块一：数据库存储（Database Storage）
-- **核心职责**：负责 LicoUp 所有业务事实（统一 Conversation 聊天事实、Membership 席位、Event/EventPart、工作流运行日志、用量统计）的本地 ACID 持久化。
+- **核心职责**：负责 Lico 所有业务事实（统一 Conversation 聊天事实、Membership 席位、Event/EventPart、工作流运行日志、用量统计）的本地 ACID 持久化。
 - **技术实现**：
   - 基于 SQLite 引擎与 WAL（Write-Ahead Logging）模式，实现并发读写与高吞吐；
   - 提供强类型的迁移（Migration）流水线，确保模式升级的一致性；
@@ -85,7 +85,7 @@ flowchart TB
 - **技术实现**：
   - **HTTP / SSE Client**：高吞吐、支持反压的流式 HTTP 客户端，用于接收 Agent 厂商 SSE 帧与 API 通信；
   - **安全批处理 SSH 隧道**：以 Batch 模式启动系统原生 SSH（`ssh -o BatchMode=yes -o StrictHostKeyChecking=yes`），用于虚拟机与远程 Agent 接入；
-  - **LicoArc 设备邮箱边界**：桌面配对、已配对设备消息与结果均通过已发布且版本锁定的 `licoarc-client` 跨越不可信通讯站；本仓库不再持有任何自有配对会话或信封编解码实现。
+  - **Cordinary 设备邮箱边界**：桌面配对、已配对设备消息与结果均通过已发布且版本锁定的 `licoarc-client` 跨越不可信通讯站；本仓库不再持有任何自有配对会话或信封编解码实现。
 - **边界约束**：
   - 传输层只负责有界字节/帧 IO 与连接生命周期管理，不参与报文内容语义解析或业务状态机决策。
 

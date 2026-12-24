@@ -116,6 +116,6 @@ Lico Agent 为每次模型响应记录数值用量，包括发起工具调用的
 部分请求缺失强度不减少模型或来源总量；已知强度行仅描述提供了该事实的
 请求。归一化保留输入、缓存输入、输出、总 Token 和请求计数。
 
-[桌面用量场景](https://github.com/LicoLand/LicoUp/blob/release/docs/functionality/CLIENT-DESKTOP.md#scenario-s-05--desktop-token-usage)
-拥有来源与去重边界；[设计系统](https://github.com/LicoLand/LicoUp/blob/release/docs/functionality/DESIGN-SYSTEM.md)拥有配色
+[桌面用量场景](https://github.com/LicoLand/Lico/blob/release/docs/functionality/CLIENT-DESKTOP.md#scenario-s-05--desktop-token-usage)
+拥有来源与去重边界；[设计系统](https://github.com/LicoLand/Lico/blob/release/docs/functionality/DESIGN-SYSTEM.md)拥有配色
 与悬浮卡片，两者均不形成第二个模型身份权威。

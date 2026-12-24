@@ -2,14 +2,14 @@
 
 Endpoint collaboration (`endpoint-collaboration.v1`,
 `org.licoland.feature.collaboration`) is the optional package that carries
-cross-device collaboration for one LicoUp account: the transfer of an account's
+cross-device collaboration for one Lico account: the transfer of an account's
 data to a replacement endpoint, and the bounded, recoverable removal of the old
-endpoint's LicoUp-owned data afterwards.
+endpoint's Lico-owned data afterwards.
 
 This document is the owning module guidance for the package. The package
 manifest, availability and profile rules belong to
 [Deployment profiles](../architecture/DEPLOYMENT-PROFILES.md) and the extension
-platform; the protocol semantics belong to Lico Arc Protocol. Nothing here
+platform; the protocol semantics belong to Cordinary Protocol. Nothing here
 restates them.
 
 ## Modules
@@ -88,7 +88,7 @@ time.
 
 The old endpoint is revoked and is not present to cooperate. Its manual-presence
 requirement is therefore replaced — **only** for the deletion of its own bound
-LicoUp inventory — by two facts established on the replacement endpoint:
+Lico inventory — by two facts established on the replacement endpoint:
 
 1. **Strict authentication.** The replacement endpoint is the persisted peer
    identity, accepted only when the device trust record the subject itself
@@ -129,7 +129,7 @@ lost receipt is never silently converted into success.
 
 ## What this package does not claim
 
-Removing LicoUp-managed files and credentials leaves forensic traces on the
+Removing Lico-managed files and credentials leaves forensic traces on the
 storage device and in operating-system backups. Neither the package nor this
 document promises forensic or backup erasure.
 

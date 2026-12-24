@@ -4,9 +4,9 @@
 [![Version: 0.6.1](https://img.shields.io/badge/version-0.6.1-e9bc4c?style=flat-square)](https://github.com/LicoLand/LicoUp-CLI/releases/latest)
 [![Rust: 1.95.0](https://img.shields.io/badge/rust-1.95.0-3a2d84?style=flat-square)](rust-toolchain.toml)
 
-LicoUp CLI is the standalone command-line client and native Rust engine behind the `licoup` program and its process entry points. It owns the Rust workspace for LicoUp: the client kernel, local state and conversation stores, agent adapters, model catalog and quota inspection, gateways, workflow and collaboration runtimes, and publishable crates.
+LicoUp CLI is the standalone command-line client and native Rust engine behind the `licoup` program and its process entry points. It owns the Rust workspace for [Lico](https://lico.chat/): the client kernel, local state and conversation stores, agent adapters, model catalog and quota inspection, gateways, workflow and collaboration runtimes, and publishable crates.
 
-The Flutter desktop client lives in [LicoUp](https://github.com/LicoLand/LicoUp) ("LicoUp Desktop"), which runs the `licoup` binary out of process over standard JSON-RPC 2.0 NDJSON (`licoup serve --stdio`) and symmetric JSON subcommands (`licoup <subcommand> --json`). See [the Desktop process contract](docs/CLI-JSONRPC-CONTRACT.md) for framing, methods, streaming notifications, cancellation, and `--exclusive-data-home` operations.
+The Flutter desktop client lives in [Lico](https://github.com/LicoLand/Lico) ("Lico Desktop"), which runs the `licoup` binary out of process over standard JSON-RPC 2.0 NDJSON (`licoup serve --stdio`) and symmetric JSON subcommands (`licoup <subcommand> --json`). See [the Desktop process contract](docs/CLI-JSONRPC-CONTRACT.md) for framing, methods, streaming notifications, cancellation, and `--exclusive-data-home` operations.
 
 ## Installation
 
@@ -17,7 +17,7 @@ shasum -a 256 -c licoup-0.6.1-aarch64-apple-darwin.tar.gz.sha256
 tar -xzf licoup-0.6.1-aarch64-apple-darwin.tar.gz licoup
 ```
 
-If you already installed LicoUp Desktop on macOS, you can also expose the bundled `licoup` CLI directly from **Settings** inside the desktop app.
+If you already installed Lico Desktop on macOS, you can also expose the bundled `licoup` CLI directly from **Settings** inside the desktop app.
 
 ## Quick Usage
 
@@ -48,7 +48,7 @@ Local and installed runs use `~/.lico-up` by default. Set `LICOUP_HOME` to an ab
 
 | Binary | Declared by | Role |
 | --- | --- | --- |
-| `licoup` | `crates/licoup` | Complete native client program: CLI commands (`licoup <subcommand> --json`), JSON-RPC 2.0 stdio host (`licoup serve --stdio`), Lico Agent runtime (`licoup agent run`), Private Gateway service (`licoup gateway run`), Subagent MCP stdio server (`licoup mcp stdio`), resource and usage scanners (`licoup resource scan`), Cross-device LicoArc pairing (`licoup devices …`), and client update runner (`licoup update …`). |
+| `licoup` | `crates/licoup` | Complete native client program: CLI commands (`licoup <subcommand> --json`), JSON-RPC 2.0 stdio host (`licoup serve --stdio`), Lico Agent runtime (`licoup agent run`), Private Gateway service (`licoup gateway run`), Subagent MCP stdio server (`licoup mcp stdio`), resource and usage scanners (`licoup resource scan`), Cross-device [Cordinary](https://cordinary.org/) pairing (`licoup devices …`), and client update runner (`licoup update …`). |
 | `lico-subagent-mcp` | `crates/licoup-public-gateway` | Standalone Subagent MCP service program. |
 | `lico-telegram-channel` | `crates/licoup-public-gateway/entry` | Telegram communication channel entry point. |
 | `lico-agent-lico-agent` | `crates/licoup-agent-lico-agent` | First-party Lico Agent extension-package helper binary (`org.licoland.adapter.lico-agent`). |
@@ -81,7 +81,7 @@ Windows standalone `self-update --check` is supported; **live install is not
 supported on Windows yet**. Install the Windows release manually. Stable
 standalone installs never select a prerelease, including from a local manifest.
 
-Published macOS releases target `aarch64-apple-darwin` and are pinned by version and SHA-256 digest in [LicoUp Desktop](https://github.com/LicoLand/LicoUp).
+Published macOS releases target `aarch64-apple-darwin` and are pinned by version and SHA-256 digest in [Lico Desktop](https://github.com/LicoLand/Lico).
 
 ### Desktop release interop tests (never ship)
 

@@ -1,35 +1,35 @@
-# Lico Arc Station Adapter
+# Cordinary Station Adapter
 
 English (normative) ·
 [简体中文](licoarc-station-adapter.zh-CN.md) ·
 [Protocol index](README.md)
 
-This document describes LicoUp's boundary against the published
-`licoarc-client` adapter. Lico Arc Protocol remains the wire authority; the
+This document describes Lico's boundary against the published
+`licoarc-client` adapter. Cordinary Protocol remains the wire authority; the
 station-facing transport contract, envelope validation, Pairwise Protection,
 session, and replay policy are implemented by the pinned `licoarc` /
 `licoarc-client` releases, not by this repository. A station is independently
 implemented and intentionally untrusted; no station repository is a runtime
-or release dependency of LicoUp.
+or release dependency of Lico.
 
 ## Protocol and endpoint authority
 
-Lico Arc Protocol owns every stable wire-observable Pairwise Protection,
+Cordinary Protocol owns every stable wire-observable Pairwise Protection,
 Generic Message, Reliable Exchange, negotiation, and Transport Profile
-contract. LicoUp owns conforming local execution, private keys, Provider
+contract. Lico owns conforming local execution, private keys, Provider
 configuration, plaintext, history, backups, user trust, approvals, and local
 effects.
 
 The retired in-repository endpoint-protection preview — the local
 `licoarc.relay.v1` outer adapter, its OpenMLS pairwise sessions, ratchets,
 key transparency, and the HTTP BadTower station transport — is removed. The
-published LicoArc client stack is the only station adapter this repository
+published Cordinary client stack is the only station adapter this repository
 executes; there is no dual station-wire compatibility mode or translation
 gateway.
 
 ## Local adapter boundary
 
-LicoUp's side of the adapter owns four bounded responsibilities:
+Lico's side of the adapter owns four bounded responsibilities:
 
 - Credentials. The station URL and access token are explicit client
   configuration; no official-network default is populated. The device
@@ -70,7 +70,7 @@ code.
 A received packet is eligible for ACK and removal only after the client:
 
 1. accepts it through the SDK's closed outer validation;
-2. authenticates and verifies it inside the LicoArc session engine —
+2. authenticates and verifies it inside the Cordinary session engine —
    expected peer, session, direction, freshness, and replay state; and
 3. the processor applies the endpoint-authenticated command or result
    transition and reports `Done`.
