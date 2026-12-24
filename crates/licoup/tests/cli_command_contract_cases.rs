@@ -252,7 +252,7 @@ fn command_discovery_exposes_every_admitted_route_and_generated_method_without_r
     for route in route_authorities() {
         assert!(
             help.lines().any(|line| {
-                line.strip_prefix("  licoup ").is_some_and(|line| {
+                line.strip_prefix("  lico ").is_some_and(|line| {
                     line == route.path
                         || line
                             .strip_prefix(route.path)

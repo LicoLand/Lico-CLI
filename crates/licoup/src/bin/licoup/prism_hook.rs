@@ -484,7 +484,7 @@ impl Drop for PrismHookServer {
     }
 }
 
-/// CLI entry for `licoup prism hook [--event <event>] [--run-id <id>]`.
+/// CLI entry for `lico prism hook [--event <event>] [--run-id <id>]`.
 pub(super) fn entry(args: &[String]) -> Result<()> {
     let reply = run_shim(args);
     write_stdout_json(&reply)
