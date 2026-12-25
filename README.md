@@ -1,10 +1,10 @@
-# LicoUp CLI
+# Lico CLI
 
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue?style=flat-square)](LICENSE)
 [![Version: 0.6.1](https://img.shields.io/badge/version-0.6.1-e9bc4c?style=flat-square)](https://github.com/LicoLand/Lico-CLI/releases/latest)
 [![Rust: 1.95.0](https://img.shields.io/badge/rust-1.95.0-3a2d84?style=flat-square)](rust-toolchain.toml)
 
-LicoUp CLI is the standalone command-line client and native Rust engine behind the `lico` program and its process entry points. It owns the Rust workspace for [Lico](https://lico.chat/): the client kernel, local state and conversation stores, agent adapters, model catalog and quota inspection, gateways, workflow and collaboration runtimes, and publishable crates.
+Lico CLI is the standalone command-line client and native Rust engine behind the `lico` program and its process entry points. It owns the Rust workspace for [Lico](https://lico.chat/): the client kernel, local state and conversation stores, agent adapters, model catalog and quota inspection, gateways, workflow and collaboration runtimes, and publishable crates.
 
 The Flutter desktop client lives in [Lico](https://github.com/LicoLand/Lico) ("Lico Desktop"), which runs the `lico` binary out of process over standard JSON-RPC 2.0 NDJSON (`lico serve --stdio`) and symmetric JSON subcommands (`lico <subcommand> --json`). See [the Desktop process contract](docs/CLI-JSONRPC-CONTRACT.md) for framing, methods, streaming notifications, cancellation, and `--exclusive-data-home` operations.
 

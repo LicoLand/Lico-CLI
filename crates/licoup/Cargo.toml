@@ -97,7 +97,7 @@ licoup-migrator.workspace = true
 licoup-private-gateway.workspace = true
 licoup-public-gateway.workspace = true
 credential-lease = { workspace = true }
-# The LicoArc endpoint client: the mailbox carrier, the receive loop, the
+# The Cordinary endpoint client: the mailbox carrier, the receive loop, the
 # pairing drives and the caller-owned port contracts the `devices` command
 # group composes.
 licoarc-client = { workspace = true }

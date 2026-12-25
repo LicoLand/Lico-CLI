@@ -161,7 +161,7 @@ hkdf = "0.12"
 icu_segmenter = { version = "2", features = ["compiled_data", "lstm"] }
 interprocess = "2.4"
 libc = "0.2"
-# The published LicoArc endpoint client, pinned to its registry version.
+# The published Cordinary endpoint client (currently pinned under its legacy crate name).
 licoarc-client = "=0.2.0"
 log = "0.4"
 mime_guess = "2.0"

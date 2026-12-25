@@ -1,5 +1,5 @@
 //! Platform-neutral secret-custody contract: the OS secret stores behind the
-//! LLM key vault, the gateway credentials and the LicoArc device custody.
+//! LLM key vault, the gateway credentials and the Cordinary device custody.
 //!
 //! Cryptographic and persistence code depends on this port. Platform keychains,
 //! biometric contexts, and in-memory test stores implement it in the outer layer.

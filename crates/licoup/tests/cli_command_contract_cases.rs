@@ -262,7 +262,7 @@ fn command_discovery_exposes_every_admitted_route_and_generated_method_without_r
             "registered route must be discoverable in help"
         );
     }
-    assert!(help.contains("Report LicoArc enrollment, paired devices and pending pairings."));
+    assert!(help.contains("Report Cordinary enrollment, paired devices and pending pairings."));
 }
 
 #[test]

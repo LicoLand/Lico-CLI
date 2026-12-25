@@ -115,7 +115,7 @@ fn main() -> Result<()> {
         }));
         return conversation_host::serve_proxy();
     }
-    // Isolated LicoArc station receive loop moved OUT of conversation-host.
+    // Isolated Cordinary station receive loop moved OUT of conversation-host.
     if args.as_slice() == ["network", "serve", "--stdio"] {
         panic::set_hook(Box::new(|_| {
             eprintln!("lico network serve terminated unexpectedly");
@@ -181,7 +181,7 @@ fn main() -> Result<()> {
     emit_cli_execution(result, json_output, self_update)
 }
 
-/// Run the isolated LicoArc station receive loop until stdin closes.
+/// Run the isolated Cordinary station receive loop until stdin closes.
 fn serve_network_stdio() -> Result<()> {
     let receive_loop = licoup::domain::devices::host::start();
     let ready = json!({

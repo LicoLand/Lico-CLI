@@ -24,7 +24,7 @@ internal implementation is owned by its respective code module.
    conversation content, persistence, native frames, or network traffic.
 
 3. **Events are source-agnostic** — The Conversation Domain processes typed commands regardless
-   of whether they originate from local Flutter UI, a remote peer via Lico Arc, or a local
+   of whether they originate from local Flutter UI, a remote peer via Cordinary, or a local
    CLI command. This ensures the architecture supports IM group chat without core changes.
 
 4. **Conversation ID + Membership ID are mandatory routing keys** — Every command and every
@@ -704,48 +704,3 @@ Widget build(BuildContext context) {
 8. **Fire-and-forget commands**: Flutter never awaits a command response. The "response" is
    a state delta. Flutter renders current state continuously — the delta arrival IS the
    response, visible as a state change in the UI.
-
----
-
-## IM Extensibility Points (designed now, implemented later)
-
-| Extension | What's already in place | What's added later |
-|:---|:---|:---|
-| Group chat (N humans + M agents) | `memberships[]`, `membership_id` on all commands/deltas | Multi-member UI, typing indicators |
-| Remote peer messages | L3 is source-agnostic; delta model covers any message source | Lico Arc ingress feeds L3 same as local commands |
-| Multi-device sync | `FullSnapshot` on connect; state is replayable | Cross-device delta relay |
-| Offline messages | Messages have explicit `SendState` lifecycle | Queue + delivery receipts |
-| Typing indicators | Delta enum is extensible (add new variant) | `TypingStateChanged { membership_id, typing: bool }` |
-| Read receipts | Message model supports metadata | `MessageReadStateChanged { message_id, read_by }` |
-| Presence | Per-membership state fields | `MemberPresenceChanged { membership_id, presence }` |
-| Concurrent turns | **Concurrency is Agent-owned** — model already supports multiple active turns | UI for parallel turn display |
-
-### Why Agent-Owned Concurrency Enables IM
-
-In a group chat with multiple Agents:
-- Agent A may be executing a turn while Agent B is idle
-- Agent C may support concurrent turns (e.g., a stateless tool agent)
-- LicoUp does NOT decide who can run — each Agent's runtime decides
-
-This means the state model naturally supports:
-```rust
-// Future: multiple active turns in one conversation (group chat)
-struct ConversationState {
-    active_turns: Vec<TurnState>,  // plural, not Option<TurnState>
-    // ...
-}
-```
-
-The current `Option<TurnState>` is a simplification for 1:1 agent chat.
-Extending to `Vec<TurnState>` requires only a delta enum addition, not an architecture change.
-
----
-
-## Implementation Priority
-
-1. **Transport** — Use the native method registry and the Desktop JSON-RPC contract
-2. **L3 Projection completeness** — Ensure every Rust state change emits projection
-3. **L5 Settlement rules** — Remove false-completion/false-failure logic
-4. **L6 Faithful rendering** — Delete Flutter state fabrication
-5. **L4 Adapter compliance** — Ensure adapters report all signals, decide nothing
-6. **L2 Streaming** — Ensure low-latency stream path works with backpressure

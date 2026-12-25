@@ -1,4 +1,4 @@
-# LicoUp CLI Architecture
+# Lico CLI Architecture
 
 | Related Document | Language / Path | Authority |
 |:---|:---|:---|
@@ -6,7 +6,7 @@
 | **Localization** | [简体中文](README.zh-CN.md) | Localized Chinese projection |
 | **Documentation Index** | [docs/README.md](../README.md) | Documentation table of contents |
 
-This repository owns the LicoUp CLI workspace: the Rust crates behind
+This repository owns the Lico CLI workspace: the Rust crates behind
 `lico`, plus their schemas, SDK and
 components. The Flutter desktop client and the product-level guides live in the
 [Lico](https://github.com/LicoLand/Lico) monorepo; this page indexes only the architecture documentation kept in

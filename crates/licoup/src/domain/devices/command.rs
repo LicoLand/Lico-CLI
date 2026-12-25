@@ -1,8 +1,8 @@
-//! The application payload carried inside LicoArc session records.
+//! The application payload carried inside Cordinary session records.
 //!
 //! A paired device sends one [`DeviceCommand`] per record and receives one
 //! [`DeviceCommandResult`] back. The sender's identity is not a payload field:
-//! it is the LicoArc session's own trust fact, resolved by the caller to the
+//! it is the Cordinary session's own trust fact, resolved by the caller to the
 //! paired peer the session belongs to. This module owns the payload shape, the
 //! receive policy, the replay ledger keyed by peer and command id (delivery is
 //! at-least-once) and the result shaping; the local executor is a port.

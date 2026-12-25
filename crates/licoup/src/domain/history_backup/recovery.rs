@@ -144,7 +144,7 @@ impl RecoveryProgress {
     }
 }
 
-/// Caller-owned bridge to the pinned LicoArc authority implementation and to the
+/// Caller-owned bridge to the pinned Cordinary authority implementation and to the
 /// destination's own owners.
 ///
 /// There is deliberately no method here that commits the filesystem, the

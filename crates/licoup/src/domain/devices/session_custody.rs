@@ -1,4 +1,4 @@
-//! The session key custody: LicoArc `KeyCustody` over the OS secret store.
+//! The session key custody: Cordinary `KeyCustody` over the OS secret store.
 //!
 //! [`licoarc_client::FileCustody`] is the client's development backend: it
 //! keeps raw private keys in a plain file, which is not a product keystore.

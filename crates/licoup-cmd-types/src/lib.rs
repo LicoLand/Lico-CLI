@@ -1,4 +1,4 @@
-//! Shared lightweight command types and bulkhead helpers for LicoUp CLI domains.
+//! Shared lightweight command types and bulkhead helpers for Lico CLI domains.
 //!
 //! This crate intentionally has zero heavy dependencies (only `serde` and
 //! `serde_json`) and zero dependencies on any domain command crate or runtime

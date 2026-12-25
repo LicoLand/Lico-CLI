@@ -67,7 +67,7 @@ pub const ROUTES: &[RouteSpec] = &[
     route(
         &["network", "serve"],
         &[],
-        "Run the isolated LicoArc station receive loop (`--stdio`)",
+        "Run the isolated Cordinary station receive loop (`--stdio`)",
     ),
 ];
 
@@ -77,7 +77,7 @@ pub const fn descriptor() -> DomainDescriptor {
         prefix: "network",
         channel: DomainChannel::OneShot,
         default_lock_policy: LockPolicy::None,
-        summary: "LicoArc device enrollment, pairing, messaging, and isolated station receive loop.",
+        summary: "Cordinary device enrollment, pairing, messaging, and isolated station receive loop.",
         routes: ROUTES,
     }
 }
