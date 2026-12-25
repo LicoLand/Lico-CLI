@@ -41,7 +41,7 @@ cargo test --locked -p licoup --lib -- \
 ## Outbound authority
 
 Device pairing and paired-device commands run through `domain::devices` over
-LicoArc. The kernel resolves the optional package through its installed
+Cordinary. The kernel resolves the optional package through its installed
 manifest, not a Cargo dependency. When no package has taken over the command
 path, the process reports `LegacyInKernel`. An installed package's refusal
 does not fall back to that path.

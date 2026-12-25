@@ -47,7 +47,7 @@ pub fn set_portable_data_dir_override(path: Option<PathBuf>) -> Option<PathBuf> 
 /// The desktop owns the custody helper, while independently supervised
 /// sidecars remain in the outer app's executable directory.
 pub fn desktop_bundle_for_cli(executable: &Path) -> Option<&Path> {
-    if !executable.ends_with("Contents/Helpers/LicoUpCustody.app/Contents/MacOS/licoup") {
+    if !executable.ends_with("Contents/Helpers/LicoUpCustody.app/Contents/MacOS/lico") {
         return None;
     }
     executable.ancestors().nth(6).filter(|bundle| {
@@ -454,25 +454,25 @@ mod tests {
     #[test]
     fn custody_helper_resolves_outer_app_and_sidecars() {
         let bundle = Path::new("fixture/Custom Client.app");
-        let cli = bundle.join("Contents/Helpers/LicoUpCustody.app/Contents/MacOS/licoup");
+        let cli = bundle.join("Contents/Helpers/LicoUpCustody.app/Contents/MacOS/lico");
         assert_eq!(desktop_bundle_for_cli(&cli), Some(bundle));
         assert_eq!(
             packaged_binary_directory(&cli),
             Some(bundle.join("Contents/MacOS"))
         );
         assert_eq!(
-            desktop_bundle_for_cli(&bundle.join("Contents/MacOS/licoup")),
+            desktop_bundle_for_cli(&bundle.join("Contents/MacOS/lico")),
             None
         );
         assert_eq!(
-            desktop_bundle_for_cli(Path::new("fixture/LicoUpCustody.app/Contents/MacOS/licoup")),
+            desktop_bundle_for_cli(Path::new("fixture/LicoUpCustody.app/Contents/MacOS/lico")),
             None
         );
     }
 
     #[test]
     fn standalone_cli_keeps_its_packaged_siblings() {
-        let cli = Path::new("fixture/bin/licoup");
+        let cli = Path::new("fixture/bin/lico");
         assert_eq!(desktop_bundle_for_cli(cli), None);
         assert_eq!(
             packaged_binary_directory(cli),

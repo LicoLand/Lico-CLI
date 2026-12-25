@@ -410,7 +410,7 @@ fn command_binding(
         event,
         reaction: ahe::lifecycle::Reaction::Command {
             command: format!(
-                "licoup prism hook --stdin-json true --json --event {wire_event} --run-id {run_hex}"
+                "lico prism hook --stdin-json true --json --event {wire_event} --run-id {run_hex}"
             ),
         },
         guard: ahe::lifecycle::Guard::Every,
@@ -1193,7 +1193,7 @@ mod tests {
         assert_eq!(bindings[0]["name"], "stop-veto");
         assert_eq!(bindings[0]["intent"], "enforce");
         let command = bindings[0]["reaction"]["command"].as_str().unwrap();
-        assert!(command.contains("licoup prism hook"));
+        assert!(command.contains("lico prism hook"));
         assert!(command.contains("--event stop-veto"));
         assert!(command.contains(&hex_encode(&[1; 16])));
 
@@ -1314,7 +1314,7 @@ mod tests {
             .expect("spec entry")
             .path();
         let spec = std::fs::read_to_string(&spec_path).expect("spec body");
-        assert!(spec.contains("licoup prism hook"));
+        assert!(spec.contains("lico prism hook"));
         assert!(spec.contains(&hex_encode(&input.run_id)));
 
         let ledger = root

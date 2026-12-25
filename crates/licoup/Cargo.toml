@@ -204,7 +204,7 @@ name = "native_backend"
 harness = false
 
 [[bin]]
-name = "licoup"
+name = "lico"
 path = "src/bin/licoup.rs"
 
 

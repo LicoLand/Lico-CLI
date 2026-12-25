@@ -38,7 +38,7 @@ struct Args {
 fn run(raw: Vec<String>) -> Result<(), &'static str> {
     if raw.iter().any(|a| a == "--help" || a == "-h") {
         println!(
-            "licoup agent run --mode rpc --profile base|plan --gateway-base-url http://127.0.0.1:PORT --model ID --workspace ABS --session-id UUID [--resume] [--plan-path ABS]"
+            "lico agent run --mode rpc --profile base|plan --gateway-base-url http://127.0.0.1:PORT --model ID --workspace ABS --session-id UUID [--resume] [--plan-path ABS]"
         );
         return Ok(());
     }

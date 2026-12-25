@@ -4,7 +4,7 @@ Updated: 2026-10-01
 
 English (Normative) · [简体中文](SECURITY-AND-DATA-BOUNDARY.zh-CN.md) · [Back to Architecture README](README.md)
 
-This document defines LicoUp client security boundaries, data flow rules, virtual machine integration isolation, and endpoint encryption standards.
+This document defines Lico client security boundaries, data flow rules, virtual machine integration isolation, and endpoint encryption standards.
 
 ## 1. Virtual Machine Discovery and Remote Protocol Boundaries
 
@@ -20,9 +20,9 @@ It passes one fixed, shell-quoted guest command. Both ACP and Hermes TUI gateway
 
 ## 2. Platform Secret Custody
 
-The client probes platform capabilities and selects system secure storage when available, otherwise explicitly falling back to ephemeral in-memory storage. Private key custody and local Provider selection remain LicoUp responsibilities; wire-observable profiles and negotiation belong to the fixed Lico Arc Protocol Line.
+The client probes platform capabilities and selects system secure storage when available, otherwise explicitly falling back to ephemeral in-memory storage. Private key custody and local Provider selection remain Lico responsibilities; wire-observable profiles and negotiation belong to the fixed Cordinary Protocol Line.
 
-Cross-device envelopes, carriers, sessions and record protection belong to LicoArc and are consumed through the `licoarc-client` crate (mailbox carrier, receive loop, session drives). LicoUp keeps the device key in the OS secret store, the application command payload, its receive policy and replay ledger (`domain::devices`), and the command group the Desktop calls.
+Cross-device envelopes, carriers, sessions and record protection belong to Cordinary and are consumed through the `licoarc-client` crate (mailbox carrier, receive loop, session drives). Lico keeps the device key in the OS secret store, the application command payload, its receive policy and replay ledger (`domain::devices`), and the command group the Desktop calls.
 
 ## 3. Provider-Managed History and Recovery
 
@@ -40,16 +40,16 @@ and never locks default history reads. Replacement-device recovery prepares
 identity authority and the complete available history before one atomic
 caller-owned commit; identity material cannot restore missing history.
 
-LicoUp never routes this history through or stores it at a Station; malicious
+Lico never routes this history through or stores it at a Station; malicious
 Stations remain outside the history path. This path makes no mandatory notary
-or endpoint attestation/evidence promise; any evidence LicoUp shows remains
+or endpoint attestation/evidence promise; any evidence Lico shows remains
 local and scoped to the operation that produced it.
 
 ```mermaid
 flowchart LR
     U["User"] --> A["Provider authorization"]
     A --> H["Provider-managed retained history"]
-    H --> L["LicoUp local projection"]
+    H --> L["Lico local projection"]
     R["History recovery"] --> H
     E["Explicit client encryption"] -.-> H
     I["Identity recovery"] -.->|separate flow| K["Endpoint identity and keys"]
@@ -65,18 +65,18 @@ sequenceDiagram
     participant B as Client B
     A->>A: User selects B and approves content
     A->>A: Encrypt for B
-    A->>R: 5-field Lico Arc envelope
+    A->>R: 5-field Cordinary envelope
     R->>B: Forward opaque protected payload
     B->>B: Authenticate, verify freshness/replay, and decrypt
 ```
 
 The client strictly adheres to these data boundaries:
-- **Data Locality**: Local paths, logs, canonical history, local projections, usage records, credentials, and raw runtime data stay on-device. Provider-managed history remains with its authorized provider; LicoUp does not use a Station as its storage.
+- **Data Locality**: Local paths, logs, canonical history, local projections, usage records, credentials, and raw runtime data stay on-device. Provider-managed history remains with its authorized provider; Lico does not use a Station as its storage.
 - **Plaintext Control**: Default scenarios never send sensitive runtime data or user content in plaintext to servers.
 - **Controlled Disclosure**: External MCP requests contain only exact text and files shown in one-shot user confirmations.
 - **Ciphertext in Transit**: Content leaving the client without explicit external service confirmation must be encrypted for the designated peer.
 - **Encrypt-then-Send, Verify-then-Use**: Senders encrypt before network transmission; receivers authenticate and verify freshness/anti-replay before consumption.
-- **Zero-Trust Stations**: Compatible stations are outside the trusted boundary and outside LicoUp's history path. Private keys and approval policies stay entirely with endpoints.
+- **Zero-Trust Stations**: Compatible stations are outside the trusted boundary and outside Lico's history path. Private keys and approval policies stay entirely with endpoints.
 - **Safe Summaries**: Logs and reports retain only security summaries, never raw user content or secret keys.
 
 ## 5. Collaboration authority and isolation

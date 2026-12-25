@@ -106,7 +106,7 @@ BACKUP="$4"
 HANDOFF="$5"
 TICKET="$6"
 REJECTED="$HANDOFF.rejected"
-APP_NAME="licoup"
+APP_NAME="lico"
 trap '/bin/rm -f -- "$TICKET"; /bin/mv -f -- "$HANDOFF" "$REJECTED"' EXIT
 while /bin/kill -0 "$GUI_PID" 2>/dev/null; do
   /bin/sleep 1
@@ -153,7 +153,7 @@ $backup = $args[3]
 $handoff = $args[4]
 $ticket = $args[5]
 $rejected = "$handoff.rejected"
-$appName = 'licoup.exe'
+$appName = 'lico.exe'
 while ($null -ne (Get-Process -Id $guiPid -ErrorAction SilentlyContinue)) {
   Start-Sleep -Seconds 1
 }

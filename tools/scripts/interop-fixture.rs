@@ -76,7 +76,7 @@ pub fn build(repo: &Path, work: &Path, output: &Path, with_signer: bool) -> Resu
             "-p",
             "licoup",
             "--bin",
-            "licoup",
+            "lico",
         ]);
     if with_signer {
         cmd.args(["--example", "sign-cli-release"]);
@@ -86,7 +86,7 @@ pub fn build(repo: &Path, work: &Path, output: &Path, with_signer: bool) -> Resu
     ensure_private_dir(output)?;
     let debug = target.join("debug");
     fs::copy(
-        debug.join(format!("licoup{}", std::env::consts::EXE_SUFFIX)),
+        debug.join(format!("lico{}", std::env::consts::EXE_SUFFIX)),
         output.join(verifier_name()),
     )?;
     let mut signers = pins;

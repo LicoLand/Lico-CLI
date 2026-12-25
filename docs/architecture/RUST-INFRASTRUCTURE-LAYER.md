@@ -31,7 +31,7 @@ flowchart TB
         DB["1. Database Storage<br/>SQLite/WAL Engine · Transaction Isolation · Migrations · Indices"]
         CONFIG["2. Dynamic Configuration System<br/>Hot-reloading & Dynamic Perception · Priority Merging · Overrides"]
         SECRETS["3. Secret & Key Custody Facade<br/>Crypto Abstraction · Key Derivation · Layered atop Native OS"]
-        NETWORK["4. Network & Transport<br/>HTTP/HTTPS · SSE Streams · RPC Client · SSH Tunnels · LicoArc Device Mailbox"]
+        NETWORK["4. Network & Transport<br/>HTTP/HTTPS · SSE Streams · RPC Client · SSH Tunnels · Cordinary Device Mailbox"]
         PTY["5. PTY / TTY Pseudo-Terminal & Subprocess (PTY / TTY & Subprocess)<br/>Master/Slave PTY · Window Resizing · Control Injections · Supervision"]
     end
 
@@ -86,7 +86,7 @@ flowchart TB
 - **Implementation Highlights**:
   - **HTTP / SSE Client**: High-throughput, backpressure-aware client for SSE streaming and vendor APIs.
   - **Secure Batch SSH Tunnels**: Launches system SSH in batch mode (`ssh -o BatchMode=yes -o StrictHostKeyChecking=yes`) for VM and remote agent bridges.
-  - **LicoArc Device Mailbox Boundary**: Desktop pairing, paired-device messages and results cross the untrusted station through the pinned published `licoarc-client` release; this repository owns no pairwise-session or envelope framing of its own.
+  - **Cordinary Device Mailbox Boundary**: Desktop pairing, paired-device messages and results cross the untrusted station through the pinned published `licoarc-client` release; this repository owns no pairwise-session or envelope framing of its own.
 - **Invariants**:
   - Manages byte/frame IO and connection lifecycles without inspecting semantic business state.
 

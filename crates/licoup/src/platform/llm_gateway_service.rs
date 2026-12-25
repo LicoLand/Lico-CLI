@@ -41,8 +41,8 @@ pub const REPORT_SCHEMA: &str = "licoup.llm-gateway-service.v1";
 
 const STATE_DIRECTORY: &str = "llm-gateway";
 /// Unified Gateway Runtime binary (LLM lower layer + Communication Channels):
-/// the same `licoup` program, re-executed with `gateway run`.
-const SIDECAR_BINARY: &str = "licoup";
+/// the same `lico` program, re-executed with `gateway run`.
+const SIDECAR_BINARY: &str = "lico";
 const MAX_CONFIG_BYTES: usize = 64 * 1024;
 const MAX_PID_BYTES: usize = 1024;
 const HEALTH_PROBE_BYTES: usize = 4 * 1024;

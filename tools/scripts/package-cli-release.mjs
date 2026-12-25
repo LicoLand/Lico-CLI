@@ -64,7 +64,7 @@ function assertNoHostPaths(bytes) {
 function buildBinary(target) {
   // Ask Cargo for its actual artifact rather than assuming a target-dir.
   const run = spawnSync('cargo', [
-    'build', '--locked', '--release', '-p', 'licoup', '--bin', 'licoup',
+    'build', '--locked', '--release', '-p', 'licoup', '--bin', 'lico',
     '--target', target, '--message-format=json-render-diagnostics',
   ], {
     cwd: root,
@@ -77,10 +77,10 @@ function buildBinary(target) {
   if (run.status !== 0) throw new Error('CLI release build failed');
   for (const line of run.stdout.trim().split('\n')) {
     const event = JSON.parse(line);
-    if (event.reason === 'compiler-artifact' && event.target.name === 'licoup' &&
+    if (event.reason === 'compiler-artifact' && event.target.name === 'lico' &&
         event.target.kind.includes('bin') && event.executable) return event.executable;
   }
-  throw new Error('Cargo did not report a licoup executable');
+  throw new Error('Cargo did not report a lico executable');
 }
 
 function member(name, bytes, mode) {

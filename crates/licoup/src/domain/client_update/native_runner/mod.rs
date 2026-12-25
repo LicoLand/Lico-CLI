@@ -196,11 +196,7 @@ fn validate_expanded_layout(plan: &ApplyPlan) -> Result<()> {
             let _ = checked_app_directory(&plan.expanded_dir, app_dir)?;
         }
         None => {
-            let executable_name = if cfg!(windows) {
-                "licoup.exe"
-            } else {
-                "licoup"
-            };
+            let executable_name = if cfg!(windows) { "lico.exe" } else { "lico" };
             let executable = plan.expanded_dir.join(executable_name);
             ensure!(
                 executable.is_file(),

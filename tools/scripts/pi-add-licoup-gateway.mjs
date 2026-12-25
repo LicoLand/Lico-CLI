@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * One-click: add LicoUp LLM Gateway to Pi Agent.
+ * One-click: add Lico LLM Gateway to Pi Agent.
  * Writes models.licoup-gateway.json sidecar, then merges only
  * providers.licoup-gateway into models.json (never wipes other providers).
  *
@@ -61,11 +61,11 @@ function defaultPiAgentRoot() {
 function resolveLicoupCli() {
   const candidates = [
     process.env.LICO_CLIENT_PATH,
-    join(repoRoot, "build", "crates", "licoup", "target", "debug", "licoup"),
-    join(repoRoot, "crates", "licoup", "target", "debug", "licoup"),
-    join(repoRoot, "target", "debug", "licoup"),
-    join(repoRoot, "build", "crates", "licoup", "target", "release", "licoup"),
-    join(repoRoot, "target", "release", "licoup"),
+    join(repoRoot, "build", "crates", "licoup", "target", "debug", "lico"),
+    join(repoRoot, "crates", "licoup", "target", "debug", "lico"),
+    join(repoRoot, "target", "debug", "lico"),
+    join(repoRoot, "build", "crates", "licoup", "target", "release", "lico"),
+    join(repoRoot, "target", "release", "lico"),
     join(
       repoRoot,
       "build",
@@ -77,7 +77,7 @@ function resolveLicoupCli() {
       "LicoUp.app",
       "Contents",
       "MacOS",
-      "licoup",
+      "lico",
     ),
   ].filter(Boolean);
   return candidates.find((path) => existsSync(path)) || "";
@@ -91,7 +91,7 @@ function buildLicoupCli() {
       "--manifest-path",
       "crates/licoup/Cargo.toml",
       "--bin",
-      "licoup",
+      "lico",
     ],
     { cwd: repoRoot, encoding: "utf8", stdio: "inherit" },
   );
@@ -218,7 +218,7 @@ function mergeIntoModelsJson({ configRoot, provider }) {
 }
 
 function printUsage() {
-  process.stdout.write(`Add LicoUp LLM Gateway to Pi Agent (sidecar + merge into models.json).
+  process.stdout.write(`Add Lico LLM Gateway to Pi Agent (sidecar + merge into models.json).
 
 Usage:
   npm run client:pi:add-gateway
@@ -299,7 +299,7 @@ function main() {
     process.stdout.write(`Provider ids now: ${merged.providerIds.join(", ")}\n`);
   }
   process.stdout.write(
-    `Pick provider licoup-gateway in Pi (/model). Ensure LicoUp LLM Gateway is running (default ${DEFAULT_GATEWAY_ORIGIN}).\n`,
+    `Pick provider licoup-gateway in Pi (/model). Ensure Lico LLM Gateway is running (default ${DEFAULT_GATEWAY_ORIGIN}).\n`,
   );
 }
 

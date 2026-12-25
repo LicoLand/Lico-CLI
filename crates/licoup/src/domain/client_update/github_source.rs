@@ -34,7 +34,7 @@ pub(super) const UPDATE_MANIFEST_ASSET: &str = "LicoUp-update-manifest.json";
 /// fetches the keys document (keys are bundled at build time).
 #[allow(dead_code)]
 pub(super) const UPDATE_KEYS_ASSET: &str = "LicoUp-update-public-keys.json";
-const DEFAULT_REPO: &str = "LicoLand/LicoUp";
+const DEFAULT_REPO: &str = "LicoLand/Lico";
 const MAX_RELEASE_METADATA_BYTES: u64 = 2 * 1024 * 1024;
 const RELEASE_CACHE_TTL_SECONDS: u64 = 6 * 60 * 60;
 const MAX_REDIRECTS: usize = 4;

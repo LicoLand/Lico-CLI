@@ -63,18 +63,18 @@ fn main() -> Result<()> {
         return licoup::domain::client_update::launcher_action(root.as_ref(), attempt);
     }
     if args.as_slice() == ["--version"] {
-        println!("licoup {}", env!("CARGO_PKG_VERSION"));
+        println!("lico {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     if args.as_slice() == ["serve", "--help"]
         || args.as_slice() == ["conversation", "serve", "--help"]
     {
         println!(
-            "Usage: licoup serve --stdio\nUsage: licoup conversation serve --stdio\nServe the native JSON-RPC 2.0 interface over standard input/output."
+            "Usage: lico serve --stdio\nUsage: lico conversation serve --stdio\nServe the native JSON-RPC 2.0 interface over standard input/output."
         );
         return Ok(());
     }
-    // Process-mode entries: the single `licoup` binary also carries the Lico
+    // Process-mode entries: the single `lico` binary also carries the Lico
     // Agent runtime and the LLM gateway service process. They dispatch before
     // command admission and each acquires its own data-home lease.
     if args.len() >= 2 && args[..2] == ["agent", "run"] {
@@ -101,7 +101,7 @@ fn main() -> Result<()> {
         && !self_update
         && let Err(error) = licoup::install_environment_ports()
     {
-        eprintln!("licoup environment ports remain unavailable: {error}");
+        eprintln!("lico environment ports remain unavailable: {error}");
     }
     // Dedicated conversation/Prism/catalog stdio RPC stream (with legacy alias).
     if args.as_slice() == ["conversation", "serve", "--stdio"]
@@ -111,14 +111,14 @@ fn main() -> Result<()> {
         // process panic hook equally bounded so a panic payload cannot leak a
         // path, command argument, or secret to the parent application's logs.
         panic::set_hook(Box::new(|_| {
-            eprintln!("licoup RPC command terminated unexpectedly");
+            eprintln!("lico RPC command terminated unexpectedly");
         }));
         return conversation_host::serve_proxy();
     }
     // Isolated LicoArc station receive loop moved OUT of conversation-host.
     if args.as_slice() == ["network", "serve", "--stdio"] {
         panic::set_hook(Box::new(|_| {
-            eprintln!("licoup network serve terminated unexpectedly");
+            eprintln!("lico network serve terminated unexpectedly");
         }));
         return serve_network_stdio();
     }
@@ -127,7 +127,7 @@ fn main() -> Result<()> {
         || args.as_slice() == ["system", "serve", "--stdio", "--exclusive-data-home"]
     {
         panic::set_hook(Box::new(|_| {
-            eprintln!("licoup data-home operation terminated unexpectedly");
+            eprintln!("lico data-home operation terminated unexpectedly");
         }));
         let stdin = io::stdin();
         return serve_data_home_stdio_rpc(stdin.lock(), io::stdout(), execute_rpc_cli).map(|_| ());
@@ -141,7 +141,7 @@ fn main() -> Result<()> {
     }
     if args.as_slice() == ["rpc", "conversation-host"] {
         panic::set_hook(Box::new(|_| {
-            eprintln!("licoup conversation RPC host terminated unexpectedly");
+            eprintln!("lico conversation RPC host terminated unexpectedly");
         }));
         // Only the persistent conversation SQLite writer holds a shared
         // data-home lease so exclusive relocation can stop and drain it safely.

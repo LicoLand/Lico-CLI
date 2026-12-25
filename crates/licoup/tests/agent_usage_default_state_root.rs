@@ -12,7 +12,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-const CLI: &str = env!("CARGO_BIN_EXE_licoup");
+const CLI: &str = env!("CARGO_BIN_EXE_lico");
 
 fn isolated_home(tag: &str) -> std::path::PathBuf {
     let fixture = std::env::temp_dir().join(format!(

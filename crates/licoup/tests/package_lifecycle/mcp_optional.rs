@@ -32,7 +32,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const CLI: &str = env!("CARGO_BIN_EXE_licoup");
+const CLI: &str = env!("CARGO_BIN_EXE_lico");
 const MCP_PACKAGE: &str = "org.licoland.feature.mcp";
 const MCP_CAPABILITY: &str = "mcp-server.v1";
 
@@ -65,7 +65,7 @@ impl Fixture {
         fs::create_dir_all(&home).unwrap();
         fs::create_dir_all(&data_root).unwrap();
         // The hermetic client: the only programs beside it are its own.
-        let cli = bin.join("licoup");
+        let cli = bin.join("lico");
         fs::copy(CLI, &cli).unwrap();
         fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
         let locator = locator_path(&home);
@@ -82,7 +82,7 @@ impl Fixture {
     }
 
     fn cli(&self) -> Command {
-        let mut command = Command::new(self.bin.join("licoup"));
+        let mut command = Command::new(self.bin.join("lico"));
         command
             .env("HOME", &self.home)
             .env_remove("LICOUP_HOME")

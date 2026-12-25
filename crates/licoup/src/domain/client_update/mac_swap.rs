@@ -418,7 +418,7 @@ mod tests {
         }
         let (record, _) = read_attempt(&root, &id).unwrap().unwrap();
         let boot = if claim {
-            live.join("Contents/MacOS/licoup")
+            live.join("Contents/MacOS/lico")
         } else {
             root.join("unrelated")
         };

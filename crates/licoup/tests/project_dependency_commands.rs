@@ -69,7 +69,7 @@ impl CliFixture {
 
     /// Run one real CLI invocation and return its complete output.
     fn output(&self, args: &[String]) -> std::process::Output {
-        Command::new(env!("CARGO_BIN_EXE_licoup"))
+        Command::new(env!("CARGO_BIN_EXE_lico"))
             .args(args)
             .env("HOME", &self.home)
             .env("USERPROFILE", &self.home)

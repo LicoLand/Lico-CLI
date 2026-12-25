@@ -46,7 +46,7 @@ impl Drop for ChildGuard {
 }
 
 fn licoup_cmd(home: &Path) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_licoup"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lico"));
     cmd.env("LICOUP_HOME", home)
         .env("HOME", home.join("home"))
         .env("XDG_CONFIG_HOME", home.join("home/config"))

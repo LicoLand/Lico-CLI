@@ -27,10 +27,10 @@ impl Fixture {
         licoup_foundation::platform::file_security::ensure_private_dir(root.path()).unwrap();
         let cli = root
             .path()
-            .join(format!("licoup{}", std::env::consts::EXE_SUFFIX));
+            .join(format!("lico{}", std::env::consts::EXE_SUFFIX));
         fs::write(
             &cli,
-            format!("#!/bin/sh\necho licoup {}\n", env!("CARGO_PKG_VERSION")),
+            format!("#!/bin/sh\necho lico {}\n", env!("CARGO_PKG_VERSION")),
         )
         .unwrap();
         fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
@@ -138,7 +138,7 @@ fn archive(script: &[u8]) -> Vec<u8> {
     header.set_mode(0o755);
     header.set_size(script.len() as u64);
     header.set_cksum();
-    archive.append_data(&mut header, "licoup", script).unwrap();
+    archive.append_data(&mut header, "lico", script).unwrap();
     archive.into_inner().unwrap().finish().unwrap()
 }
 
@@ -146,7 +146,9 @@ fn archive(script: &[u8]) -> Vec<u8> {
 #[test]
 fn standalone_install_checks_digest_size_and_restores_failed_candidate() {
     let f = Fixture::new();
-    let bytes = archive(b"#!/bin/sh\ncase \"$0\" in */.licoup-update-*/*) echo 'licoup 999.0.0';; *) exit 1;; esac\n");
+    let bytes = archive(
+        b"#!/bin/sh\ncase \"$0\" in */.licoup-update-*/*) echo 'lico 999.0.0';; *) exit 1;; esac\n",
+    );
     let manifest = f.manifest(&bytes, 1);
     f.sign(&manifest);
     let file = f
@@ -162,13 +164,13 @@ fn standalone_install_checks_digest_size_and_restores_failed_candidate() {
     let out = f.cmd(&f.cli).arg("--version").output().unwrap();
     assert_eq!(
         String::from_utf8(out.stdout).unwrap().trim(),
-        format!("licoup {}", env!("CARGO_PKG_VERSION"))
+        format!("lico {}", env!("CARGO_PKG_VERSION"))
     );
-    f.sign(&f.manifest(&archive(b"#!/bin/sh\necho 'licoup 999.0.0'\n"), 2));
+    f.sign(&f.manifest(&archive(b"#!/bin/sh\necho 'lico 999.0.0'\n"), 2));
     assert_eq!(f.update(false).1["phase"], "applied");
     assert_eq!(
         f.cmd(&f.cli).arg("--version").output().unwrap().stdout,
-        b"licoup 999.0.0\n"
+        b"lico 999.0.0\n"
     );
 }
 
@@ -176,7 +178,7 @@ fn standalone_install_checks_digest_size_and_restores_failed_candidate() {
 fn stale_updater_observes_the_installed_version_and_cannot_override_the_lock() {
     let f = Fixture::new();
     f.sign(&f.manifest(b"unused", 4));
-    fs::write(&f.cli, b"#!/bin/sh\necho licoup 1000.0.0\n").unwrap();
+    fs::write(&f.cli, b"#!/bin/sh\necho lico 1000.0.0\n").unwrap();
     let (ok, v) = f.update(false);
     assert!(ok);
     assert_eq!(v["phase"], "upToDate");
@@ -197,7 +199,7 @@ fn local_signed_manifest_obeys_installed_track_matrix() {
         ("0.3.4-rc.1", "0.4.0", true),
     ] {
         let f = Fixture::new();
-        fs::write(&f.cli, format!("#!/bin/sh\necho licoup {installed}\n")).unwrap();
+        fs::write(&f.cli, format!("#!/bin/sh\necho lico {installed}\n")).unwrap();
         let mut doc = f.manifest(b"unused", 1);
         doc["version"] = candidate.into();
         doc["artifacts"][0]["fileName"] = format!("licoup-{candidate}-{}.tar.gz", f.target).into();

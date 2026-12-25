@@ -9,7 +9,7 @@
 | Subagents MCP adapter | [Subagent MCP](../protocols/subagent-mcp.md) |
 
 This document owns the local native CLI entry and its discovery behavior.
-`licoup` is the primary local facade for the native core. It admits commands,
+`lico` is the primary local facade for the native core. It admits commands,
 starts or connects to the native host, and presents results without Flutter.
 Flutter and the independent MCP process are clients of that native boundary.
 The CLI does not replace direct approval, membership admission, platform
@@ -18,8 +18,8 @@ authentication, or protected-effect checks in the core.
 ## Discover and invoke
 
 ```sh
-licoup help
-licoup commands
+lico help
+lico commands
 ```
 
 Help and the `licoup.cli-catalog/v1` JSON catalog come from the same command
@@ -33,9 +33,9 @@ to read one JSON object from private standard input. Keep user content and
 credentials out of shell arguments and shell history.
 
 ```sh
-licoup conversation execute --stdin-json true < request.json
-licoup strategy execute --stdin-json true < request.json
-licoup subagents execute --stdin-json true < invocation.json
+lico conversation execute --stdin-json true < request.json
+lico strategy execute --stdin-json true < request.json
+lico subagents execute --stdin-json true < invocation.json
 ```
 
 `conversation execute` and `strategy execute` use the durable native host by
@@ -49,15 +49,15 @@ the Conversation domain.
 
 ## Persistent methods and streams
 
-Any method in `licoup commands` → `rpc.methods` is callable through:
+Any method in `lico commands` → `rpc.methods` is callable through:
 
 ```sh
-licoup rpc call METHOD --stdin-json true < params.json
+lico rpc call METHOD --stdin-json true < params.json
 ```
 
 The body is the method's `params` object. `rpc call` writes complete JSON-RPC
 2.0 lines: progress notifications followed by one response. For bidirectional
-clients launch `licoup serve --stdio`. The binary supervises the durable host.
+clients launch `lico serve --stdio`. The binary supervises the durable host.
 The [Desktop contract](../CLI-JSONRPC-CONTRACT.md) defines the method catalog,
 IDs, progress and cancellation, and the dedicated data-home process.
 

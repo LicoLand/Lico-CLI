@@ -8,7 +8,7 @@
       "rustEnv": "",
       "nodePlatform": "darwin",
       "nodeArch": "arm64",
-      "executableName": "licoup",
+      "executableName": "lico",
       "desktopBundled": true
     },
     {
@@ -18,7 +18,7 @@
       "rustEnv": "",
       "nodePlatform": "darwin",
       "nodeArch": "x64",
-      "executableName": "licoup",
+      "executableName": "lico",
       "desktopBundled": false
     },
     {
@@ -28,7 +28,7 @@
       "rustEnv": "gnu",
       "nodePlatform": "linux",
       "nodeArch": "arm64",
-      "executableName": "licoup",
+      "executableName": "lico",
       "desktopBundled": true
     },
     {
@@ -38,7 +38,7 @@
       "rustEnv": "gnu",
       "nodePlatform": "linux",
       "nodeArch": "x64",
-      "executableName": "licoup",
+      "executableName": "lico",
       "desktopBundled": true
     },
     {
@@ -48,7 +48,7 @@
       "rustEnv": "msvc",
       "nodePlatform": "win32",
       "nodeArch": "x64",
-      "executableName": "licoup.exe",
+      "executableName": "lico.exe",
       "desktopBundled": true
     },
     {
@@ -58,7 +58,7 @@
       "rustEnv": "msvc",
       "nodePlatform": "win32",
       "nodeArch": "arm64",
-      "executableName": "licoup.exe",
+      "executableName": "lico.exe",
       "desktopBundled": false
     }
   ]

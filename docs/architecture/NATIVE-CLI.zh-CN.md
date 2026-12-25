@@ -8,7 +8,7 @@
 | Canonical Conversation | [会话领域](CONVERSATION-DOMAIN.zh-CN.md) |
 | Subagents MCP 适配器 | [Subagent MCP](../protocols/subagent-mcp.zh-CN.md) |
 
-本文拥有本地原生 CLI 入口与发现行为。`licoup` 是原生核心的主要本地
+本文拥有本地原生 CLI 入口与发现行为。`lico` 是原生核心的主要本地
 门面。它准入命令、启动或连接原生宿主并呈现结果，不依赖 Flutter。
 Flutter 与独立 MCP 进程均调用该原生边界。CLI 保留核心中的直接批准、
 Membership 准入、平台认证与受保护效果检查。
@@ -16,8 +16,8 @@ Membership 准入、平台认证与受保护效果检查。
 ## 发现与调用
 
 ```sh
-licoup help
-licoup commands
+lico help
+lico commands
 ```
 
 帮助与 `licoup.cli-catalog/v1` JSON 目录均从准入使用的同一命令注册表
@@ -28,9 +28,9 @@ licoup commands
 标准输入读取一个 JSON 对象。用户内容和凭据不应进入命令行参数或 shell 历史。
 
 ```sh
-licoup conversation execute --stdin-json true < request.json
-licoup strategy execute --stdin-json true < request.json
-licoup subagents execute --stdin-json true < invocation.json
+lico conversation execute --stdin-json true < request.json
+lico strategy execute --stdin-json true < request.json
+lico subagents execute --stdin-json true < invocation.json
 ```
 
 `conversation execute` 与 `strategy execute` 默认使用持久原生宿主，
@@ -42,14 +42,14 @@ licoup subagents execute --stdin-json true < invocation.json
 
 ## 持久方法与流
 
-`licoup commands` → `rpc.methods` 中的每个方法都可通过下列入口调用：
+`lico commands` → `rpc.methods` 中的每个方法都可通过下列入口调用：
 
 ```sh
-licoup rpc call METHOD --stdin-json true < params.json
+lico rpc call METHOD --stdin-json true < params.json
 ```
 
 请求体为方法的 `params` 对象。`rpc call` 按行输出 JSON-RPC 2.0 通知和响应。
-双向客户端启动 `licoup serve --stdio`，由原生程序管理持久宿主。
+双向客户端启动 `lico serve --stdio`，由原生程序管理持久宿主。
 [Desktop 进程契约](../CLI-JSONRPC-CONTRACT.md) 定义方法、参数、关联标识、取消及独占数据操作。
 
 本地 `agent.conversation.execution` 流查看一轮精确 dispatch。

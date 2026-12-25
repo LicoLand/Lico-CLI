@@ -4,7 +4,7 @@ English (normative) · [简体中文](lico-agent.zh-CN.md)
 
 Authority: `licoup-agent-targets`' `domain/lico_agent/`,
 `licoup-agent-lico-agent`'s `driver/`, the shared `platform/process_sandbox/`
-primitive, and the `licoup agent run` process entry of the single `licoup`
+primitive, and the `lico agent run` process entry of the single `lico`
 binary. Update this projection when
 those implementations or their verification change.
 
@@ -31,7 +31,7 @@ catalog. It is not a special Conversation, role, or orchestration owner.
 
 ## Sending through the CLI
 
-Send one `agent.conversation.send` request to `licoup serve --stdio`. Supply
+Send one `agent.conversation.send` request to `lico serve --stdio`. Supply
 `agent: "lico-agent"`, `text`, a Gateway `model`, and `cwd` naming an existing
 bounded project directory. `gatewayPort` selects the loopback Gateway port
 (default `15722`); `profile` defaults to `base`. The host launches its own

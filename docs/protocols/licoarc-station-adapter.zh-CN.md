@@ -1,28 +1,28 @@
-# Lico Arc 通讯站 Adapter
+# Cordinary 通讯站 Adapter
 
 [English（规范版本）](licoarc-station-adapter.md) ·
 简体中文（本地化） · [协议索引](README.md)
 
-本文描述 LicoUp 对已发布 `licoarc-client` adapter 的边界。线路权威仍属于
-Lico Arc Protocol；面向通讯站的传输契约、信封校验、Pairwise Protection、
+本文描述 Lico 对已发布 `licoarc-client` adapter 的边界。线路权威仍属于
+Cordinary Protocol；面向通讯站的传输契约、信封校验、Pairwise Protection、
 会话与防重放策略由固定的 `licoarc` / `licoarc-client` 发布版本实现，不属于
-本仓库。通讯站为独立实现且明确不可信；任何通讯站仓库都不是 LicoUp 的运行
+本仓库。通讯站为独立实现且明确不可信；任何通讯站仓库都不是 Lico 的运行
 或发布依赖。
 
 ## 协议与端点权威
 
-Lico Arc Protocol 拥有所有稳定、线上可观测的 Pairwise Protection、Generic
-Message、Reliable Exchange、协商与 Transport Profile 契约。LicoUp 拥有合规
+Cordinary Protocol 拥有所有稳定、线上可观测的 Pairwise Protection、Generic
+Message、Reliable Exchange、协商与 Transport Profile 契约。Lico 拥有合规
 本地执行、私钥、Provider 配置、明文、历史、备份、用户信任、审批和本地效果。
 
 仓库内已退役的端点保护预览——本地 `licoarc.relay.v1` 外层 adapter、其
 OpenMLS 成对会话、棘轮、密钥透明性与 HTTP BadTower 通讯站传输——均已移除。
-已发布的 LicoArc 客户端栈是本仓库执行的唯一通讯站 adapter；不存在双通讯站
+已发布的 Cordinary 客户端栈是本仓库执行的唯一通讯站 adapter；不存在双通讯站
 线路兼容模式或翻译网关。
 
 ## 本地 adapter 边界
 
-LicoUp 在 adapter 一侧承担四项有界职责：
+Lico 在 adapter 一侧承担四项有界职责：
 
 - 凭据。通讯站 URL 与访问令牌必须由客户端明确配置，不填充官方网络默认值。
   设备签名密钥不离开托管：`SessionCustody` 经 `KeyCustody` 在操作系统机密
@@ -54,7 +54,7 @@ Adapter 接受 HTTPS origin，也允许有界本机工作使用回环 HTTP；它
 接收报文只有按顺序完成以下步骤后，才可以 ACK 并移除：
 
 1. 通过 SDK 的封闭外层校验接受；
-2. 在 LicoArc 会话引擎内完成认证与校验——预期对端、会话、方向、新鲜性与
+2. 在 Cordinary 会话引擎内完成认证与校验——预期对端、会话、方向、新鲜性与
    防重放状态；
 3. 处理器应用端点认证的命令或结果状态转换并报告 `Done`。
 

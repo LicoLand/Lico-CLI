@@ -323,7 +323,7 @@ the `ConnectionState` delta will inform the UI.
 
 ## L2: Protocol Frame Transport
 
-**Location**: `crates/licoup/src/bin/licoup/stdio_rpc/` (`licoup serve --stdio`)
+**Location**: `crates/licoup/src/bin/licoup/stdio_rpc/` (`lico serve --stdio`)
 
 **Responsibility**: Bidirectional transport of Commands (↑) and StateDelta (↓) over stdio.
 Type safety enforced by **codegen from a shared schema** using **structured enums**.

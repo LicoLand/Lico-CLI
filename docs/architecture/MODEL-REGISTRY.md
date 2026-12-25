@@ -148,7 +148,7 @@ Partial effort coverage does not reduce model or source totals. Known effort
 rows describe only requests that supplied that fact. Normalization preserves
 prompt, cached-input, completion, total-token, and request counts.
 
-The [desktop usage scenario](https://github.com/LicoLand/LicoUp/blob/release/docs/functionality/CLIENT-DESKTOP.md#scenario-s-05--desktop-token-usage)
+The [desktop usage scenario](https://github.com/LicoLand/Lico/blob/release/docs/functionality/CLIENT-DESKTOP.md#scenario-s-05--desktop-token-usage)
 owns source and deduplication boundaries. The
-[design system](https://github.com/LicoLand/LicoUp/blob/release/docs/functionality/DESIGN-SYSTEM.md) owns palettes and hover cards;
+[design system](https://github.com/LicoLand/Lico/blob/release/docs/functionality/DESIGN-SYSTEM.md) owns palettes and hover cards;
 neither creates another model identity authority.
