@@ -200,7 +200,7 @@ pub enum HostResponse {
 
 pub fn request_for_wire_method(wire_method: &str, params: &Value) -> Result<Value> {
     ensure!(params.is_object(), "invalid_params");
-    if wire_method == "cli.execute" {
+    if wire_method == "execute" || wire_method == "cli.execute" {
         ensure!(
             params
                 .get("args")

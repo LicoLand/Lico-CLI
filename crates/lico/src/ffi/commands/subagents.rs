@@ -66,11 +66,17 @@ pub(super) fn handle_mcp_status(_: AdmittedCommand) -> Result<CliExecution> {
 
 pub(super) fn handle_mcp_stdio(command: AdmittedCommand) -> Result<CliExecution> {
     let caller_arg = command.option_text("caller");
-    let env_caller = std::env::var("LICOUP_MCP_CALLER_PROVIDER").ok();
+    let env_caller = std::env::var("LICO_MCP_CALLER_PROVIDER")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| std::env::var("LICOUP_MCP_CALLER_PROVIDER").ok());
     let scope = CallerScopeEnv {
-        conversation_id: read_nonempty_env("LICOUP_MCP_CONVERSATION_ID"),
-        membership_id: read_nonempty_env("LICOUP_MCP_MEMBERSHIP_ID"),
-        parent_dispatch_id: read_nonempty_env("LICOUP_MCP_PARENT_DISPATCH_ID"),
+        conversation_id: read_nonempty_env("LICO_MCP_CONVERSATION_ID")
+            .or_else(|| read_nonempty_env("LICOUP_MCP_CONVERSATION_ID")),
+        membership_id: read_nonempty_env("LICO_MCP_MEMBERSHIP_ID")
+            .or_else(|| read_nonempty_env("LICOUP_MCP_MEMBERSHIP_ID")),
+        parent_dispatch_id: read_nonempty_env("LICO_MCP_PARENT_DISPATCH_ID")
+            .or_else(|| read_nonempty_env("LICOUP_MCP_PARENT_DISPATCH_ID")),
         prism_run_lineage: std::env::var_os("PRISM_RUN_LINEAGE")
             .map(|value| {
                 value

@@ -24,11 +24,11 @@ const BACKEND: &str = "platform-user-presence-append-only-ledger-v1";
 const MAX_GENERATIONS: u64 = 4_096;
 
 pub fn store() -> Arc<dyn AuthorizedSecureRecordStore> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         test_store()
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     {
         static STORE: OnceLock<Arc<PlatformAuthorizedSecureRecordStore>> = OnceLock::new();
         STORE
@@ -351,7 +351,7 @@ fn authorization_scope_digest(request: &SecureRecordAuthorizationRequest) -> Str
     format!("{:x}", hasher.finalize())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn test_store() -> Arc<dyn AuthorizedSecureRecordStore> {
     static STORE: OnceLock<Arc<InMemoryAuthorizedSecureRecordStore>> = OnceLock::new();
     STORE
@@ -359,13 +359,13 @@ fn test_store() -> Arc<dyn AuthorizedSecureRecordStore> {
         .clone()
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 struct InMemoryAuthorizedSecureRecordStore {
     entries: std::sync::Mutex<std::collections::BTreeMap<SecureRecordLocator, Vec<LedgerEntry>>>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl InMemoryAuthorizedSecureRecordStore {
     fn head(&self, locator: &SecureRecordLocator) -> Result<LedgerHead> {
         let entries = self.entries.lock().unwrap();
@@ -384,7 +384,7 @@ impl InMemoryAuthorizedSecureRecordStore {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl AuthorizedSecureRecordStore for InMemoryAuthorizedSecureRecordStore {
     fn backend(&self) -> &'static str {
         BACKEND

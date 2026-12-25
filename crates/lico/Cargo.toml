@@ -184,6 +184,7 @@ lico-conversation-host = { workspace = true, features = ["test-support"] }
 lico-agent-targets = { workspace = true, features = ["test-support"] }
 lico-agent-drivers = { workspace = true, features = ["test-support"] }
 lico-runtime-adapters = { workspace = true, features = ["test-support"] }
+lico-custody = { workspace = true, features = ["test-support"] }
 lico-private-gateway.workspace = true
 lico-foundation = { workspace = true, features = ["test-support"] }
 # Compressed DeepSeek Harness session fixtures: the decoder lives in the

@@ -7,7 +7,8 @@ use lico_public_gateway::{application::server_definition, private_state};
 use std::process::ExitCode;
 
 const PREFIX: &str = "lico-subagent-mcp";
-const CALLER_ENV: &str = "LICOUP_MCP_CALLER_PROVIDER";
+const CALLER_ENV: &str = "LICO_MCP_CALLER_PROVIDER";
+const LEGACY_CALLER_ENV: &str = "LICOUP_MCP_CALLER_PROVIDER";
 
 pub fn run(args: &[String]) -> ExitCode {
     let argument = match args {
@@ -23,7 +24,10 @@ pub fn run(args: &[String]) -> ExitCode {
         eprintln!("{PREFIX}: subagent_mcp_discovery_unavailable");
         return ExitCode::FAILURE;
     }
-    let env = std::env::var(CALLER_ENV).ok();
+    let env = std::env::var(CALLER_ENV)
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| std::env::var(LEGACY_CALLER_ENV).ok());
     let env = env.as_deref().filter(|s| !s.trim().is_empty());
     if !matches!((argument, env), (Some(a), Some(e)) if a != e)
         && let Some(caller) = argument.or(env).map(str::trim).filter(|s| !s.is_empty())

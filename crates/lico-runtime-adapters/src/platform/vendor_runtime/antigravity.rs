@@ -94,7 +94,10 @@ pub fn valid_identity(request: &DurableIdentityRequest<'_>) -> bool {
 /// Host subagent caller-provider identity exported for child Agent processes.
 #[allow(dead_code)]
 pub fn subagent_caller_context() -> Option<String> {
-    let provider = std::env::var("LICOUP_MCP_CALLER_PROVIDER").ok()?;
+    let provider = std::env::var("LICO_MCP_CALLER_PROVIDER")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| std::env::var("LICOUP_MCP_CALLER_PROVIDER").ok())?;
     if provider.trim().is_empty() {
         return None;
     }

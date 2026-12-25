@@ -94,6 +94,7 @@ pub(super) fn temp_dir(prefix: &str) -> PathBuf {
     // below composes the product host the way `install_environment_ports` does
     // rather than inventing an empty catalog. A repeat install is refused, so
     // the first case in the process installs and the rest reuse it.
+    let _ = lico::install_environment_ports();
     let _ = agent_usage::host::install();
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)

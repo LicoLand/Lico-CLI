@@ -26,7 +26,7 @@ const MAX_CLI_ARGUMENT_BYTES: usize = 2 * 1024 * 1024;
 // re-derived from `build_command_table` whenever a route lands. The
 // cross-device entry's five routes and the project family's routes are part of
 // the registry and were missing from this authority before them.
-const AUTHORITATIVE_ROUTE_COUNT: usize = 193;
+const AUTHORITATIVE_ROUTE_COUNT: usize = 203;
 /// The  catalog also carries the three process-mode lanes the binary
 /// serves before command admission (, ,
 /// ).
@@ -2112,6 +2112,56 @@ fn route_authorities() -> Vec<RouteAuthority> {
         Options,
     );
     routes.push(RouteAuthority {
+        module: "marketplace.rs",
+        handler: "handle_source_add",
+        path: "market source-add",
+        required: &[("source-id", Text), ("url", Text)],
+        cardinality: Options,
+        options: options_for_route("market source-add"),
+        constraints: &[],
+    });
+    for (handler, path) in [
+        ("handle_source_list", "market source-list"),
+        ("handle_refresh", "market refresh"),
+        ("handle_list", "market list"),
+        ("handle_update", "market update"),
+    ] {
+        routes.push(RouteAuthority {
+            module: "marketplace.rs",
+            handler,
+            path,
+            required: &[],
+            cardinality: Options,
+            options: options_for_route(path),
+            constraints: &[],
+        });
+    }
+    for (handler, path, required) in [
+        (
+            "handle_search",
+            "market search",
+            &[("query", Text)] as &'static [(&'static str, RequiredArgumentKind)],
+        ),
+        ("handle_info", "market info", &[("plugin-id", Text)]),
+        ("handle_install", "market install", &[("plugin-id", Text)]),
+        ("handle_rollback", "market rollback", &[("plugin-id", Text)]),
+        (
+            "handle_uninstall",
+            "market uninstall",
+            &[("plugin-id", Text)],
+        ),
+    ] {
+        routes.push(RouteAuthority {
+            module: "marketplace.rs",
+            handler,
+            path,
+            required,
+            cardinality: Options,
+            options: options_for_route(path),
+            constraints: &[],
+        });
+    }
+    routes.push(RouteAuthority {
         module: "extension_host.rs",
         handler: "handle_serve",
         path: "extension-host serve",
@@ -3250,6 +3300,40 @@ fn options_for_route(path: &str) -> Vec<OptionAuthority> {
             value_option("operation", Text, false),
             value_option("stdin-json", Json, false),
             boolean_option("cancel"),
+        ],
+        "market source-add" => &[
+            value_option("data-root", Text, false),
+            value_option("require-signature", Text, false),
+        ],
+        "market source-list" | "market refresh" | "market info" | "market rollback" => {
+            &[value_option("data-root", Text, false)]
+        }
+        "market list" | "market search" => &[
+            value_option("data-root", Text, false),
+            value_option("tag", Text, false),
+            value_option("platform", Text, false),
+            value_option("compatible-only", Text, false),
+        ],
+        "market install" => &[
+            value_option("data-root", Text, false),
+            value_option("version", Text, false),
+            value_option("platform", Text, false),
+            value_option("catalog-id", Text, false),
+            value_option("approve-capabilities", Text, false),
+            value_option("mode", Text, false),
+            value_option("expected-digest", Text, false),
+        ],
+        "market update" => &[
+            value_option("data-root", Text, false),
+            value_option("plugin-id", Text, false),
+            value_option("all", Text, false),
+            value_option("platform", Text, false),
+            value_option("approve-capabilities", Text, false),
+            value_option("expected-digest", Text, false),
+        ],
+        "market uninstall" => &[
+            value_option("data-root", Text, false),
+            value_option("purge-data", Text, false),
         ],
         "extension-host serve" => &[
             value_option("await-ms", Text, false),

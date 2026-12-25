@@ -1,6 +1,10 @@
 use super::*;
 
 pub(super) fn execute_cli(args: Vec<String>) -> anyhow::Result<lico::ffi::commands::CliExecution> {
+    static INIT: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    INIT.get_or_init(|| {
+        let _ = lico::install_environment_ports();
+    });
     lico::ffi::commands::execute_cli(args)
 }
 

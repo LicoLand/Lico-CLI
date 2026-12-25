@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 /// The port module, which owns the composition's reach into the lane.
 const PORT_MODULE: &str = "agent_port.rs";
 
+/// The composition binding module implementing `lico_conversation_host::ports`.
+const CONV_HOST_PORT_MODULE: &str = "conv_host_ports.rs";
+
 /// The lane's own body, which implements the entries the port names.
 const LANE_MODULE: &str = "platform/conversation_lane.rs";
 
@@ -61,6 +64,7 @@ fn is_exempt(relative: &str) -> bool {
         || relative.starts_with("composition_tests/")
         || relative == LANE_MODULE
         || relative == PORT_MODULE
+        || relative == CONV_HOST_PORT_MODULE
 }
 
 #[test]

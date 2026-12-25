@@ -905,6 +905,7 @@ fn observe_reports_the_adapter_record_and_never_invents_one() {
 /// no composition yet, so one dispatch entry composes it — the refusal the
 /// empty request earns is beside the point.
 fn compose_runtime() {
+    let _ = lico::install_environment_ports();
     let _ = lico::dispatch_agent_operation("history", &serde_json::json!({}));
 }
 

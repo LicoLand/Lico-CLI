@@ -279,7 +279,8 @@ fn the_host_sources_do_not_reach_workflow_or_gateway() {
     // A local negative check on the slice's own sources. It proves the module
     // does not name the workflow runtime or the gateway; production linkage and
     // import-graph conformance remain the development graph tooling's evidence.
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/platform/extension_host");
+    let directory =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../lico-extensions-host/src/extension_host");
     let mut files = 0usize;
     for entry in fs::read_dir(&directory).expect("extension_host sources") {
         let path = entry.expect("entry").path();

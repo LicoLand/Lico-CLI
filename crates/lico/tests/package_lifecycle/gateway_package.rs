@@ -150,6 +150,7 @@ fn the_gateway_login_item_exists_only_while_its_package_is_installed() {
         store_root.clone(),
     );
 
+    let _ = lico::install_environment_ports();
     // 1. Without the package there is nothing to register, and no login item.
     assert_eq!(binding.installed().expect("installed"), None);
     assert!(

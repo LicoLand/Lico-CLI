@@ -7,6 +7,10 @@ license.workspace = true
 repository.workspace = true
 description = "L1 endpoint custody, secret store, authorized secure records, user presence, and LLM API key vault for Lico."
 
+[features]
+default = []
+test-support = []
+
 [dependencies]
 anyhow.workspace = true
 base64.workspace = true

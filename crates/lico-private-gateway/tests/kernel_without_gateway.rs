@@ -106,11 +106,11 @@ fn kernel_conversation_and_execution_owners_have_no_gateway_dependency() {
     // was extracted; it is still a conversation and execution owner this test
     // holds to the same rule, so it is named at the path that owns it now.
     let kernel_owners = [
-        "crates/lico/src/domain/conversations.rs",
-        "crates/lico/src/platform/conversation_lane.rs",
+        "crates/lico-conversation-host/src/domain/conversations.rs",
+        "crates/lico-conversation-host/src/platform/conversation_lane.rs",
         "crates/lico-agent-drivers/src/runtime_adapters/dispatch.rs",
-        "crates/lico/src/bin/lico/stdio_rpc/server/conversation.rs",
-        "crates/lico/src/bin/lico/conversation_host.rs",
+        "crates/lico-conversation-host/src/stdio_rpc/server/conversation.rs",
+        "crates/lico-conversation-host/src/conversation_host.rs",
     ];
     // The merged crate is kernel-linked for its contract (model, control
     // channels, state); the runtime surface is what kernel owners must never

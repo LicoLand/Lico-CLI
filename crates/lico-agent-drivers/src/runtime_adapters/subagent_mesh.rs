@@ -725,15 +725,15 @@ mod tests {
         );
 
         assert_eq!(
-            command_environment(&command, "LICOUP_MCP_CONVERSATION_ID").as_deref(),
+            command_environment(&command, "LICO_MCP_CONVERSATION_ID").as_deref(),
             Some("conversation:fixture")
         );
         assert_eq!(
-            command_environment(&command, "LICOUP_MCP_MEMBERSHIP_ID").as_deref(),
+            command_environment(&command, "LICO_MCP_MEMBERSHIP_ID").as_deref(),
             Some("membership:codex")
         );
         assert_eq!(
-            command_environment(&command, "LICOUP_MCP_PARENT_DISPATCH_ID"),
+            command_environment(&command, "LICO_MCP_PARENT_DISPATCH_ID"),
             None
         );
     }
@@ -791,7 +791,7 @@ mod tests {
         );
 
         assert_eq!(
-            command_environment(&command, "LICOUP_MCP_PARENT_DISPATCH_ID").as_deref(),
+            command_environment(&command, "LICO_MCP_PARENT_DISPATCH_ID").as_deref(),
             Some("subagent:parent")
         );
     }
