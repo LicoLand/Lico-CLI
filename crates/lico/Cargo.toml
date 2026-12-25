@@ -1,0 +1,231 @@
+[package]
+name = "lico"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "LicoUp client kernel and host library behind the lico program and its process entries and the client FFI surface."
+
+[features]
+default = []
+# Hermetic work-context constructors for integration tests. Not production.
+test-support = []
+
+[lib]
+name = "lico"
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[dependencies]
+lico-catalog-convergence.workspace = true
+lico-contracts.workspace = true
+lico-sandbox.workspace = true
+lico-custody.workspace = true
+lico-llm-gateway.workspace = true
+lico-network.workspace = true
+lico-foundation.workspace = true
+lico-mcp.workspace = true
+lico-runtime-adapters.workspace = true
+lico-client-state.workspace = true
+agent-statistics.workspace = true
+# Balance boundary vocabulary: bound quota/credit facts per provider account.
+balance-detector.workspace = true
+# The flywheel's usage store: the graph-run ledger and budget reservations
+# this host records into.
+acativa = "0.2.0"
+lico-agent-targets.workspace = true
+lico-a4aa-bridge.workspace = true
+a4aa.workspace = true
+a4aa-antigravity.workspace = true
+a4aa-claude.workspace = true
+a4aa-codex.workspace = true
+a4aa-copilot.workspace = true
+a4aa-devin.workspace = true
+a4aa-dsh.workspace = true
+a4aa-factory.workspace = true
+a4aa-hermes.workspace = true
+a4aa-kilo-code.workspace = true
+a4aa-kimi-code.workspace = true
+a4aa-open-claw.workspace = true
+a4aa-opencode.workspace = true
+a4aa-pi.workspace = true
+ahe.workspace = true
+lico-agent-lico-core.workspace = true
+lico-model-catalog.workspace = true
+lico-agent-adapter-sdk.workspace = true
+# The host side of Agent execution: the adapter registry, adapter execution,
+# the work-context seam and the protocol engines. This host composes it and
+# answers its ports; the crate never reaches back into the host.
+lico-agent-drivers.workspace = true
+# Agent Context Operators: the ACOP codecs own persisted-session decoding
+# for every adapter backed by an a4aa store card. Local path deps during
+# development; the published versions replace them at release time.
+acop = { workspace = true }
+acop-antigravity = { workspace = true }
+acop-claude = { workspace = true }
+acop-codex = { workspace = true }
+acop-copilot = { workspace = true }
+acop-devin = { workspace = true }
+acop-dsh = { workspace = true }
+acop-factory = { workspace = true }
+acop-hermes = { workspace = true }
+acop-kilo-code = { workspace = true }
+acop-kimi-code = { workspace = true }
+acop-openclaw = { workspace = true }
+acop-opencode = { workspace = true }
+acop-pi = { workspace = true }
+# The Lico Agent adapter package. Composition names it for its parser
+# registration, its replay arm and its RPC driver — the launch, the supervised
+# stdio exchange and the sealed Plan profile — while this host answers the
+# platform sandbox primitive its Plan turns run under.
+lico-agent-lico-agent.workspace = true
+lico-agent-runtime.workspace = true
+lico-application.workspace = true
+lico-project.workspace = true
+lico-extension-contracts.workspace = true
+lico-extensions-host.workspace = true
+lico-workflow.workspace = true
+# The durable strategy database, extracted from this host so the host no longer
+# owns workflow persistence or the routing/admission contracts the store reads.
+lico-workflow-store.workspace = true
+# The extracted workflow execution owner. This host composes it and answers its
+# ports; the crate never reaches back into the host.
+lico-workflow-runtime.workspace = true
+lico-conversation.workspace = true
+lico-conversation-host.workspace = true
+lico-migrator.workspace = true
+lico-private-gateway.workspace = true
+lico-public-gateway.workspace = true
+credential-lease = { workspace = true }
+# The Cordinary endpoint client: the mailbox carrier, the receive loop, the
+# pairing drives and the caller-owned port contracts the `devices` command
+# group composes.
+cordinary-client = { workspace = true }
+# The runtime the mailbox carrier and the receive loop run on.
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+# The OS-keychain custody backend on the same Credential-Lease surface: every
+# SecItem effect — device-key store items, gateway credentials, the authorized
+# secure-record ledger — goes through it instead of a host-local copy.
+credential-lease-keychain = { workspace = true }
+anyhow.workspace = true
+thiserror.workspace = true
+base64.workspace = true
+chacha20poly1305.workspace = true
+command-group.workspace = true
+hkdf.workspace = true
+mime_guess.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+semver.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+fs2.workspace = true
+interprocess.workspace = true
+icu_segmenter.workspace = true
+libc.workspace = true
+trash.workspace = true
+rusqlite.workspace = true
+log.workspace = true
+env_logger.workspace = true
+time.workspace = true
+ureq.workspace = true
+url.workspace = true
+uuid.workspace = true
+toml.workspace = true
+ed25519-dalek.workspace = true
+rand_core.workspace = true
+regex.workspace = true
+zeroize.workspace = true
+tar.workspace = true
+tempfile.workspace = true
+same-file = "1"
+flate2.workspace = true
+zip.workspace = true
+acop-usage-source = { workspace = true }
+metera-sdk = { workspace = true }
+
+[build-dependencies]
+lico-state-machine-codegen.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
+core-foundation = "0.10.1"
+core-foundation-sys = "0.8.7"
+objc2 = "0.6.4"
+objc2-foundation = { version = "0.3.2", features = ["NSString"] }
+objc2-local-authentication = "0.3.2"
+security-framework = { version = "3.7.0", features = ["OSX_10_15"] }
+security-framework-sys = { version = "2.17.0", features = ["OSX_10_15"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus-secret-service = { version = "4.1.0", features = ["crypto-rust"] }
+
+[target.'cfg(windows)'.dependencies]
+widestring = "1"
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Security_Authorization",
+  "Win32_System_SystemServices",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_Threading",
+  "Win32_System_SystemInformation",
+] }
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.27", default-features = false, features = ["fs", "user", "signal", "socket", "poll"] }
+
+[dev-dependencies]
+lico-conversation = { workspace = true, features = ["test-counters"] }
+lico-conversation-host = { workspace = true, features = ["test-support"] }
+# The scan-isolation seam and the packaged driver fixtures the target fixtures
+# read travel behind an explicit feature, because `cfg(test)` is false for a
+# dependency.
+lico-agent-targets = { workspace = true, features = ["test-support"] }
+lico-agent-drivers = { workspace = true, features = ["test-support"] }
+lico-runtime-adapters = { workspace = true, features = ["test-support"] }
+lico-private-gateway.workspace = true
+lico-foundation = { workspace = true, features = ["test-support"] }
+# Compressed DeepSeek Harness session fixtures: the decoder lives in the
+# agent package, and the tests stage real concatenated-frame artifacts.
+zstd.workspace = true
+criterion = "0.5"
+rand_chacha = "0.3"
+
+[[example]]
+name = "build-interop-verifier"
+path = "../../tools/scripts/build-interop-verifier.rs"
+
+[[example]]
+name = "sign-cli-release"
+path = "../../tools/scripts/sign-cli-release.rs"
+test = true
+
+[[bench]]
+name = "native_backend"
+harness = false
+
+[[bin]]
+name = "lico"
+path = "src/bin/lico.rs"
+
+
+
+
+
+[[test]]
+name = "continuity_host"
+path = "tests/continuity_host.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "continuity_native"
+path = "tests/continuity_native.rs"
+required-features = ["test-support"]
+
+# Real untrusted-extension process isolation: the suite starts real programs
+# under the production `IsolatedProcessCarrier`, so it reads its fixtures from
+# the repository root and is declared here rather than inside the crate.
+[[test]]
+name = "extension_isolation"
+path = "../../tests/integration/extension_isolation/main.rs"

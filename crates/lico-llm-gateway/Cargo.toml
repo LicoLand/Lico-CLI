@@ -1,0 +1,37 @@
+[package]
+name = "lico-llm-gateway"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "L2 managed LLM gateway service lifecycle, autostart registration, and daemon process runner for Lico."
+
+[dependencies]
+anyhow.workspace = true
+credential-lease.workspace = true
+lico-agent-targets.workspace = true
+lico-contracts.workspace = true
+lico-custody.workspace = true
+lico-extension-contracts.workspace = true
+lico-foundation.workspace = true
+lico-private-gateway.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+nix = { version = "0.27", default-features = false, features = ["fs", "user", "signal", "socket", "poll"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true
+uuid.workspace = true

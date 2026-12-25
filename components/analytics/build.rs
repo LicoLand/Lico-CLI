@@ -7,6 +7,6 @@
 //! declaration the package publishes.
 
 fn main() {
-    licoup_state_machine_codegen::generate_directory("resources/state-machines")
+    lico_state_machine_codegen::generate_directory("resources/state-machines")
         .expect("compile analytics state machines");
 }

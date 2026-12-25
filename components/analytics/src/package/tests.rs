@@ -6,9 +6,9 @@ mod support;
 use super::*;
 use crate::facts::{FactPage, PendingObligation};
 use crate::panels::PreparedPanelValue;
-use licoup_extension_contracts::ui::{Contribution, ContributionKind, Series};
-use licoup_extension_contracts::usage::CostObservation;
-use licoup_extension_contracts::usage::{MetricValue, Quality, Temporality, UsageObservation};
+use lico_extension_contracts::ui::{Contribution, ContributionKind, Series};
+use lico_extension_contracts::usage::CostObservation;
+use lico_extension_contracts::usage::{MetricValue, Quality, Temporality, UsageObservation};
 use std::collections::BTreeMap;
 use token_usage_detector::metrics as general;
 
@@ -68,7 +68,7 @@ fn observation(
     measurement: Option<&str>,
 ) -> BoundObservation {
     let observation = UsageObservation {
-        schema: licoup_extension_contracts::usage::wire::USAGE.to_owned(),
+        schema: lico_extension_contracts::usage::wire::USAGE.to_owned(),
         observation_id: id.to_owned(),
         revision: 1,
         operation: UsageOperation::Upsert,
@@ -96,7 +96,7 @@ fn observation(
 
 fn retraction(source: &str, id: &str, scope: &str) -> BoundObservation {
     let observation = UsageObservation {
-        schema: licoup_extension_contracts::usage::wire::USAGE.to_owned(),
+        schema: lico_extension_contracts::usage::wire::USAGE.to_owned(),
         observation_id: id.to_owned(),
         revision: 2,
         operation: UsageOperation::Retract,
@@ -130,7 +130,7 @@ fn owner_report(source: &str, id: &str, measurement: Option<&str>) -> BoundObser
 
 fn panel() -> Contribution {
     Contribution {
-        schema: licoup_extension_contracts::wire::UI.to_owned(),
+        schema: lico_extension_contracts::wire::UI.to_owned(),
         id: "org.licoland.feature.analytics/usage-panel".to_owned(),
         kind: ContributionKind::MetricPanel,
         title: "Usage".to_owned(),
@@ -190,7 +190,7 @@ fn activating_requires_the_capability_and_starts_nothing_when_absent() {
             .panels_mut()
             .mount(
                 &[panel()],
-                &[licoup_extension_contracts::profile::ExtensionProfile::UsageMetric]
+                &[lico_extension_contracts::profile::ExtensionProfile::UsageMetric]
             )
             .mounted
             .len()
@@ -279,7 +279,7 @@ fn both_c11_spellings_corroborate_one_settlement() {
         Admission::Recorded(_)
     ));
     let mut second = observation(sources[1], "obs-2", "scope-1", "7", Some("call-1"));
-    second.observation.schema = licoup_extension_contracts::wire::USAGE.into();
+    second.observation.schema = lico_extension_contracts::wire::USAGE.into();
     assert_eq!(package.admit(second).unwrap(), Admission::Corroborating);
     let page = package.facts().read(None, 10);
     let [fact] = page.facts.as_slice() else {
@@ -300,7 +300,7 @@ fn a_single_owner_report_supplies_the_shipped_panel_and_cost_fact() {
         CorrelationPolicy::none(),
     );
     let mut first = owner_report(source, "obs-1", Some("call-1"));
-    first.observation.cost = Some(licoup_extension_contracts::usage::CostObservation {
+    first.observation.cost = Some(lico_extension_contracts::usage::CostObservation {
         amount: Some("0.07".into()),
         currency: "USD".into(),
         quality: Quality::Reported,
@@ -310,7 +310,7 @@ fn a_single_owner_report_supplies_the_shipped_panel_and_cost_fact() {
         serde_json::from_str(include_str!("../../package/contributions/usage-panel.json")).unwrap();
     let report = package.panels_mut().mount(
         std::slice::from_ref(&contribution),
-        &[licoup_extension_contracts::profile::ExtensionProfile::UsageMetric],
+        &[lico_extension_contracts::profile::ExtensionProfile::UsageMetric],
     );
     assert_eq!(&report.mounted, std::slice::from_ref(&contribution.id));
     package.prepare_panel(&contribution.id, "scope-1").unwrap();
@@ -393,7 +393,7 @@ fn an_unattributable_pair_records_nothing_new_and_erases_nothing() {
     first.observation.cost = Some(usd("0.07"));
     package.admit(first).expect("admitted");
     let mut conflicting = observation("source:gateway#1", "obs-gateway", "scope-1", "118", None);
-    conflicting.observation.cost = Some(licoup_extension_contracts::usage::CostObservation {
+    conflicting.observation.cost = Some(lico_extension_contracts::usage::CostObservation {
         amount: Some("0.08".into()),
         currency: "USD".into(),
         quality: Quality::Reported,
@@ -404,7 +404,7 @@ fn an_unattributable_pair_records_nothing_new_and_erases_nothing() {
         serde_json::from_str(include_str!("../../package/contributions/usage-panel.json")).unwrap();
     package.panels_mut().mount(
         std::slice::from_ref(&shipped),
-        &[licoup_extension_contracts::profile::ExtensionProfile::UsageMetric],
+        &[lico_extension_contracts::profile::ExtensionProfile::UsageMetric],
     );
     package.prepare_panel(&shipped.id, "scope-1").unwrap();
     assert!(
@@ -485,7 +485,7 @@ fn cost_settles_once_per_measurement_independently_of_the_token_winners() {
                 .unwrap();
         package.panels_mut().mount(
             std::slice::from_ref(&shipped),
-            &[licoup_extension_contracts::profile::ExtensionProfile::UsageMetric],
+            &[lico_extension_contracts::profile::ExtensionProfile::UsageMetric],
         );
         package.prepare_panel(&shipped.id, "scope-1").unwrap();
         let cost = package
@@ -734,7 +734,7 @@ fn uninstall_releases_panels_and_sources_but_not_facts() {
     package.start_scraper("source:agent#1").expect("scraper");
     package.panels_mut().mount(
         &[panel()],
-        &[licoup_extension_contracts::profile::ExtensionProfile::UsageMetric],
+        &[lico_extension_contracts::profile::ExtensionProfile::UsageMetric],
     );
     package
         .panels_mut()

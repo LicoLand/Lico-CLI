@@ -16,13 +16,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use licoup::platform::extension_host::isolation::IsolationMode;
-use licoup::platform::extension_host::{AgentExecutionCall, ExtensionRuntime};
-use licoup::platform::extension_packages::{
+use lico::platform::extension_host::isolation::IsolationMode;
+use lico::platform::extension_host::{AgentExecutionCall, ExtensionRuntime};
+use lico::platform::extension_packages::{
     PackageStore, TrustRecord, content_digest, running_client_version,
 };
-use licoup_extension_contracts::manifest::PermissionRequest;
-use licoup_extension_contracts::wire;
+use lico_extension_contracts::manifest::PermissionRequest;
+use lico_extension_contracts::wire;
 use serde_json::{Value, json};
 
 /// The capability the synthetic package's `agent-execution` profile serves.

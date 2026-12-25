@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "licoup-endpoint-collaboration-control"
+name = "lico-plugin-endpoint-collaboration-control"
 version = "0.1.0"

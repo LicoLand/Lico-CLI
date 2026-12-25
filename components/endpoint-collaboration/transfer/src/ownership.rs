@@ -52,9 +52,9 @@ impl TransferOwnership {
     /// paths are reported as unattributed, so the inventory says it cannot
     /// describe them instead of claiming they travel safely.
     pub fn declared() -> Self {
-        use licoup_client_state::policy::{ACTIVITY_DIR, CLIENT_STATE_DIR, SNAPSHOT_DIR};
-        use licoup_foundation::core::full_data_root_archive::{
-            CREDENTIAL_DOMAIN, CREDENTIAL_INVENTORY_PATH,
+        use crate::archive_contract::{
+            ACTIVITY_DIR, CLIENT_STATE_DIR, CREDENTIAL_DOMAIN, CREDENTIAL_INVENTORY_PATH,
+            SNAPSHOT_DIR,
         };
 
         let managed = vec![

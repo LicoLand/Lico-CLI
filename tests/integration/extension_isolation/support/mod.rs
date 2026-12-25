@@ -11,16 +11,16 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use licoup::platform::extension_host::isolation::{
+use lico::platform::extension_host::isolation::{
     IsolatedProcessCarrier, IsolationMode, IsolationPolicy, ResolvedProgram, ResourceLimits,
     StaticPrograms,
 };
-use licoup::platform::extension_host::{
+use lico::platform::extension_host::{
     ActivationReceipt, CarrierSpec, ExtensionCarrier, ExtensionHost, InvocationBinding,
     InvocationOutcome,
 };
-use licoup_application::{ActivationMode, ApplicationFailure, CapabilityDescriptor, ContractRange};
-use licoup_extension_contracts::profile::ProfileDeclaration;
+use lico_application::{ActivationMode, ApplicationFailure, CapabilityDescriptor, ContractRange};
+use lico_extension_contracts::profile::ProfileDeclaration;
 
 /// The outbound-connection probe.
 pub const NET_PROBE_PY: &str = include_str!("../fixtures/net_probe.py");
@@ -223,7 +223,7 @@ pub fn contract_range() -> ContractRange {
 pub fn stage_request(
     package: &str,
     capabilities: &[&str],
-) -> licoup::platform::extension_host::StageRequest {
+) -> lico::platform::extension_host::StageRequest {
     let descriptor: CapabilityDescriptor = serde_json::from_value(serde_json::json!({
         "pluginId": package,
         "implementationVersion": "1.0.0",
@@ -231,9 +231,9 @@ pub fn stage_request(
         "capabilities": capabilities,
     }))
     .expect("descriptor");
-    licoup::platform::extension_host::StageRequest {
+    lico::platform::extension_host::StageRequest {
         descriptor,
-        methods: licoup_extension_contracts::profile::DeclaredMethods::minimal_agent(),
+        methods: lico_extension_contracts::profile::DeclaredMethods::minimal_agent(),
         profiles: vec![
             ProfileDeclaration::new("agent-execution", 1)
                 .with_capabilities(capabilities.iter().copied()),
@@ -304,7 +304,7 @@ pub fn failure_of(
     host: &ExtensionHost,
     binding: &InvocationBinding,
     timeout: Duration,
-) -> licoup_application::ApplicationFailure {
+) -> lico_application::ApplicationFailure {
     let deadline = Instant::now() + timeout;
     loop {
         match host.result(binding) {

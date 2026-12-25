@@ -3,8 +3,8 @@
 //! Every fixture is synthetic: the subject, the source device and the new
 //! identity are made-up labels, and no real device or protected key is involved.
 
-use licoup_endpoint_collaboration_replacement::{LostDeviceActivation, RetirementDecision};
-use licoup_endpoint_collaboration_transfer::{
+use lico_plugin_endpoint_collaboration_replacement::{LostDeviceActivation, RetirementDecision};
+use lico_plugin_endpoint_collaboration_transfer::{
     ActivationReason, CredentialCustody, IdentityActivationRequirement, LostActivationPath,
     RequiredOwner, RetirementRefusal, TargetBinding, VerifiedTargetEvidence,
 };

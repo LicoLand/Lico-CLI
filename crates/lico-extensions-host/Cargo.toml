@@ -1,0 +1,35 @@
+[package]
+name = "lico-extensions-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Standalone L2 extension host, Option-2 strict Seatbelt sandbox runner, C14 host-bridge broker, and Unified Plugin Marketplace distribution and hot-update engine."
+
+[dependencies]
+lico-application.workspace = true
+lico-extension-contracts.workspace = true
+lico-foundation.workspace = true
+anyhow.workspace = true
+base64.workspace = true
+chacha20poly1305.workspace = true
+ed25519-dalek.workspace = true
+fs2.workspace = true
+libc.workspace = true
+rand_core.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+time.workspace = true
+ureq.workspace = true
+url.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+zip.workspace = true
+tempfile.workspace = true
+
+[build-dependencies]
+lico-state-machine-codegen.workspace = true

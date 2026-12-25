@@ -1257,6 +1257,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "cordinary"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fa690cf03a576f57255c33345ce03c031f515b04cd0b367d90ebcd13a18cb441"
+dependencies = [
+ "chacha20poly1305 0.11.0",
+ "ed25519-dalek 3.0.0",
+ "getrandom 0.4.3",
+ "hkdf 0.13.0",
+ "hmac 0.13.0",
+ "ml-dsa",
+ "ml-kem",
+ "ryu-js",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "x25519-dalek",
+ "zeroize",
+]
+
+[[package]]
+name = "cordinary-client"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "98c82eb94dfbaa91edcace776615347d2d7e58a1fdb2d40e660e8d13cbe68e4e"
+dependencies = [
+ "anyhow",
+ "cordinary",
+ "futures-util",
+ "getrandom 0.4.3",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "url",
+ "webpki-roots 1.0.11",
+ "zeroize",
+]
+
+[[package]]
 name = "core-foundation"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2743,61 +2786,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "lico-catalog-convergence"
-version = "0.6.1"
-dependencies = [
- "anyhow",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "time",
-]
-
-[[package]]
-name = "licoarc"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "40b4fe371118f8aa2822a795b55ae395c77f1df29f173ec1408e7d2efcb8576a"
-dependencies = [
- "chacha20poly1305 0.11.0",
- "ed25519-dalek 3.0.0",
- "hkdf 0.13.0",
- "hmac 0.13.0",
- "ml-dsa",
- "ml-kem",
- "ryu-js",
- "serde",
- "serde_json",
- "sha2 0.11.0",
- "x25519-dalek",
- "zeroize",
-]
-
-[[package]]
-name = "licoarc-client"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a8bb36b7a370b736b6f095f409a52b5ff95fa9eff59db3fd105c482203c79436"
-dependencies = [
- "anyhow",
- "futures-util",
- "getrandom 0.4.3",
- "licoarc",
- "rustls",
- "rustls-pki-types",
- "serde",
- "serde_json",
- "tokio",
- "tokio-rustls",
- "tokio-tungstenite",
- "url",
- "webpki-roots 1.0.11",
- "zeroize",
-]
-
-[[package]]
-name = "licoup"
+name = "lico"
 version = "0.6.1"
 dependencies = [
  "a4aa",
@@ -2838,6 +2827,7 @@ dependencies = [
  "block2",
  "chacha20poly1305 0.10.1",
  "command-group",
+ "cordinary-client",
  "core-foundation",
  "core-foundation-sys",
  "credential-lease",
@@ -2852,39 +2842,37 @@ dependencies = [
  "icu_segmenter",
  "interprocess",
  "libc",
+ "lico-a4aa-bridge",
+ "lico-agent-adapter-sdk",
+ "lico-agent-drivers",
+ "lico-agent-lico-agent",
+ "lico-agent-lico-core",
+ "lico-agent-runtime",
+ "lico-agent-targets",
+ "lico-application",
  "lico-catalog-convergence",
- "licoarc-client",
- "licoup-a4aa-bridge",
- "licoup-agent-adapter-sdk",
- "licoup-agent-adapters",
- "licoup-agent-drivers",
- "licoup-agent-lico-agent",
- "licoup-agent-lico-core",
- "licoup-agent-runtime",
- "licoup-agent-targets",
- "licoup-application",
- "licoup-client-state",
- "licoup-cmd-conversation",
- "licoup-cmd-extensions",
- "licoup-cmd-gateway",
- "licoup-cmd-network",
- "licoup-cmd-statistics",
- "licoup-cmd-system",
- "licoup-cmd-targets",
- "licoup-cmd-types",
- "licoup-conversation",
- "licoup-extension-contracts",
- "licoup-foundation",
- "licoup-migrator",
- "licoup-model-catalog",
- "licoup-platform-bridges",
- "licoup-private-gateway",
- "licoup-project",
- "licoup-public-gateway",
- "licoup-state-machine-codegen",
- "licoup-workflow",
- "licoup-workflow-runtime",
- "licoup-workflow-store",
+ "lico-client-state",
+ "lico-contracts",
+ "lico-conversation",
+ "lico-conversation-host",
+ "lico-custody",
+ "lico-extension-contracts",
+ "lico-extensions-host",
+ "lico-foundation",
+ "lico-llm-gateway",
+ "lico-mcp",
+ "lico-migrator",
+ "lico-model-catalog",
+ "lico-network",
+ "lico-private-gateway",
+ "lico-project",
+ "lico-public-gateway",
+ "lico-runtime-adapters",
+ "lico-sandbox",
+ "lico-state-machine-codegen",
+ "lico-workflow",
+ "lico-workflow-runtime",
+ "lico-workflow-store",
  "log",
  "metera-sdk 0.3.0",
  "mime_guess",
@@ -2922,7 +2910,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "licoup-a4aa-bridge"
+name = "lico-a4aa-bridge"
 version = "0.6.1"
 dependencies = [
  "a4aa",
@@ -2939,38 +2927,30 @@ dependencies = [
 ]
 
 [[package]]
-name = "licoup-agent-adapter-sdk"
+name = "lico-agent-adapter-sdk"
 version = "0.6.1"
 dependencies = [
- "licoup-state-machine-codegen",
+ "lico-state-machine-codegen",
  "serde",
  "serde_json",
  "sha2 0.10.9",
 ]
 
 [[package]]
-name = "licoup-agent-adapters"
-version = "0.6.1"
-dependencies = [
- "licoup-agent-runtime",
-]
-
-[[package]]
-name = "licoup-agent-drivers"
+name = "lico-agent-drivers"
 version = "0.6.1"
 dependencies = [
  "anyhow",
  "fs2",
- "licoup-a4aa-bridge",
- "licoup-agent-adapter-sdk",
- "licoup-agent-adapters",
- "licoup-agent-runtime",
- "licoup-agent-targets",
- "licoup-application",
- "licoup-client-state",
- "licoup-conversation",
- "licoup-foundation",
- "licoup-state-machine-codegen",
+ "lico-a4aa-bridge",
+ "lico-agent-adapter-sdk",
+ "lico-agent-runtime",
+ "lico-agent-targets",
+ "lico-application",
+ "lico-client-state",
+ "lico-conversation",
+ "lico-foundation",
+ "lico-state-machine-codegen",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2981,29 +2961,29 @@ dependencies = [
 ]
 
 [[package]]
-name = "licoup-agent-lico-agent"
+name = "lico-agent-lico-agent"
 version = "0.6.1"
 dependencies = [
- "licoup-agent-adapter-sdk",
- "licoup-agent-lico-core",
- "licoup-agent-targets",
- "licoup-extension-contracts",
- "licoup-foundation",
+ "lico-agent-adapter-sdk",
+ "lico-agent-lico-core",
+ "lico-agent-targets",
+ "lico-extension-contracts",
+ "lico-foundation",
  "serde_json",
  "uuid",
 ]
 
 [[package]]
-name = "licoup-agent-lico-core"
+name = "lico-agent-lico-core"
 version = "0.6.1"
 dependencies = [
- "licoup-foundation",
+ "lico-foundation",
  "serde_json",
  "uuid",
 ]
 
 [[package]]
-name = "licoup-agent-runtime"
+name = "lico-agent-runtime"
 version = "0.6.1"
 dependencies = [
  "a4aa",
@@ -3011,7 +2991,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "licoup-agent-targets"
+name = "lico-agent-targets"
 version = "0.6.1"
 dependencies = [
  "a4aa",
@@ -3020,18 +3000,19 @@ dependencies = [
  "a4aa-factory",
  "anyhow",
  "libc",
- "licoup-agent-lico-core",
- "licoup-client-state",
- "licoup-foundation",
+ "lico-agent-lico-core",
+ "lico-client-state",
+ "lico-foundation",
  "rusqlite",
  "serde",
  "serde_json",
+ "tempfile",
  "toml 0.8.23",
  "uuid",
 ]
 
 [[package]]
-name = "licoup-application"
+name = "lico-application"
 version = "0.6.1"
 dependencies = [
  "serde",
@@ -3039,13 +3020,25 @@ dependencies = [
 ]
 
 [[package]]
-name = "licoup-client-state"
+name = "lico-catalog-convergence"
+version = "0.6.1"
+dependencies = [
+ "anyhow",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "time",
+]
+
+[[package]]
+name = "lico-client-state"
 version = "0.6.1"
 dependencies = [
  "anyhow",
  "collection-store 0.2.1",
  "fs2",
- "licoup-foundation",
+ "lico-foundation",
  "nix 0.27.1",
  "regex",
  "serde",
@@ -3054,88 +3047,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "licoup-cmd-conversation"
-version = "0.6.1"
-dependencies = [
- "licoup-cmd-types",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "licoup-cmd-extensions"
-version = "0.6.1"
-dependencies = [
- "licoup-cmd-types",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "licoup-cmd-gateway"
-version = "0.6.1"
-dependencies = [
- "licoup-cmd-types",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "licoup-cmd-network"
-version = "0.6.1"
-dependencies = [
- "licoup-cmd-types",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "licoup-cmd-statistics"
-version = "0.6.1"
-dependencies = [
- "licoup-cmd-types",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "licoup-cmd-system"
-version = "0.6.1"
-dependencies = [
- "licoup-cmd-types",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "licoup-cmd-targets"
-version = "0.6.1"
-dependencies = [
- "licoup-cmd-types",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "licoup-cmd-types"
+name = "lico-contracts"
 version = "0.6.1"
 dependencies = [
  "serde",
  "serde_json",
+ "thiserror",
 ]
 
 [[package]]
-name = "licoup-collaboration"
-version = "0.6.1"
-dependencies = [
- "anyhow",
- "serde",
- "serde_json",
- "sha2 0.10.9",
-]
-
-[[package]]
-name = "licoup-conversation"
+name = "lico-conversation"
 version = "0.6.1"
 dependencies = [
  "anyhow",
@@ -3148,9 +3069,9 @@ dependencies = [
  "aor-resource",
  "aor-verify",
  "aor-wait",
- "licoup-application",
- "licoup-foundation",
- "licoup-state-machine-codegen",
+ "lico-application",
+ "lico-foundation",
+ "lico-state-machine-codegen",
  "proptest",
  "rusqlite",
  "serde",
@@ -3162,10 +3083,147 @@ dependencies = [
 ]
 
 [[package]]
-name = "licoup-extension-contracts"
+name = "lico-conversation-host"
 version = "0.6.1"
 dependencies = [
- "licoup-application",
+ "a4aa",
+ "a4aa-antigravity",
+ "a4aa-claude",
+ "a4aa-codex",
+ "a4aa-copilot",
+ "a4aa-devin",
+ "a4aa-dsh",
+ "a4aa-factory",
+ "a4aa-hermes",
+ "a4aa-kilo-code",
+ "a4aa-kimi-code",
+ "a4aa-open-claw",
+ "a4aa-opencode",
+ "a4aa-pi",
+ "acativa",
+ "acop 0.3.0",
+ "acop-antigravity",
+ "acop-claude",
+ "acop-codex",
+ "acop-copilot",
+ "acop-devin",
+ "acop-dsh",
+ "acop-factory",
+ "acop-hermes",
+ "acop-kilo-code",
+ "acop-kimi-code",
+ "acop-openclaw",
+ "acop-opencode",
+ "acop-pi",
+ "acop-usage-source 0.3.0",
+ "agent-statistics 0.5.0",
+ "ahe",
+ "anyhow",
+ "balance-detector",
+ "base64 0.22.1",
+ "chacha20poly1305 0.10.1",
+ "command-group",
+ "ed25519-dalek 2.2.0",
+ "flate2",
+ "fs2",
+ "hkdf 0.12.4",
+ "icu_segmenter",
+ "interprocess",
+ "libc",
+ "lico-a4aa-bridge",
+ "lico-agent-adapter-sdk",
+ "lico-agent-drivers",
+ "lico-agent-lico-agent",
+ "lico-agent-lico-core",
+ "lico-agent-runtime",
+ "lico-agent-targets",
+ "lico-application",
+ "lico-catalog-convergence",
+ "lico-client-state",
+ "lico-contracts",
+ "lico-conversation",
+ "lico-foundation",
+ "lico-model-catalog",
+ "lico-private-gateway",
+ "lico-project",
+ "lico-runtime-adapters",
+ "lico-sandbox",
+ "lico-workflow",
+ "lico-workflow-runtime",
+ "lico-workflow-store",
+ "log",
+ "metera-sdk 0.3.0",
+ "nix 0.27.1",
+ "rand_chacha 0.3.1",
+ "rand_core 0.6.4",
+ "regex",
+ "rusqlite",
+ "same-file",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "tar",
+ "tempfile",
+ "thiserror",
+ "time",
+ "toml 0.8.23",
+ "trash",
+ "ureq",
+ "url",
+ "uuid",
+ "widestring",
+ "windows-sys 0.61.2",
+ "zeroize",
+ "zip",
+ "zstd",
+]
+
+[[package]]
+name = "lico-custody"
+version = "0.6.1"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "block2",
+ "chacha20poly1305 0.10.1",
+ "cordinary-client",
+ "core-foundation",
+ "core-foundation-sys",
+ "credential-lease",
+ "credential-lease-keychain",
+ "dbus-secret-service",
+ "hkdf 0.12.4",
+ "libc",
+ "lico-contracts",
+ "lico-foundation",
+ "lico-private-gateway",
+ "nix 0.27.1",
+ "objc2",
+ "objc2-foundation",
+ "objc2-local-authentication",
+ "rand_core 0.6.4",
+ "security-framework",
+ "security-framework-sys",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "tempfile",
+ "thiserror",
+ "time",
+ "uuid",
+ "widestring",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
+name = "lico-extension-contracts"
+version = "0.6.1"
+dependencies = [
+ "lico-application",
  "regex",
  "semver",
  "serde",
@@ -3175,7 +3233,36 @@ dependencies = [
 ]
 
 [[package]]
-name = "licoup-foundation"
+name = "lico-extensions-host"
+version = "0.6.1"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "chacha20poly1305 0.10.1",
+ "ed25519-dalek 2.2.0",
+ "fs2",
+ "libc",
+ "lico-application",
+ "lico-extension-contracts",
+ "lico-foundation",
+ "lico-state-machine-codegen",
+ "rand_core 0.6.4",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "tempfile",
+ "time",
+ "ureq",
+ "url",
+ "uuid",
+ "zeroize",
+ "zip",
+]
+
+[[package]]
+name = "lico-foundation"
 version = "0.6.1"
 dependencies = [
  "anyhow",
@@ -3197,14 +3284,56 @@ dependencies = [
 ]
 
 [[package]]
-name = "licoup-migrator"
+name = "lico-llm-gateway"
+version = "0.6.1"
+dependencies = [
+ "anyhow",
+ "credential-lease",
+ "libc",
+ "lico-agent-targets",
+ "lico-contracts",
+ "lico-custody",
+ "lico-extension-contracts",
+ "lico-foundation",
+ "lico-private-gateway",
+ "nix 0.27.1",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "ureq",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "lico-mcp"
+version = "0.6.1"
+dependencies = [
+ "anyhow",
+ "fs2",
+ "lico-application",
+ "lico-contracts",
+ "lico-foundation",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "time",
+ "toml 0.8.23",
+ "ureq",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "lico-migrator"
 version = "0.6.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
  "ed25519-dalek 2.2.0",
  "flate2",
- "licoup-conversation",
+ "lico-conversation",
  "ml-dsa",
  "rusqlite",
  "semver",
@@ -3219,12 +3348,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "licoup-model-catalog"
+name = "lico-model-catalog"
 version = "0.6.1"
 dependencies = [
  "anyhow",
  "flate2",
- "licoup-foundation",
+ "lico-foundation",
  "regex",
  "serde",
  "serde_json",
@@ -3236,15 +3365,35 @@ dependencies = [
 ]
 
 [[package]]
-name = "licoup-platform-bridges"
+name = "lico-network"
 version = "0.6.1"
 dependencies = [
+ "anyhow",
+ "cordinary-client",
+ "libc",
+ "lico-contracts",
+ "lico-custody",
+ "lico-extension-contracts",
+ "lico-foundation",
+ "lico-llm-gateway",
+ "lico-private-gateway",
+ "lico-public-gateway",
+ "log",
+ "rand_core 0.6.4",
+ "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "time",
+ "tokio",
+ "url",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]
-name = "licoup-private-gateway"
+name = "lico-private-gateway"
 version = "0.6.1"
 dependencies = [
  "a4mp",
@@ -3259,8 +3408,8 @@ dependencies = [
  "futures",
  "http",
  "libc",
- "licoup-extension-contracts",
- "licoup-foundation",
+ "lico-extension-contracts",
+ "lico-foundation",
  "rand_core 0.6.4",
  "serde",
  "serde_json",
@@ -3272,11 +3421,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "licoup-project"
+name = "lico-project"
 version = "0.6.1"
 dependencies = [
  "anyhow",
- "licoup-foundation",
+ "lico-foundation",
  "rusqlite",
  "serde",
  "serde_json",
@@ -3284,34 +3433,94 @@ dependencies = [
 ]
 
 [[package]]
-name = "licoup-public-gateway"
+name = "lico-public-gateway"
 version = "0.6.1"
 dependencies = [
  "a4mc",
  "a4mc-telegram",
  "anyhow",
  "fairliny-registrar",
- "licoup-application",
- "licoup-extension-contracts",
- "licoup-foundation",
+ "lico-application",
+ "lico-extension-contracts",
+ "lico-foundation",
  "serde_json",
+ "sha2 0.10.9",
  "uuid",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
-name = "licoup-public-gateway-entry"
+name = "lico-public-gateway-entry"
 version = "0.6.1"
 dependencies = [
  "anyhow",
- "licoup",
- "licoup-foundation",
- "licoup-public-gateway",
+ "lico-foundation",
+ "lico-public-gateway",
  "serde_json",
 ]
 
 [[package]]
-name = "licoup-state-machine-codegen"
+name = "lico-runtime-adapters"
+version = "0.6.1"
+dependencies = [
+ "a4aa",
+ "a4aa-antigravity",
+ "a4aa-claude",
+ "a4aa-codex",
+ "a4aa-copilot",
+ "a4aa-devin",
+ "a4aa-dsh",
+ "a4aa-factory",
+ "a4aa-hermes",
+ "a4aa-kilo-code",
+ "a4aa-kimi-code",
+ "a4aa-open-claw",
+ "a4aa-opencode",
+ "a4aa-pi",
+ "acop-antigravity",
+ "acop-codex",
+ "acop-pi",
+ "anyhow",
+ "balance-detector",
+ "base64 0.22.1",
+ "command-group",
+ "cordinary-client",
+ "lico-a4aa-bridge",
+ "lico-agent-adapter-sdk",
+ "lico-agent-drivers",
+ "lico-agent-lico-agent",
+ "lico-agent-lico-core",
+ "lico-agent-targets",
+ "lico-catalog-convergence",
+ "lico-client-state",
+ "lico-contracts",
+ "lico-conversation",
+ "lico-foundation",
+ "lico-model-catalog",
+ "lico-private-gateway",
+ "nix 0.27.1",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "time",
+ "trash",
+ "ureq",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "lico-sandbox"
+version = "0.6.1"
+dependencies = [
+ "anyhow",
+ "uuid",
+]
+
+[[package]]
+name = "lico-state-machine-codegen"
 version = "0.6.1"
 dependencies = [
  "serde",
@@ -3319,7 +3528,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "licoup-workflow"
+name = "lico-workflow"
 version = "0.6.1"
 dependencies = [
  "acativa",
@@ -3330,17 +3539,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "licoup-workflow-runtime"
+name = "lico-workflow-runtime"
 version = "0.6.1"
 dependencies = [
  "acativa",
  "anyhow",
  "fs2",
- "licoup-conversation",
- "licoup-foundation",
- "licoup-model-catalog",
- "licoup-workflow",
- "licoup-workflow-store",
+ "lico-conversation",
+ "lico-foundation",
+ "lico-model-catalog",
+ "lico-workflow",
+ "lico-workflow-store",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3349,13 +3558,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "licoup-workflow-store"
+name = "lico-workflow-store"
 version = "0.6.1"
 dependencies = [
  "acativa",
  "anyhow",
- "licoup-foundation",
- "licoup-workflow",
+ "lico-foundation",
+ "lico-workflow",
  "rusqlite",
  "serde",
  "serde_json",

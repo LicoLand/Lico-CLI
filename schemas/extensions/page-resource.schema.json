@@ -189,8 +189,12 @@
           "enum": ["boolean", "text", "number", "select"]
         },
         "value": {
-          "type": ["boolean", "string", "number", "null"],
-          "maxLength": 600
+          "anyOf": [
+            { "type": "boolean" },
+            { "type": "string", "maxLength": 600 },
+            { "type": "number" },
+            { "type": "null" }
+          ]
         },
         "options": {
           "type": "array",

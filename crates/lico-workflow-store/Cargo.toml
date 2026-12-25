@@ -1,0 +1,19 @@
+[package]
+name = "lico-workflow-store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Durable LicoUp workflow state, command, queue, subscription and commit contracts."
+[dependencies]
+acativa = "0.2.0"
+anyhow.workspace = true
+lico-foundation.workspace = true
+lico-workflow.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+uuid.workspace = true

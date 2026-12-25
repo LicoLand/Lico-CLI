@@ -20,12 +20,12 @@
 //! those live elsewhere ([`crate::facts`]), which is why uninstalling the panel
 //! package cannot delete history.
 
-use licoup_extension_contracts::ApplicationFailure;
-use licoup_extension_contracts::profile::ExtensionProfile;
-use licoup_extension_contracts::ui::{
+use lico_extension_contracts::ApplicationFailure;
+use lico_extension_contracts::profile::ExtensionProfile;
+use lico_extension_contracts::ui::{
     Contribution, ContributionKind, plan_mount, prepared_generation_accepted,
 };
-use licoup_extension_contracts::usage::{MetricValue, Quality};
+use lico_extension_contracts::usage::{MetricValue, Quality};
 use std::collections::BTreeMap;
 
 use crate::refusal;
@@ -269,11 +269,11 @@ impl PanelRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use licoup_extension_contracts::ui::Series;
+    use lico_extension_contracts::ui::Series;
 
     fn panel() -> Contribution {
         Contribution {
-            schema: licoup_extension_contracts::wire::UI.to_owned(),
+            schema: lico_extension_contracts::wire::UI.to_owned(),
             id: "org.licoland.feature.analytics/usage-panel".to_owned(),
             kind: ContributionKind::MetricPanel,
             title: "Usage".to_owned(),
@@ -320,7 +320,7 @@ mod tests {
             MetricValue {
                 value: Some("120".to_owned()),
                 unit: "tokens".to_owned(),
-                temporality: licoup_extension_contracts::usage::Temporality::Delta,
+                temporality: lico_extension_contracts::usage::Temporality::Delta,
                 quality: Quality::Reported,
                 includes: Vec::new(),
             },

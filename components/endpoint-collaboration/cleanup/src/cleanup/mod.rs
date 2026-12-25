@@ -15,6 +15,7 @@
 
 mod file_owner;
 mod journal;
+mod private_fs;
 mod receipt;
 mod stage;
 mod target;

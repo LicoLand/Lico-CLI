@@ -1,0 +1,62 @@
+[package]
+name = "lico-custody"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "L1 endpoint custody, secret store, authorized secure records, user presence, and LLM API key vault for Lico."
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+chacha20poly1305.workspace = true
+cordinary-client.workspace = true
+credential-lease.workspace = true
+credential-lease-keychain.workspace = true
+hkdf.workspace = true
+lico-contracts.workspace = true
+lico-foundation.workspace = true
+lico-private-gateway.workspace = true
+rand_core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+time.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
+core-foundation = "0.10.1"
+core-foundation-sys = "0.8.7"
+objc2 = "0.6.4"
+objc2-foundation = { version = "0.3.2", features = ["NSString"] }
+objc2-local-authentication = "0.3.2"
+security-framework = { version = "3.7.0", features = ["OSX_10_15"] }
+security-framework-sys = { version = "2.17.0", features = ["OSX_10_15"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus-secret-service = { version = "4.1.0", features = ["crypto-rust"] }
+
+[target.'cfg(windows)'.dependencies]
+widestring = "1"
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Security_Authorization",
+  "Win32_System_SystemServices",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_Threading",
+  "Win32_System_SystemInformation",
+] }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+nix = { version = "0.27", default-features = false, features = ["fs", "user", "signal", "socket", "poll"] }
+
+[dev-dependencies]
+lico-foundation = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true

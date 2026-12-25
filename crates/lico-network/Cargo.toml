@@ -1,0 +1,36 @@
+[package]
+name = "lico-network"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "L2 Cordinary device network, pairing, mailbox receive loop, gateway runtime facade, and Telegram channel lifecycle for Lico."
+
+[dependencies]
+anyhow.workspace = true
+cordinary-client.workspace = true
+lico-contracts.workspace = true
+lico-custody.workspace = true
+lico-extension-contracts.workspace = true
+lico-foundation.workspace = true
+lico-llm-gateway.workspace = true
+lico-private-gateway.workspace = true
+lico-public-gateway.workspace = true
+log.workspace = true
+rand_core.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+time.workspace = true
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+url.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

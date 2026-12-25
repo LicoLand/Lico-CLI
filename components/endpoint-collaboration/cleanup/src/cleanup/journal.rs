@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use licoup_foundation::platform::file_security::{
+use super::private_fs::{
     atomic_write_private_text_bounded, ensure_private_dir, read_private_text_bounded,
 };
 

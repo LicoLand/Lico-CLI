@@ -1,0 +1,12 @@
+{
+  "offlineRootKeyId": "offline-root-2026-08-r2",
+  "onlineSigningKeyId": "online-channel-stable-2026-08-r2",
+  "keys": {
+    "offline-root-2026-08-r2": {
+      "publicKey": "IwTopvve0HTI7p85K2IvPrPcVrDumNrxVf5JbWm7JCk="
+    },
+    "online-channel-stable-2026-08-r2": {
+      "publicKey": "w/J5xYonMBp+MHqtuAYJA9t8aaLKGs3CNFtN7ZvPVpI="
+    }
+  }
+}

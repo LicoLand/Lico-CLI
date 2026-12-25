@@ -1,0 +1,40 @@
+[package]
+name = "lico-public-gateway"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "LicoUp Public Gateway: the public-facing optional services — the service-neutral MCP engine, the subagent MCP service and the Telegram communication channel."
+
+[features]
+default = ["service"]
+service = []
+
+[dependencies]
+a4mc.workspace = true
+a4mc-telegram.workspace = true
+anyhow = "1.0"
+fairliny-registrar.workspace = true
+lico-foundation.workspace = true
+lico-application.workspace = true
+serde_json = "1.0"
+sha2.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_SystemServices",
+  "Win32_System_Threading",
+] }
+
+[[bin]]
+name = "lico-subagent-mcp"
+path = "src/main.rs"
+required-features = ["service"]
+
+[dev-dependencies]
+lico-extension-contracts.workspace = true
+uuid = { version = "1.11", features = ["v4"] }

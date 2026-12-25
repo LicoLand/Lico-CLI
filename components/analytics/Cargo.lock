@@ -139,30 +139,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
-name = "licoup-analytics"
-version = "0.1.0"
-dependencies = [
- "licoup-extension-contracts",
- "licoup-state-machine-codegen",
- "serde",
- "serde_json",
- "time",
- "token-usage-detector",
-]
-
-[[package]]
-name = "licoup-application"
-version = "0.4.0"
+name = "lico-application"
+version = "0.6.1"
 dependencies = [
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "licoup-extension-contracts"
-version = "0.4.0"
+name = "lico-extension-contracts"
+version = "0.6.1"
 dependencies = [
- "licoup-application",
+ "lico-application",
  "semver",
  "serde",
  "serde_json",
@@ -171,8 +159,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "licoup-state-machine-codegen"
-version = "0.4.0"
+name = "lico-plugin-analytics"
+version = "0.1.0"
+dependencies = [
+ "lico-extension-contracts",
+ "lico-state-machine-codegen",
+ "serde",
+ "serde_json",
+ "time",
+ "token-usage-detector",
+]
+
+[[package]]
+name = "lico-state-machine-codegen"
+version = "0.6.1"
 dependencies = [
  "serde",
  "serde_json",

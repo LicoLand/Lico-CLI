@@ -1,0 +1,52 @@
+pub use lico_conversation_host::domain::agent_hub;
+pub use lico_runtime_adapters::domain::agent_catalog;
+pub mod agent_intelligence_catalog {
+    pub use lico_conversation_host::domain::qualification;
+    pub use lico_runtime_adapters::domain::agent_intelligence_catalog::{
+        agent_model_benchmark, agent_model_max_intelligence, attach_allowlisted_model_fields,
+        merged_agent_model_score, model_intelligence, project_allowlisted_model,
+        project_harness_catalog, task_tags_for_model,
+    };
+}
+pub use lico_conversation_host::domain::agent_resource_usage;
+pub use lico_conversation_host::domain::agent_usage;
+pub use lico_conversation_host::domain::application_port;
+pub use lico_conversation_host::domain::assistant_continuity;
+pub mod candidate_routing;
+pub use lico_runtime_adapters::domain::catalog_convergence;
+pub mod cli_registration;
+pub mod client_authority_registry;
+pub use lico_conversation_host::domain::client_conversation;
+pub mod client_runtime;
+pub mod client_update;
+pub mod collaboration_plugin;
+pub use lico_conversation_host::domain::conversation;
+pub use lico_conversation_host::domain::conversation_archive_jobs;
+pub use lico_conversation_host::domain::conversation_semantic;
+pub use lico_conversation_host::domain::conversation_snapshots;
+pub use lico_conversation_host::domain::conversations;
+pub use lico_conversation_host::domain::history_backup;
+pub use lico_network::devices;
+pub use lico_runtime_adapters::domain::dispatch_timeout_policy;
+pub mod integration_state;
+pub mod lico_agent;
+pub use lico_conversation_host::domain::local_recovery;
+pub use lico_conversation_host::domain::native_roles;
+pub use lico_mcp::domain::mcp_adapter;
+pub use lico_runtime_adapters::domain::model_planning;
+pub use lico_runtime_adapters::domain::model_registry;
+pub use lico_runtime_adapters::domain::observation_catalogue;
+pub mod product_identity;
+pub use lico_conversation_host::domain::project;
+pub use lico_custody::domain::protocol_input_admission;
+pub mod provider_model_pricing;
+pub use lico_conversation_host::domain::skill_hub;
+pub use lico_conversation_host::domain::subagents;
+pub use lico_custody::domain::release_receipts;
+pub use lico_runtime_adapters::domain::provider_quota;
+pub use lico_runtime_adapters::domain::resource_bounds;
+pub use lico_runtime_adapters::domain::session_policy;
+pub use lico_runtime_adapters::domain::targets;
+pub mod work_admission;
+pub use lico_conversation_host::domain::workflow_runtime;
+pub mod workflow_store;

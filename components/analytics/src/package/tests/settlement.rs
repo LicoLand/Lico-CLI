@@ -42,7 +42,7 @@ fn panel_point(package: &mut AnalyticsPackage<'_, MemoryFacts>, metric: &str) ->
     if package.panels().mounted(&shipped.id).is_none() {
         package.panels_mut().mount(
             std::slice::from_ref(&shipped),
-            &[licoup_extension_contracts::profile::ExtensionProfile::UsageMetric],
+            &[lico_extension_contracts::profile::ExtensionProfile::UsageMetric],
         );
     }
     package.prepare_panel(&shipped.id, "scope-1").unwrap();

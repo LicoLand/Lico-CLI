@@ -2,7 +2,7 @@ use super::*;
 use crate::boundary::instant;
 use crate::correlation::cost_metric;
 use crate::metrics::Aggregate;
-use licoup_extension_contracts::usage::{
+use lico_extension_contracts::usage::{
     ExactNumber, Quality, SeriesOrigin, Temporality, cumulative_delta,
 };
 use time::OffsetDateTime;

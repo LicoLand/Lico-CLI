@@ -23,10 +23,27 @@
         { "const": "lico_subagent_probe" },
         { "const": "lico_subagent_delegate" },
         { "const": "lico_subagent_continue" },
-        { "const": "lico_subagent_cancel" }
+        { "const": "lico_subagent_cancel" },
+        { "const": "lico_prism_roster" },
+        { "const": "lico_prism_summon" },
+        { "const": "lico_prism_run_status" },
+        { "const": "lico_prism_sandbox_prepare" },
+        { "const": "lico_prism_sandbox_inspect" },
+        { "const": "lico_prism_sandbox_verify" },
+        { "const": "lico_prism_sandbox_promote" },
+        { "const": "lico_prism_sandbox_discard" },
+        { "const": "lico_prism_blackboard_read" },
+        { "const": "lico_prism_blackboard_write" },
+        { "const": "lico_prism_blackboard_patch" },
+        { "const": "lico_prism_context_search" },
+        { "const": "lico_prism_context_slice" },
+        { "const": "lico_prism_runs_list" },
+        { "const": "lico_prism_wait" },
+        { "const": "lico_prism_run_cancel" },
+        { "const": "lico_prism_run_approve" }
       ],
-      "minItems": 5,
-      "maxItems": 5
+      "minItems": 22,
+      "maxItems": 22
     },
     "receiptSchema": { "const": "licoup.subagent.receipt.v3" }
   }

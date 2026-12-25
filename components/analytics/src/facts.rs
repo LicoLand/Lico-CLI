@@ -19,8 +19,8 @@
 //! settlement authority, which is why [`SettlementEligibility`] is a separate
 //! field the host's policy fills in.
 
-use licoup_extension_contracts::usage::{ExactNumber, Quality};
-use licoup_extension_contracts::{ApplicationFailure, is_namespaced};
+use lico_extension_contracts::usage::{ExactNumber, Quality};
+use lico_extension_contracts::{ApplicationFailure, is_namespaced};
 
 use crate::refusal;
 

@@ -119,6 +119,49 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
 
 [[package]]
+name = "cordinary"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fa690cf03a576f57255c33345ce03c031f515b04cd0b367d90ebcd13a18cb441"
+dependencies = [
+ "chacha20poly1305",
+ "ed25519-dalek",
+ "getrandom 0.4.3",
+ "hkdf",
+ "hmac",
+ "ml-dsa",
+ "ml-kem",
+ "ryu-js",
+ "serde",
+ "serde_json",
+ "sha2",
+ "x25519-dalek",
+ "zeroize",
+]
+
+[[package]]
+name = "cordinary-client"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "98c82eb94dfbaa91edcace776615347d2d7e58a1fdb2d40e660e8d13cbe68e4e"
+dependencies = [
+ "anyhow",
+ "cordinary",
+ "futures-util",
+ "getrandom 0.4.3",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "url",
+ "webpki-roots",
+ "zeroize",
+]
+
+[[package]]
 name = "cpufeatures"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -572,48 +615,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
-name = "licoarc"
-version = "0.2.0"
-dependencies = [
- "chacha20poly1305",
- "ed25519-dalek",
- "hkdf",
- "hmac",
- "ml-dsa",
- "ml-kem",
- "ryu-js",
- "serde",
- "serde_json",
- "sha2",
- "x25519-dalek",
- "zeroize",
-]
-
-[[package]]
-name = "licoarc-client"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "futures-util",
- "getrandom 0.4.3",
- "licoarc",
- "rustls",
- "rustls-pki-types",
- "serde",
- "serde_json",
- "tokio",
- "tokio-rustls",
- "tokio-tungstenite",
- "url",
- "webpki-roots",
- "zeroize",
-]
-
-[[package]]
-name = "licoup-endpoint-collaboration"
+name = "lico-plugin-endpoint-collaboration"
 version = "0.3.0"
 dependencies = [
- "licoarc-client",
+ "cordinary-client",
 ]
 
 [[package]]

@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signer, SigningKey};
-use licoup::domain::client_update::self_update::manifest::{
+use lico::domain::client_update::self_update::manifest::{
     self, Artifact, FILE_NAME, MAX_ARCHIVE, Manifest, SCHEMA,
 };
 use serde_json::{Value, json};
@@ -141,7 +141,7 @@ fn main() -> Result<()> {
     writeln!(file)?;
     file.as_file().sync_all()?;
     file.persist(out.join(FILE_NAME))?;
-    licoup_foundation::platform::file_security::sync_directory(out)?;
+    lico_foundation::platform::file_security::sync_directory(out)?;
     Ok(())
 }
 
