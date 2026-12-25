@@ -6,12 +6,10 @@
 //! made-up key string that only ever exists in this file, to show that a value
 //! cannot reach a report.
 
-use licoup_endpoint_collaboration_transfer::{
-    ActivationReason, CredentialCustody, InventoryCompleteness, LimitationKind, ManagedDomain,
-    TransferInventory, TransferOwnership,
-};
-use licoup_foundation::core::full_data_root_archive::{
-    ArchiveManifest, InventoryKind, RecoveryCoverage,
+use lico_plugin_endpoint_collaboration_transfer::{
+    ActivationReason, ArchiveManifest, CredentialCustody, InventoryCompleteness, InventoryEntry,
+    InventoryKind, LimitationKind, ManagedDomain, RecoveryCoverage, TransferInventory,
+    TransferOwnership,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -343,19 +341,19 @@ fn the_declared_table_attributes_only_whole_path_components() {
     )
     .unwrap();
 
-    let (managed, unattributed) = licoup_endpoint_collaboration_transfer::classify_entries(
+    let (managed, unattributed) = lico_plugin_endpoint_collaboration_transfer::classify_entries(
         &[
-            licoup_foundation::core::full_data_root_archive::InventoryEntry {
+            InventoryEntry {
                 path: "cache".to_string(),
                 kind: InventoryKind::Directory,
                 size: 0,
             },
-            licoup_foundation::core::full_data_root_archive::InventoryEntry {
+            InventoryEntry {
                 path: "cache/blob".to_string(),
                 kind: InventoryKind::File,
                 size: 4,
             },
-            licoup_foundation::core::full_data_root_archive::InventoryEntry {
+            InventoryEntry {
                 path: "cache-other/blob".to_string(),
                 kind: InventoryKind::File,
                 size: 4,

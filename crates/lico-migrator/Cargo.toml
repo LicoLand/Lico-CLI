@@ -1,0 +1,28 @@
+[package]
+name = "lico-migrator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Standalone out-of-band hot-patchable Wasm data migrator with dual Ed25519 + ML-DSA-87 verification."
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+ed25519-dalek.workspace = true
+flate2.workspace = true
+lico-conversation.workspace = true
+ml-dsa.workspace = true
+rusqlite.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tar.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
+wasmi.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

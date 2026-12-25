@@ -20,7 +20,7 @@
 //! performs a wipe, never deletes a credential and never touches a device
 //! identity.
 
-use licoup_endpoint_collaboration_transfer::{
+use lico_plugin_endpoint_collaboration_transfer::{
     LostActivationPath, RetirementEligibility, RetirementRefusal, TargetBinding,
     VerifiedTargetEvidence,
 };
@@ -97,7 +97,7 @@ impl LostDeviceActivation {
 
     /// The fresh authority this activation needs.
     #[must_use]
-    pub fn requirement(&self) -> &licoup_endpoint_collaboration_transfer::IdentityActivationRequirement {
+    pub fn requirement(&self) -> &lico_plugin_endpoint_collaboration_transfer::IdentityActivationRequirement {
         &self.path.requirement
     }
 

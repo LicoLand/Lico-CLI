@@ -1,0 +1,125 @@
+[package]
+name = "lico-conversation-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "L2c conversation host crate for Lico: persistent conversation store/projection, assistant continuity, native roles, subagents, skill hub, agent hub, usage analytics, workflow runtime adapters, conversation lane, stop control, data-home relocation, prism hook, and stdio RPC server."
+
+[features]
+default = []
+# Hermetic work-context constructors for integration tests. Not production.
+test-support = []
+
+[dependencies]
+lico-contracts.workspace = true
+lico-foundation.workspace = true
+lico-client-state.workspace = true
+lico-agent-targets.workspace = true
+lico-a4aa-bridge.workspace = true
+lico-agent-lico-core.workspace = true
+lico-agent-lico-agent.workspace = true
+lico-model-catalog.workspace = true
+lico-agent-adapter-sdk.workspace = true
+lico-agent-drivers.workspace = true
+lico-agent-runtime.workspace = true
+lico-application.workspace = true
+lico-project.workspace = true
+lico-workflow.workspace = true
+lico-workflow-store.workspace = true
+lico-workflow-runtime.workspace = true
+lico-conversation.workspace = true
+lico-catalog-convergence.workspace = true
+lico-private-gateway.workspace = true
+agent-statistics.workspace = true
+balance-detector.workspace = true
+acativa = "0.2.0"
+a4aa.workspace = true
+a4aa-antigravity.workspace = true
+a4aa-claude.workspace = true
+a4aa-codex.workspace = true
+a4aa-copilot.workspace = true
+a4aa-devin.workspace = true
+a4aa-dsh.workspace = true
+a4aa-factory.workspace = true
+a4aa-hermes.workspace = true
+a4aa-kilo-code.workspace = true
+a4aa-kimi-code.workspace = true
+a4aa-open-claw.workspace = true
+a4aa-opencode.workspace = true
+a4aa-pi.workspace = true
+ahe.workspace = true
+acop.workspace = true
+acop-antigravity.workspace = true
+acop-claude.workspace = true
+acop-codex.workspace = true
+acop-copilot.workspace = true
+acop-devin.workspace = true
+acop-dsh.workspace = true
+acop-factory.workspace = true
+acop-hermes.workspace = true
+acop-kilo-code.workspace = true
+acop-kimi-code.workspace = true
+acop-openclaw.workspace = true
+acop-opencode.workspace = true
+acop-pi.workspace = true
+acop-usage-source.workspace = true
+metera-sdk.workspace = true
+anyhow.workspace = true
+base64.workspace = true
+chacha20poly1305.workspace = true
+command-group.workspace = true
+ed25519-dalek.workspace = true
+flate2.workspace = true
+fs2.workspace = true
+hkdf.workspace = true
+icu_segmenter.workspace = true
+interprocess.workspace = true
+libc.workspace = true
+log.workspace = true
+rand_core.workspace = true
+regex.workspace = true
+rusqlite.workspace = true
+same-file = "1"
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+tar.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+time.workspace = true
+toml.workspace = true
+trash.workspace = true
+ureq.workspace = true
+url.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+zip.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.27", default-features = false, features = ["fs", "user", "signal", "socket", "poll"] }
+
+[target.'cfg(windows)'.dependencies]
+widestring = "1"
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Security_Authorization",
+  "Win32_System_SystemServices",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_Threading",
+  "Win32_System_SystemInformation",
+] }
+
+[dev-dependencies]
+lico-conversation = { workspace = true, features = ["test-counters"] }
+lico-agent-targets = { workspace = true, features = ["test-support"] }
+lico-agent-drivers = { workspace = true, features = ["test-support"] }
+lico-foundation = { workspace = true, features = ["test-support"] }
+lico-runtime-adapters.workspace = true
+lico-sandbox.workspace = true
+zstd.workspace = true
+rand_chacha = "0.3"

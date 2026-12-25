@@ -4,7 +4,7 @@
 token-usage-detector = "=0.3.1"
 
 [package]
-name = "licoup-analytics"
+name = "lico-plugin-analytics"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.95.0"
@@ -18,7 +18,7 @@ description = "Optional analytics and usage-source package (org.licoland.feature
 # published owner rather than a second local copy.
 token-usage-detector.workspace = true
 # The C11/C13 contract shapes this component consumes and re-publishes.
-licoup-extension-contracts = { path = "../../crates/licoup-extension-contracts" }
+lico-extension-contracts = { path = "../../crates/lico-extension-contracts" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 time = { version = "0.3", default-features = false, features = ["parsing"] }
@@ -26,4 +26,4 @@ time = { version = "0.3", default-features = false, features = ["parsing"] }
 [build-dependencies]
 # The package's declarative transition authority, compiled from
 # resources/state-machines/ rather than restated in Rust.
-licoup-state-machine-codegen = { path = "../../crates/licoup-state-machine-codegen" }
+lico-state-machine-codegen = { path = "../../crates/lico-state-machine-codegen" }

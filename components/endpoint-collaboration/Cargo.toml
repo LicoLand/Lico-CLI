@@ -1,7 +1,7 @@
 [workspace]
 
 [package]
-name = "licoup-endpoint-collaboration"
+name = "lico-plugin-endpoint-collaboration"
 version = "0.3.0"
 edition = "2024"
 rust-version = "1.95.0"
@@ -12,5 +12,5 @@ description = "Optional endpoint collaboration package (org.licoland.feature.end
 [dependencies]
 # The consumer-owned port declaration this package implements: custody, durable
 # state, clock and carrier, with no SDK type in its signature
-# (`licoarc_client::ports`).
-licoarc-client = "=0.2.0"
+# (`cordinary_client::ports`).
+cordinary-client = "=0.2.0"

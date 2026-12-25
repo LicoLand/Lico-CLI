@@ -5,7 +5,7 @@
 //! identity, a protected key or any provider value, and none of them performs a
 //! retirement or an erase.
 
-use licoup_endpoint_collaboration_transfer::{
+use lico_plugin_endpoint_collaboration_transfer::{
     RequiredOwner, RetirementEligibility, RetirementRefusal, TargetBinding,
     VerifiedTargetEvidence,
 };

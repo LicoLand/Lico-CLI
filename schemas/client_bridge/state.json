@@ -4,6 +4,8 @@
   "maxDocumentBytes": 16777216,
   "collections": [
     "settings",
+    "appearance-preferences",
+    "appearance-variables",
     "targets",
     "target-discovery-cache",
     "pairings",

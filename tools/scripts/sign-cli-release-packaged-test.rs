@@ -104,7 +104,7 @@ fn check_desktop_fixture(root: &Path, verifier: &Path, signers: &Value, track: &
     let path = run_root.join("manifest.json");
     let digest = |c: char| format!("sha256:{}", c.to_string().repeat(64));
     let mut doc = json!({
-        "schemaVersion": licoup::domain::client_update::CLIENT_UPDATE_MANIFEST_SCHEMA,
+        "schemaVersion": lico::domain::client_update::CLIENT_UPDATE_MANIFEST_SCHEMA,
         "releaseTrack":track,"releaseTrackPolicy":{"offlineRootKeyId":signers["offlineRootKeyId"],"onlineSigningKeyId":signers["onlineSigningKeyId"]},
         "releases":[{"version":if track=="stable" {"1.1.0"} else {"1.1.0-rc.1"},"minimumSupportedVersion":"1.0.0",
             "classification":"optional","releaseNotesUrl":"https://updates.invalid/notes","migrationNotes":[],"migrationFrontier":{"domains":[]},

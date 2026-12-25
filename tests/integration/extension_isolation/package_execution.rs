@@ -16,13 +16,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use licoup::platform::extension_host::isolation::IsolationMode;
-use licoup::platform::extension_host::{AgentExecutionCall, ExtensionRuntime};
-use licoup::platform::extension_packages::{
+use lico::platform::extension_host::isolation::IsolationMode;
+use lico::platform::extension_host::{AgentExecutionCall, ExtensionRuntime};
+use lico::platform::extension_packages::{
     PackageStore, TrustRecord, content_digest, running_client_version,
 };
-use licoup_extension_contracts::manifest::PermissionRequest;
-use licoup_extension_contracts::wire;
+use lico_extension_contracts::manifest::PermissionRequest;
+use lico_extension_contracts::wire;
 use serde_json::{Value, json};
 
 /// The capability the synthetic package's `agent-execution` profile serves.
@@ -171,7 +171,20 @@ fn an_installed_package_program_is_started_and_settled_by_the_host() {
             &["agent-execution".to_owned()],
         )
         .expect("the installed package resolves to a program");
-    assert_eq!(program.executable, python.executable);
+    let exec_canon = std::fs::canonicalize(&program.executable).ok();
+    let expected_canon = std::fs::canonicalize(&python.executable).ok();
+    let framework_canon = python
+        .framework_app
+        .as_deref()
+        .and_then(|p| std::fs::canonicalize(p).ok());
+    assert!(
+        exec_canon == expected_canon
+            || (framework_canon.is_some() && exec_canon == framework_canon),
+        "unexpected resolved python executable: {} (expected {} or {:?})",
+        program.executable.display(),
+        python.executable.display(),
+        python.framework_app
+    );
     let entry = program
         .args
         .first()

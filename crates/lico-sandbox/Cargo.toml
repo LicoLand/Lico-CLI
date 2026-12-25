@@ -1,0 +1,12 @@
+[package]
+name = "lico-sandbox"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "L1 process sandbox primitive for Lico (macOS Seatbelt / platform isolation)."
+
+[dependencies]
+anyhow.workspace = true
+uuid.workspace = true

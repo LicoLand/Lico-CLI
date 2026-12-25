@@ -17,7 +17,7 @@
 //! could be written into.
 
 use anyhow::{Result, ensure};
-use licoup_foundation::core::full_data_root_archive::{
+use crate::archive_contract::{
     ARCHIVE_LAYOUT, ArchiveManifest, InventoryEntry, InventoryKind, RecoveryCoverage,
     RecoveryLimitation,
 };

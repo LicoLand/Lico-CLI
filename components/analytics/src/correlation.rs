@@ -20,7 +20,7 @@
 //! conflict: those are separate calls, and each settles on its own identity.
 
 use crate::{canonical_metric_id, canonicalize_bound_observation};
-use licoup_extension_contracts::usage::{MetricValue, Temporality};
+use lico_extension_contracts::usage::{MetricValue, Temporality};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use token_usage_detector::binding::BoundObservation;
@@ -326,7 +326,7 @@ fn ambiguous(scope_ref: &str, metric: &str, group: &[&BoundObservation]) -> Reco
 #[cfg(test)]
 mod tests {
     use super::*;
-    use licoup_extension_contracts::usage::{
+    use lico_extension_contracts::usage::{
         MetricValue, Quality, Temporality, UsageObservation, UsageOperation,
     };
     use std::collections::BTreeMap;
@@ -334,7 +334,7 @@ mod tests {
 
     fn bound(source: &str, id: &str, value: &str, measurement: Option<&str>) -> BoundObservation {
         let observation = UsageObservation {
-            schema: licoup_extension_contracts::usage::wire::USAGE.to_owned(),
+            schema: lico_extension_contracts::usage::wire::USAGE.to_owned(),
             observation_id: id.to_owned(),
             revision: 1,
             operation: UsageOperation::Upsert,
@@ -381,12 +381,12 @@ mod tests {
             .metrics
             .insert("metera.tokens.input".into(), r);
         let mut released = bound("source:gateway#1", "obs-g", "7", Some("call-1"));
-        released.observation.schema = licoup_extension_contracts::wire::USAGE.into();
+        released.observation.schema = lico_extension_contracts::wire::USAGE.into();
         let policy = CorrelationPolicy::explicit([owner.source_ref(), released.source_ref()]);
         let groups = reconcile(&[owner, released], &policy);
         assert!(
             matches!(&groups[..], [Reconciliation::Settled {metric, authoritative, corroborating, ..}]
-            if metric == "licoup.tokens.input" && authoritative.observation.schema == licoup_extension_contracts::wire::USAGE
+            if metric == "licoup.tokens.input" && authoritative.observation.schema == lico_extension_contracts::wire::USAGE
                 && authoritative.observation.metrics[metric].includes == ["licoup.tokens.cached-input"] && corroborating.len() == 1)
         );
     }

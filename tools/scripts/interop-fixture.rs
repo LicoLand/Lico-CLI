@@ -7,7 +7,7 @@ use std::{
 use anyhow::{Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::SigningKey;
-use licoup_foundation::platform::file_security::{
+use lico_foundation::platform::file_security::{
     atomic_write_private_text_bounded, ensure_private_dir,
 };
 use rand_core::OsRng;
@@ -60,7 +60,7 @@ pub fn build(repo: &Path, work: &Path, output: &Path, with_signer: bool) -> Resu
         pins["keys"][id] = json!({"publicKey":STANDARD.encode(key.verifying_key().as_bytes())});
     }
     fs::write(
-        source.join("crates/licoup/resources/client-update-public-keys.json"),
+        source.join("crates/lico/resources/client-update-public-keys.json"),
         serde_json::to_vec(&pins)?,
     )?;
     let target = work.join("target");

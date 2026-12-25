@@ -4,7 +4,7 @@
 //! What is real here: `components/analytics/package`, the release source the
 //! packaging tool turns into one payload, the host's own manifest, profile,
 //! permission, compatibility and interface-contribution contracts
-//! (`licoup_extension_contracts`), and this component's own metric catalog, panel
+//! (`lico_extension_contracts`), and this component's own metric catalog, panel
 //! registry and C11 input mapping.
 //!
 //! What this proves, in one place: the package the release tool stages is the
@@ -18,13 +18,13 @@
 
 mod support;
 
-use licoup_analytics::metrics::MetricCatalog;
-use licoup_analytics::panels::{PanelRegistry, PreparedPanelValue};
-use licoup_extension_contracts::deployment::{PackOwnership, capability_owner};
-use licoup_extension_contracts::manifest::{PackageManifest, Runtime};
-use licoup_extension_contracts::profile::ExtensionProfile;
-use licoup_extension_contracts::ui::{Contribution, MountRequirement};
-use licoup_extension_contracts::usage::Quality;
+use lico_plugin_analytics::metrics::MetricCatalog;
+use lico_plugin_analytics::panels::{PanelRegistry, PreparedPanelValue};
+use lico_extension_contracts::deployment::{PackOwnership, capability_owner};
+use lico_extension_contracts::manifest::{PackageManifest, Runtime};
+use lico_extension_contracts::profile::ExtensionProfile;
+use lico_extension_contracts::ui::{Contribution, MountRequirement};
+use lico_extension_contracts::usage::Quality;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -120,7 +120,7 @@ fn the_committed_package_is_the_capability_the_host_leaves_optional() {
     manifest.validate().expect("the manifest validates");
     assert_eq!(
         manifest.schema,
-        licoup_extension_contracts::wire::MANIFEST,
+        lico_extension_contracts::wire::MANIFEST,
         "the package declares the manifest format the host reads"
     );
     assert_eq!(manifest.id, PACKAGE_ID);
@@ -295,7 +295,7 @@ fn the_release_declaration_and_the_manifest_describe_one_package() {
     );
     assert_eq!(
         converter.get("targetFormat").and_then(Value::as_str),
-        Some(licoup_extension_contracts::wire::USAGE),
+        Some(lico_extension_contracts::wire::USAGE),
         "the package produces the published usage observation"
     );
     assert_ne!(
@@ -322,12 +322,12 @@ fn the_release_declaration_and_the_manifest_describe_one_package() {
         ["scope-1"],
     )
     .expect("binding");
-    let observations = licoup_analytics::normalize_otlp_sum(&normalizer, &fixture, &binding)
+    let observations = lico_plugin_analytics::normalize_otlp_sum(&normalizer, &fixture, &binding)
         .expect("a document in the declared source format normalizes");
     let catalog = MetricCatalog::with_general();
     assert_eq!(observations.len(), 2);
     for (bound, value) in observations.iter().zip(["100", "175"]) {
-        let json = licoup_analytics::usage_observation_json(&bound.observation).unwrap();
+        let json = lico_plugin_analytics::usage_observation_json(&bound.observation).unwrap();
         assert_eq!(json["schema"], "licoup.usage-observation.v1");
         assert_eq!(json["metrics"]["licoup.tokens.input"]["value"], value);
         for id in json["metrics"].as_object().unwrap().keys() {

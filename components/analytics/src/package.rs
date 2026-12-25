@@ -20,9 +20,9 @@
 //! is refused when the capability is not installed or not enabled, so an
 //! installation without the analytics package has no collector to start.
 
-use licoup_extension_contracts::deployment::{CapabilityAvailability, PackageFacts, availability};
-use licoup_extension_contracts::usage::{MetricValue, UsageOperation};
-use licoup_extension_contracts::{ApplicationFailure, RecoveryAction};
+use lico_extension_contracts::deployment::{CapabilityAvailability, PackageFacts, availability};
+use lico_extension_contracts::usage::{MetricValue, UsageOperation};
+use lico_extension_contracts::{ApplicationFailure, RecoveryAction};
 use std::collections::{BTreeMap, BTreeSet};
 use token_usage_detector::binding::{BoundObservation, SourceBinding};
 use token_usage_detector::collection::{Cursor, QueryPage as DetectorPage, QueryRequest};

@@ -1,8 +1,12 @@
 # Desktop process contract
 
-Launch the installed `lico` executable directly with `argv = ["serve", "--stdio"]`.
-The default data directory is `~/.lico-up`. To select a different store, pass
-`LICOUP_HOME` as an absolute path in the child environment. Automated tests
+Launch the installed `lico` executable directly with `--owner-pid <pid> conversation serve --stdio`.
+Use `--data-home <dir>` before the command for a dedicated store. Relative paths
+resolve against the launch directory. The explicit root takes priority over the
+compatibility inputs `LICO_HOME`, `LICOUP_HOME`, `LICOUP_PORTABLE_DIR`, the saved locator and
+`~/.lico-up`, in that order. Managed roots cannot change the saved location.
+Standalone launches may omit the owner. These are process arguments, not RPC
+command options. The same arguments apply to one-shot commands. Automated tests
 must use fresh temporary stores (`0700` on Unix), never the default directory. Do not interpolate a shell command. A
 missing directory is created privately (0700 on Unix). The process owns host
 discovery and startup. Desktop need not start a daemon, run an upgrade, or wait
@@ -120,12 +124,13 @@ object on stdin to `lico conversation execute --stdin-json true --json`.
   is already running, an explicit model or effort waits for the next turn
   boundary rather than being dropped by a text-only steer.
 - `conversation.room.capabilities` returns a closed `flr.catalog.v1` document
-  at `/result` of the application envelope. The same thirteen tool schemas
+  at `/result` of the application envelope. The same seventeen tool schemas
   are available through `lico mcp stdio --caller <provider>` and the
-  optional public gateway: six observers (`roster`, `blackboard_read`,
-  `run_status`, `sandbox_inspect`, `context_search`, `context_slice`) marked
-  `effect: false`, and seven mutators (`summon`, `sandbox_prepare`,
-  `sandbox_verify`, `sandbox_promote`, `sandbox_discard`, `blackboard_write`,
+  optional public gateway: eight observers (`roster`, `blackboard_read`,
+  `run_status`, `runs_list`, `wait`, `sandbox_inspect`, `context_search`,
+  `context_slice`) marked `effect: false`, and nine mutators (`summon`,
+  `run_cancel`, `run_approve`, `sandbox_prepare`, `sandbox_verify`,
+  `sandbox_promote`, `sandbox_discard`, `blackboard_write`,
   `blackboard_patch`) marked `effect: true`. The catalog tags every entry with
   `control: false`. Room effects require the active Assistant's conversation
   and membership scope. Only observers are replayable.
@@ -195,6 +200,16 @@ object on stdin to `lico conversation execute --stdin-json true --json`.
   `verifyProfile` or `conversation.room.mcp`) require an already-running
   persistent host and fail with `persistent_conversation_transport_required`
   rather than auto-starting one.
+- To limit Prism calls, place `{"prism":{"callBudget":8}}` in
+  `<data-home>/client-state/prism.json` (private directory, file mode `0600`
+  on Unix). The file is optional and limited to 4096 bytes. Without it, a
+  root run gets 32 calls. The value must be an integer from 1 to 4294967295,
+  including the root call. An invalid or insecure file blocks new root runs
+  with `prism_budget_exhausted`. Changes apply only to new root runs.
+  Request fields cannot increase the allowance. The Unix hook shim uses
+  only `prism-hook.token` and `prism-hook.sock` in the selected data home's
+  private `client-state/conversation-runtime` directory. Pass the same
+  `--data-home` to the host and shim when overriding the default.
 - `conversation.room.run.status` takes `conversationId` and `runId`, plus
   optional `includeTree` and `cursor` (only with `includeTree: true`). It is
   read-only and returns the run identity, state,
@@ -206,13 +221,37 @@ object on stdin to `lico conversation execute --stdin-json true --json`.
   `output` only to the authorized run reader, and `nativeTree` when requested.
   While a native permission request is parked, that same Owner or current
   designated Assistant reader also receives `pendingApprovals` and the projected
-  state `waiting-approval`; each entry carries the live `sessionId`, `turnId`,
-  safe summary and scoped callback needed for `agent.conversation.steer`.
-  Resolve an entry by supplying `agent`, `sessionId`, `turnId`,
-  `adapterCallbackTokenRef`, and `interactionResponse` (for example,
-  `{"allow":true}`). Pending tokens are never persisted or exposed to other
-  members. Unknown or unauthorized runs fail with `prism_run_not_found` or
+  state `waiting-approval`. Each entry's `payload` carries an `approvalId`, the
+  safe summary, `requestedTools` and `risk`. The host sets `risk` to `low` only
+  when every requested tool is one it knows to read files or list and search a
+  tree, and to `elevated` otherwise, including when no tool is named.
+  The Owner's entries also carry the live `sessionId`, `turnId` and scoped
+  callback needed for `agent.conversation.steer`. Resolve one by supplying
+  `agent`, `sessionId`, `turnId`, `adapterCallbackTokenRef`, and
+  `interactionResponse` (for example, `{"allow":true}`). The Assistant's entries
+  leave those out; it answers with `conversation.room.run.approve`. Pending
+  tokens are never persisted or exposed to other members.
+  Unknown or unauthorized runs fail with `prism_run_not_found` or
   `prism_scope_denied`.
+  The same readers receive `approvalDecisions`, the newest 16 settled requests
+  of the run, oldest first. Each has `approvalId`, `summary`, `requestedTools`,
+  `risk`, `requestedAtUnixMs`, `decidedAtUnixMs`, an `outcome` (`allowed`,
+  `denied`, or `withdrawn` for an answer the run ended too soon to use) and
+  `by`: `owner`, `assistant` with its `reason` and `feasibility`, or
+  `permission-mode` with the `permissionMode` the Owner sent the run out with.
+  `conversation.room.runs.list` and `conversation.room.wait` project both fields
+  on their runs, and the wait's progress event that settled a request carries
+  the same object as `decision`. Decisions live with the serving process and are
+  not persisted.
+- `conversation.room.run.approve` settles one parked request for the current
+  designated Assistant. It takes `conversationId`, `runId`, `approvalId`,
+  `decision` (`allow` or `deny`), a `reason` and, for an allow, the
+  `feasibility`: how the request can be done safely (each at most 400 UTF-8
+  bytes). An allow is accepted only for `risk: low`; anything else fails with
+  `prism_approval_owner_required` and stays open for the Owner. A request that is
+  gone or already answered fails with `prism_approval_not_found`. The Owner and
+  delegated runs are refused with `prism_scope_denied`, so a decision marked
+  `by: assistant` always came through this operation.
 - `conversation.room.sandbox.prepare` takes `sourceDirectory`, optionally
   `conversationId`, `specialist` and `allowedPaths` relative to the source.
   It returns a detached `workingDirectory`, `sandboxId` and `baselineCommit`.
@@ -339,11 +378,11 @@ The command document (`result.json` over RPC) has `ok`, `schemaVersion:1`,
 it has `pid`, `name`, `rssBytes` and, when available, cumulative
 `diskReadBytes` and `diskWriteBytes`. Agent summary totals exclude the separate
 client sample. An explicit candidate list, even `[]`, skips rediscovery.
-Without `--client-pid`, a live scan uses `LICOUP_CLIENT_PID` when set.
+Without `clientPid` or `--client-pid`, only a live scan uses `--owner-pid` when set.
 
 For `update apply`, pass `--gui-pid <pid>` to identify the client to wait for.
 The same option is admitted through `cli.execute`; otherwise the updater uses
-`LICOUP_CLIENT_PID`, then its parent. A candidate claims its receipt on normal
+`--owner-pid`, then its parent. A candidate claims its receipt on normal
 startup only after replacement; a rejected candidate leaves restoration to
 the launcher.
 

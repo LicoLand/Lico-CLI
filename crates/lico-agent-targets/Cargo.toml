@@ -1,0 +1,51 @@
+[package]
+name = "lico-agent-targets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "LicoUp Agent inventory: target declarations, local discovery, scan paths and readiness evidence."
+[features]
+default = []
+# The facts an out-of-crate test build states its expectations against travel
+# behind an explicit feature, because `cfg(test)` is false for a dependency and
+# a `--lib` build compiles no test code. Native's test build enables it so its
+# own scan fixtures keep their isolation seam.
+test-support = ["a4aa/test-support"]
+
+[dependencies]
+anyhow.workspace = true
+# Allowlisted agent discovery (`a4aa::discovery`), the user login-shell
+# environment (`a4aa::hostenv`) and the validated SSH remote
+# (`a4aa::transport::ssh`) live in the shared adapter core; this crate's own
+# scan manifest and inventory project them onto LicoUp's surface.
+a4aa = { workspace = true }
+a4aa-devin.workspace = true
+a4aa-dsh.workspace = true
+a4aa-factory.workspace = true
+# The path, IO, process, environment and user-shell primitives every scan on
+# this machine stands on.
+lico-foundation.workspace = true
+# The portable client-state store the discovery cache and the target-route
+# records are written through.
+lico-client-state.workspace = true
+lico-agent-lico-core.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+# The launchd autostart label reads the effective user id, and the packaged
+# scan-path manifest is a TOML document.
+libc.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+# This crate's own test build re-exports a4aa's launch-snapshot pin seam, so
+# it enables the same feature the `test-support` forward declares.
+a4aa = { workspace = true, features = [
+    "test-support",
+] }
+# The scan and cache fixtures use explicit unique identifiers so a test never
+# collides with another test's persisted records.
+uuid.workspace = true

@@ -1,40 +1,38 @@
 [workspace]
 members = [
     "crates/lico-catalog-convergence",
-    "crates/licoup-state-machine-codegen",
-    "crates/licoup-foundation",
-    "crates/licoup-agent-targets",
-    "crates/licoup-model-catalog",
-    "crates/licoup-client-state",
-    "crates/licoup-a4aa-bridge",
-    "crates/licoup-agent-adapter-sdk",
-    "crates/licoup-agent-drivers",
-    "crates/licoup-agent-lico-core",
-    "crates/licoup-agent-lico-agent",
-    "crates/licoup-platform-bridges",
-    "crates/licoup-agent-adapters",
-    "crates/licoup-agent-runtime",
-    "crates/licoup-project",
-    "crates/licoup-application",
-    "crates/licoup-collaboration",
-    "crates/licoup-extension-contracts",
-    "crates/licoup-workflow",
-    "crates/licoup-workflow-runtime",
-    "crates/licoup-workflow-store",
-    "crates/licoup-private-gateway",
-    "crates/licoup-conversation",
-    "crates/licoup-migrator",
-    "crates/licoup-public-gateway",
-    "crates/licoup-public-gateway/entry",
-    "crates/licoup-cmd-types",
-    "crates/licoup-cmd-targets",
-    "crates/licoup-cmd-statistics",
-    "crates/licoup-cmd-gateway",
-    "crates/licoup-cmd-network",
-    "crates/licoup-cmd-extensions",
-    "crates/licoup-cmd-conversation",
-    "crates/licoup-cmd-system",
-    "crates/licoup",
+    "crates/lico-contracts",
+    "crates/lico-sandbox",
+    "crates/lico-custody",
+    "crates/lico-llm-gateway",
+    "crates/lico-network",
+    "crates/lico-state-machine-codegen",
+    "crates/lico-foundation",
+    "crates/lico-mcp",
+    "crates/lico-agent-targets",
+    "crates/lico-model-catalog",
+    "crates/lico-client-state",
+    "crates/lico-a4aa-bridge",
+    "crates/lico-agent-adapter-sdk",
+    "crates/lico-agent-drivers",
+    "crates/lico-agent-lico-core",
+    "crates/lico-agent-lico-agent",
+    "crates/lico-agent-runtime",
+    "crates/lico-project",
+    "crates/lico-application",
+    "crates/lico-extension-contracts",
+    "crates/lico-extensions-host",
+    "crates/lico-workflow",
+    "crates/lico-workflow-runtime",
+    "crates/lico-workflow-store",
+    "crates/lico-private-gateway",
+    "crates/lico-runtime-adapters",
+    "crates/lico-conversation",
+    "crates/lico-conversation-host",
+    "crates/lico-migrator",
+    "crates/lico-public-gateway",
+    "crates/lico-public-gateway/entry",
+    "crates/lico",
 ]
 resolver = "3"
 
@@ -48,38 +46,36 @@ license = "AGPL-3.0-or-later"
 [workspace.dependencies]
 # Internal publishable crates, pinned to the workspace version.
 lico-catalog-convergence = { path = "crates/lico-catalog-convergence", version = "=0.6.1" }
-licoup-a4aa-bridge = { path = "crates/licoup-a4aa-bridge", version = "=0.6.1" }
-licoup = { path = "crates/licoup", version = "=0.6.1" }
-licoup-cmd-types = { path = "crates/licoup-cmd-types", version = "=0.6.1" }
-licoup-cmd-targets = { path = "crates/licoup-cmd-targets", version = "=0.6.1" }
-licoup-cmd-statistics = { path = "crates/licoup-cmd-statistics", version = "=0.6.1" }
-licoup-cmd-gateway = { path = "crates/licoup-cmd-gateway", version = "=0.6.1" }
-licoup-cmd-network = { path = "crates/licoup-cmd-network", version = "=0.6.1" }
-licoup-cmd-extensions = { path = "crates/licoup-cmd-extensions", version = "=0.6.1" }
-licoup-cmd-conversation = { path = "crates/licoup-cmd-conversation", version = "=0.6.1" }
-licoup-cmd-system = { path = "crates/licoup-cmd-system", version = "=0.6.1" }
-licoup-agent-adapter-sdk = { path = "crates/licoup-agent-adapter-sdk", version = "=0.6.1" }
-licoup-agent-adapters = { path = "crates/licoup-agent-adapters", version = "=0.6.1" }
-licoup-agent-drivers = { path = "crates/licoup-agent-drivers", version = "=0.6.1" }
-licoup-agent-lico-core = { path = "crates/licoup-agent-lico-core", version = "=0.6.1" }
-licoup-agent-lico-agent = { path = "crates/licoup-agent-lico-agent", version = "=0.6.1" }
-licoup-agent-runtime = { path = "crates/licoup-agent-runtime", version = "=0.6.1" }
-licoup-agent-targets = { path = "crates/licoup-agent-targets", version = "=0.6.1" }
-licoup-application = { path = "crates/licoup-application", version = "=0.6.1" }
-licoup-client-state = { path = "crates/licoup-client-state", version = "=0.6.1" }
-licoup-conversation = { path = "crates/licoup-conversation", version = "=0.6.1" }
-licoup-migrator = { path = "crates/licoup-migrator", version = "=0.6.1" }
-licoup-extension-contracts = { path = "crates/licoup-extension-contracts", version = "=0.6.1" }
-licoup-foundation = { path = "crates/licoup-foundation", version = "=0.6.1" }
-licoup-model-catalog = { path = "crates/licoup-model-catalog", version = "=0.6.1" }
-licoup-platform-bridges = { path = "crates/licoup-platform-bridges", version = "=0.6.1" }
-licoup-private-gateway = { path = "crates/licoup-private-gateway", version = "=0.6.1" }
-licoup-project = { path = "crates/licoup-project", version = "=0.6.1" }
-licoup-public-gateway = { path = "crates/licoup-public-gateway", version = "=0.6.1", default-features = false }
-licoup-state-machine-codegen = { path = "crates/licoup-state-machine-codegen", version = "=0.6.1" }
-licoup-workflow = { path = "crates/licoup-workflow", version = "=0.6.1" }
-licoup-workflow-runtime = { path = "crates/licoup-workflow-runtime", version = "=0.6.1" }
-licoup-workflow-store = { path = "crates/licoup-workflow-store", version = "=0.6.1" }
+lico-contracts = { path = "crates/lico-contracts", version = "=0.6.1" }
+lico-sandbox = { path = "crates/lico-sandbox", version = "=0.6.1" }
+lico-custody = { path = "crates/lico-custody", version = "=0.6.1" }
+lico-llm-gateway = { path = "crates/lico-llm-gateway", version = "=0.6.1" }
+lico-network = { path = "crates/lico-network", version = "=0.6.1" }
+lico-a4aa-bridge = { path = "crates/lico-a4aa-bridge", version = "=0.6.1" }
+lico-agent-adapter-sdk = { path = "crates/lico-agent-adapter-sdk", version = "=0.6.1" }
+lico-agent-drivers = { path = "crates/lico-agent-drivers", version = "=0.6.1" }
+lico-agent-lico-core = { path = "crates/lico-agent-lico-core", version = "=0.6.1" }
+lico-agent-lico-agent = { path = "crates/lico-agent-lico-agent", version = "=0.6.1" }
+lico-agent-runtime = { path = "crates/lico-agent-runtime", version = "=0.6.1" }
+lico-agent-targets = { path = "crates/lico-agent-targets", version = "=0.6.1" }
+lico-application = { path = "crates/lico-application", version = "=0.6.1" }
+lico-client-state = { path = "crates/lico-client-state", version = "=0.6.1" }
+lico-conversation = { path = "crates/lico-conversation", version = "=0.6.1" }
+lico-conversation-host = { path = "crates/lico-conversation-host", version = "=0.6.1" }
+lico-migrator = { path = "crates/lico-migrator", version = "=0.6.1" }
+lico-extension-contracts = { path = "crates/lico-extension-contracts", version = "=0.6.1" }
+lico-extensions-host = { path = "crates/lico-extensions-host", version = "=0.6.1" }
+lico-foundation = { path = "crates/lico-foundation", version = "=0.6.1" }
+lico-mcp = { path = "crates/lico-mcp", version = "=0.6.1" }
+lico-model-catalog = { path = "crates/lico-model-catalog", version = "=0.6.1" }
+lico-private-gateway = { path = "crates/lico-private-gateway", version = "=0.6.1" }
+lico-project = { path = "crates/lico-project", version = "=0.6.1" }
+lico-public-gateway = { path = "crates/lico-public-gateway", version = "=0.6.1", default-features = false }
+lico-runtime-adapters = { path = "crates/lico-runtime-adapters", version = "=0.6.1" }
+lico-state-machine-codegen = { path = "crates/lico-state-machine-codegen", version = "=0.6.1" }
+lico-workflow = { path = "crates/lico-workflow", version = "=0.6.1" }
+lico-workflow-runtime = { path = "crates/lico-workflow-runtime", version = "=0.6.1" }
+lico-workflow-store = { path = "crates/lico-workflow-store", version = "=0.6.1" }
 # One canonical version per shared dependency. Members reference these via
 # `workspace = true`; keep direct-dependency generations in one place.
 #
@@ -162,7 +158,7 @@ icu_segmenter = { version = "2", features = ["compiled_data", "lstm"] }
 interprocess = "2.4"
 libc = "0.2"
 # The published Cordinary endpoint client (currently pinned under its legacy crate name).
-licoarc-client = "=0.2.0"
+cordinary-client = "=0.2.0"
 log = "0.4"
 mime_guess = "2.0"
 ml-dsa = { version = "=0.1.1", default-features = false, features = ["alloc", "zeroize"] }

@@ -8,13 +8,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command as TestCommand;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use licoup::platform::extension_host::isolation::IsolationMode;
-use licoup::platform::extension_host::{AgentExecutionCall, ExtensionRuntime};
-use licoup::platform::extension_packages::{
+use lico::platform::extension_host::isolation::IsolationMode;
+use lico::platform::extension_host::{AgentExecutionCall, ExtensionRuntime};
+use lico::platform::extension_packages::{
     PackageStore, TrustRecord, content_digest, running_client_version,
 };
-use licoup_extension_contracts::manifest::PermissionRequest;
-use licoup_extension_contracts::wire;
+use lico_extension_contracts::manifest::PermissionRequest;
+use lico_extension_contracts::wire;
 use serde_json::{Value, json};
 
 const PACKAGE_ID: &str = "org.licoland.adapter.lico-agent";
@@ -68,7 +68,7 @@ fn rust_sources(relative_root: &str) -> Vec<PathBuf> {
 #[test]
 fn third_party_vendor_adapter_crates_stay_retired_while_lico_agent_serves_extension_host() {
     let root = repository_root();
-    let kernel = root.join("crates/licoup/src");
+    let kernel = root.join("crates/lico/src");
 
     assert!(
         !kernel.join("platform/codex_app_server.rs").exists(),
@@ -85,7 +85,7 @@ fn third_party_vendor_adapter_crates_stay_retired_while_lico_agent_serves_extens
         );
     }
 
-    let sources = rust_sources("crates/licoup/src");
+    let sources = rust_sources("crates/lico/src");
     assert!(!sources.is_empty());
     for path in &sources {
         let text = std::fs::read_to_string(path).expect("a Rust source is readable UTF-8");
@@ -107,7 +107,7 @@ fn third_party_vendor_adapter_crates_stay_retired_while_lico_agent_serves_extens
     }
 
     let program = std::fs::read_to_string(
-        root.join("crates/licoup-agent-lico-agent/src/bin/lico-agent-lico-agent.rs"),
+        root.join("crates/lico-agent-lico-agent/src/bin/lico-agent-lico-agent.rs"),
     )
     .expect("the first-party package program is readable");
     for verb in [
@@ -135,7 +135,7 @@ fn package_program() -> PathBuf {
     }
     candidates.push(
         repository_root()
-            .join("build/crates/licoup/target/debug")
+            .join("build/crates/lico/target/debug")
             .join(&binary_name),
     );
     if let Some(target) = std::env::var_os("CARGO_TARGET_DIR") {
@@ -149,7 +149,7 @@ fn package_program() -> PathBuf {
         .args([
             "build",
             "-p",
-            "licoup-agent-lico-agent",
+            "lico-agent-lico-agent",
             "--bin",
             "lico-agent-lico-agent",
         ])

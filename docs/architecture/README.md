@@ -16,6 +16,7 @@ this tree.
 
 | Document | Scope |
 |:---|:---|
+| [CRATE-LAYERING.md](CRATE-LAYERING.md) | Implemented 4-layer `lico-*` DAG, L0 contract governance, external Marketplace isolation, and `~/.lico` / `land.lico.desktop` identity |
 | [CLIENT-NATIVE-INTERACTION.md](CLIENT-NATIVE-INTERACTION.md) | `JSON-RPC 2.0` structured method frame contracts between hosts and the native core |
 | [NATIVE-CLI.md](NATIVE-CLI.md) | Registry-derived commands, persistent native methods, independent MCP process lifecycle |
 | [CONVERSATION-DOMAIN.md](CONVERSATION-DOMAIN.md) | Canonical Conversation domain: memberships, dispatch door, turn host, state machine and flows |
@@ -34,8 +35,8 @@ this tree.
 
 | Path | Purpose |
 |:---|:---|
-| `crates/` | The `licoup-*` workspace crates: the `licoup` host, domain crates, agent adapters and runtime, gateways, platform bridges, state stores |
-| `components/` | Packaged components in their own workspaces (`endpoint-collaboration/`) |
+| `crates/` | The `lico` and `lico-*` workspace crates across the L0–L3 acyclic DAG (see [CRATE-LAYERING.md](CRATE-LAYERING.md)) |
+| `components/` | Standalone external component workspaces (`analytics/`, `endpoint-collaboration/`) decoupled from Lico core |
 | `schemas/` | Client-owned wire and contract schemas (`client_bridge`, `extensions`, `subagent_mcp`) |
 | `sdk/` | Adapter SDK support material |
 | `tests/` | Contract and integration tests over synthetic data |

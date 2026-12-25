@@ -14,12 +14,12 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 #[cfg(target_os = "macos")]
-use licoup::platform::extension_host::ExtensionCarrier;
+use lico::platform::extension_host::ExtensionCarrier;
 #[cfg(unix)]
-use licoup::platform::extension_host::isolation::LimitScope;
+use lico::platform::extension_host::isolation::LimitScope;
 #[cfg(target_os = "macos")]
-use licoup::platform::extension_host::isolation::ReleaseScope;
-use licoup::platform::extension_host::isolation::{
+use lico::platform::extension_host::isolation::ReleaseScope;
+use lico::platform::extension_host::isolation::{
     IsolationMode, IsolationRecord, NetworkGrant, PlatformConfinement, ResolvedProgram,
     ResourceLimits, RevocationReason, StaticPrograms,
 };

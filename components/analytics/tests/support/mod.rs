@@ -1,4 +1,4 @@
-use licoup_extension_contracts::usage::UsageObservation;
+use lico_extension_contracts::usage::UsageObservation;
 use serde_json::Value;
 
 pub fn read_observation(mut json: Value) -> Result<UsageObservation, &'static str> {
@@ -14,6 +14,6 @@ pub fn read_observation(mut json: Value) -> Result<UsageObservation, &'static st
     // released discriminator first, or this consumer would accept both wires.
     json["schema"] = token_usage_detector::usage::wire::USAGE.into();
     let mut parsed = UsageObservation::from_value(json).map_err(|_| "observation")?;
-    parsed.schema = licoup_extension_contracts::wire::USAGE.into();
+    parsed.schema = lico_extension_contracts::wire::USAGE.into();
     Ok(parsed)
 }

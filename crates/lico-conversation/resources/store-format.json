@@ -1,0 +1,12 @@
+{
+  "current": 21,
+  "continuity": 7,
+  "currentDirectory": "current",
+  "currentAlias": "v21",
+  "publishedImports": [
+    { "schema": 12, "directory": "v12" },
+    { "schema": 18, "directory": "v18" },
+    { "schema": 19, "directory": "v19" },
+    { "schema": 20, "directory": "v20" }
+  ]
+}

@@ -97,7 +97,18 @@
         "cli_option_constraint_violation",
         "cli_json_invalid",
         "cli_argument_count_exceeded",
-        "cli_argument_bytes_exceeded"
+        "cli_argument_bytes_exceeded",
+        "native_interaction_route_consumed",
+        "native_interaction_route_missing",
+        "native_interaction_scope_mismatch",
+        "native_interaction_token_missing",
+        "native_interaction_token_invalid",
+        "native_interaction_response_missing",
+        "native_interaction_response_invalid",
+        "native_interaction_session_id_missing",
+        "native_interaction_turn_id_missing",
+        "native_interaction_registry_unavailable",
+        "native_interaction_transport_closed"
       ]
     },
     {

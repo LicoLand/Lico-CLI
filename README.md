@@ -30,7 +30,7 @@ lico migrate status --json
 lico conversation serve --stdio
 ```
 
-Local and installed runs use `~/.lico-up` by default. Set `LICOUP_HOME` to an absolute directory for a separate data store. Automated tests use a fresh temporary directory with mode `0700` on Unix.
+Local and installed runs use the saved location or `~/.lico-up` by default. Use `licoup --data-home <dir> <command>` for a separate data store. The argument takes priority over `LICOUP_HOME` and its published alias `LICOUP_PORTABLE_DIR`. Automated tests use a fresh temporary directory with mode `0700` on Unix.
 
 ## Layout
 

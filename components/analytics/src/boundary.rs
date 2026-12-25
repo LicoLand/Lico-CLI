@@ -1,5 +1,5 @@
-use licoup_extension_contracts::ApplicationFailure;
-use licoup_extension_contracts::usage::{UsageObservation, UsageOperation};
+use lico_extension_contracts::ApplicationFailure;
+use lico_extension_contracts::usage::{UsageObservation, UsageOperation};
 use serde::Serialize;
 use serde_json::Value;
 use token_usage_detector::binding::{BoundObservation, SourceBinding};
@@ -9,7 +9,7 @@ use token_usage_detector::normalize::OtlpSumNormalizer;
 
 use crate::{canonical_metric_id, refusal, usage_failure};
 
-const RELEASED_SCHEMA: &str = licoup_extension_contracts::wire::USAGE;
+const RELEASED_SCHEMA: &str = lico_extension_contracts::wire::USAGE;
 const OWNER_SCHEMA: &str = token_usage_detector::usage::wire::USAGE;
 
 // ISO 4217 Maintenance Agency List One, excluding testing and no-currency codes.
@@ -93,7 +93,7 @@ fn validate_released(observation: &UsageObservation) -> Result<(), ApplicationFa
         return Err(refusal("usage_observation_invalid").with_field("metrics"));
     }
     for (metric, reading) in &observation.metrics {
-        if !licoup_extension_contracts::is_namespaced(metric) {
+        if !lico_extension_contracts::is_namespaced(metric) {
             return Err(refusal("usage_observation_invalid").with_field("metrics"));
         }
         if !(1..=64).contains(&reading.unit.chars().count()) {

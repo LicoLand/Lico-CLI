@@ -1,0 +1,13 @@
+[package]
+name = "lico-contracts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Pure L0 contract layer for Lico: canonical 8-domain CLI/RPC route descriptors, typed client errors, JSON-RPC envelopes, and governed client-state collection schemas."
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

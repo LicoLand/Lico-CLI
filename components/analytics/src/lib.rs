@@ -64,7 +64,7 @@ pub use package::{Admission, AnalyticsConfig, AnalyticsPackage, PackageState, Un
 pub use panels::{PanelRegistry, PreparedPanelValue, PreparedPoint};
 pub use policy::{AuthorityPolicy, SourceGrant};
 
-use licoup_extension_contracts::{ApplicationFailure, RecoveryAction};
+use lico_extension_contracts::{ApplicationFailure, RecoveryAction};
 
 /// The component every failure from this package names.
 pub(crate) const COMPONENT: &str = "analytics";

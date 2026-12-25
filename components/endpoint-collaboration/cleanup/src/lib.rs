@@ -13,7 +13,7 @@
 //!   replacement-endpoint authority, its presence authorization and its
 //!   capability facts. Credential deletion and terminal settlement stay there;
 //!   this package reports those stages as outstanding.
-//! * `licoarc-client` owns the closed endpoint session and operation
+//! * `cordinary-client` owns the closed endpoint session and operation
 //!   policy enums and the transport port.
 //!
 //! Nothing here authenticates a caller with a cleanup-local scheme, reads a

@@ -18,8 +18,8 @@
 //!   ordered by observation time, not arrival time, and a counter that went down
 //!   is a reset — never a negative amount of work.
 
-use licoup_extension_contracts::ApplicationFailure;
-use licoup_extension_contracts::usage::{
+use lico_extension_contracts::ApplicationFailure;
+use lico_extension_contracts::usage::{
     ExactNumber, MetricValue, SeriesOrigin, Temporality, cumulative_delta,
 };
 use std::collections::BTreeMap;
@@ -96,7 +96,7 @@ impl ObservationIndex {
     pub(crate) fn ingest_canonical(&mut self, bound: BoundObservation) -> IngestOutcome {
         let key = bound.key();
         let revision = bound.revision();
-        if bound.observation.operation == licoup_extension_contracts::usage::UsageOperation::Retract
+        if bound.observation.operation == lico_extension_contracts::usage::UsageOperation::Retract
         {
             if self
                 .retracted
@@ -237,7 +237,7 @@ impl ObservationIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use licoup_extension_contracts::usage::{
+    use lico_extension_contracts::usage::{
         MetricValue, Quality, UsageObservation, UsageOperation,
     };
     use std::collections::BTreeMap;
@@ -265,7 +265,7 @@ mod tests {
         observed_at: &str,
     ) -> BoundObservation {
         let observation = UsageObservation {
-            schema: licoup_extension_contracts::usage::wire::USAGE.to_owned(),
+            schema: lico_extension_contracts::usage::wire::USAGE.to_owned(),
             observation_id: id.to_owned(),
             revision,
             operation: UsageOperation::Upsert,
@@ -292,7 +292,7 @@ mod tests {
 
     fn retraction(id: &str, revision: u32) -> BoundObservation {
         let observation = UsageObservation {
-            schema: licoup_extension_contracts::usage::wire::USAGE.to_owned(),
+            schema: lico_extension_contracts::usage::wire::USAGE.to_owned(),
             observation_id: id.to_owned(),
             revision,
             operation: UsageOperation::Retract,
@@ -600,7 +600,7 @@ mod tests {
         index.ingest(bound.clone()).expect("ingest");
         let queried = index.observations_for("scope-1", "metera.tokens.input");
         let stored = &queried[0].observation;
-        assert_eq!(stored.schema, licoup_extension_contracts::wire::USAGE);
+        assert_eq!(stored.schema, lico_extension_contracts::wire::USAGE);
         assert_eq!(
             stored.metrics["licoup.tokens.input"].includes,
             ["licoup.tokens.cached-input", "example.specialist/items"]

@@ -66,8 +66,9 @@ lico mcp reload --binary <built-lico-subagent-mcp>
 而不是程序。本仓库尚未提供填充该可选包原生入口的发布阶段；在该阶段运行之前，
 提交的入口保持为占位符。
 
-模块也可直接执行 `service start|stop|status|reload`，通过 `LICOUP_CLI_BINARY`
-明确指定原生 CLI，通过 `LICOUP_HOME` 限定状态目录。已发布安装仍可使用优先级更低的
+模块也可直接执行 `service start|stop|status|reload`，通过 `--cli-path <file>`
+明确指定原生 CLI，通过 `--data-home <dir>` 限定状态目录。受管启动使用
+`--approved-digest <sha256-hex>` 校验待启动程序。已发布安装仍可使用优先级更低的 `LICOUP_HOME` 和
 `LICOUP_PORTABLE_DIR` 别名。可复用、有界的
 公开 CLI 会话池承载准入请求；取消具有独立保留通道，不被缓慢清单或准入请求占用。
 

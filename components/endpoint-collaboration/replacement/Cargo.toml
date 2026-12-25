@@ -1,7 +1,7 @@
 [workspace]
 
 [package]
-name = "licoup-endpoint-collaboration-replacement"
+name = "lico-plugin-endpoint-collaboration-replacement"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.95.0"
@@ -11,4 +11,4 @@ description = "Replacement and source-retirement authority (org.licoland.feature
 
 [dependencies]
 # The transfer owner that produces the verified-target evidence this consumes.
-licoup-endpoint-collaboration-transfer = { path = "../transfer" }
+lico-plugin-endpoint-collaboration-transfer = { path = "../transfer" }

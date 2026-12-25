@@ -19,8 +19,8 @@
 //! `licoup.tokens.cached-input` is refused by [`MetricCatalog::additive_check`],
 //! because the first already contains the second.
 
-use licoup_extension_contracts::usage::{ExactNumber, MetricValue, Temporality};
-use licoup_extension_contracts::{ApplicationFailure, is_namespaced};
+use lico_extension_contracts::usage::{ExactNumber, MetricValue, Temporality};
+use lico_extension_contracts::{ApplicationFailure, is_namespaced};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 use token_usage_detector::describe::Aggregation;
@@ -291,7 +291,7 @@ fn add(left: ExactNumber, right: ExactNumber) -> Option<ExactNumber> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use licoup_extension_contracts::usage::Quality;
+    use lico_extension_contracts::usage::Quality;
 
     fn reading(value: &str, unit: &str) -> MetricValue {
         MetricValue {

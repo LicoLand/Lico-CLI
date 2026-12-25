@@ -18,7 +18,7 @@
 //!   admitted source without the grant is a legal, display-only configuration,
 //!   not an error.
 
-use licoup_extension_contracts::{ApplicationFailure, RecoveryAction};
+use lico_extension_contracts::{ApplicationFailure, RecoveryAction};
 use std::collections::BTreeMap;
 
 use crate::facts::SettlementEligibility;

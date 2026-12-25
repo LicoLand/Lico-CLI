@@ -16,8 +16,9 @@ use fs2::FileExt;
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 
-use licoup_foundation::core::full_data_root_archive::ADMISSION_LOCK_PATH;
-use licoup_foundation::platform::file_security::sync_directory;
+use super::private_fs::{
+    ADMISSION_LOCK_PATH, sync_directory, validate_private_path_ancestors,
+};
 
 use super::target::{
     CleanupInventoryEntry, CleanupInventoryKind, CleanupTarget, canonical_relative_posix,
@@ -238,7 +239,7 @@ impl PrivateDataRootFileOwner {
             "cleanup_path_escapes_root"
         );
         if let Some(parent) = resolved.parent() {
-            licoup_foundation::platform::file_security::validate_private_path_ancestors(parent)
+            validate_private_path_ancestors(parent)
                 .context("cleanup_path_ancestor_invalid")?;
         }
         Ok(resolved)

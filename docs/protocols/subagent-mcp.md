@@ -88,8 +88,10 @@ fills the optional package's native entry; the committed entry remains a
 placeholder until that stage runs.
 
 The module also accepts `service start|stop|status|reload` directly. Its native
-CLI executable is explicitly supplied in `LICOUP_CLI_BINARY`; state is scoped by
-`LICOUP_HOME`. `LICOUP_PORTABLE_DIR` remains a lower-priority alias for existing
+CLI executable is explicitly supplied with `--cli-path <file>`; state is scoped by
+`--data-home <dir>`. The managed launcher binds the approved executable bytes
+with `--approved-digest <sha256-hex>` on startup. `LICOUP_HOME` and
+`LICOUP_PORTABLE_DIR` remain lower-priority inputs for existing
 published installations. A reusable bounded pool of public CLI sessions carries
 admissions. Cancellation has its own reserved transport session, so a slow
 inventory or admission request cannot occupy its channel.

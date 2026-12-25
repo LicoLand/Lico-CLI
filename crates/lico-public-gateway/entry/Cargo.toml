@@ -1,0 +1,24 @@
+[package]
+# The Telegram channel package's own program.
+#
+# `package-telegram/manifest.json` declares `runtime.entry =
+# "bin/lico-telegram-channel"`; the binary target here is what that declaration
+# points at. This entry crate depends only on L0/L1/L2 crates
+# (`lico-foundation` and `lico-public-gateway`) and talks to the host `lico`
+# binary over its public CLI/JSON-RPC contract — never linking back on `lico`.
+name = "lico-public-gateway-entry"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "lico-telegram-channel"
+path = "src/bin/lico-telegram-channel.rs"
+
+[dependencies]
+anyhow.workspace = true
+lico-foundation.workspace = true
+lico-public-gateway.workspace = true
+serde_json.workspace = true

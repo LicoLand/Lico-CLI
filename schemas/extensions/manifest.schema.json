@@ -202,8 +202,8 @@
       ]
     },
     "activation": {
-      "enum": ["on-demand", "explicit"],
-      "description": "`on-demand` starts the package when a call needs it; `explicit` starts it only when the user asks, and is the conservative default when the field is absent. A data package is never started, so the field describes no behavior for it."
+      "enum": ["on-demand", "explicit", "startup"],
+      "description": "`on-demand` starts the package when a call needs it; `explicit` starts it only when the user asks, and is the conservative default when the field is absent; `startup` allows controlled resident activation at host boot only when explicit `allow-always` grants cover `licoup.host/carrier.background` and every declared high-risk capability. A data package is never started, so the field describes no behavior for it."
     },
     "requires": {
       "type": "array",

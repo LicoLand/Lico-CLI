@@ -14,6 +14,7 @@
 //! client-state location names the declared table uses.
 
 pub mod activation;
+pub mod archive_contract;
 pub mod inventory;
 pub mod ownership;
 pub mod verified_target;
@@ -23,6 +24,11 @@ pub use inventory::{
     CredentialCustody, CredentialRequirement, ExternalOwner, ExternalReference,
     InventoryCompleteness, LimitationKind, ManagedDomain, ManagedPayload, TransferInventory,
     TransferLimitation, UnattributedPath, UnexplainedLimitation, classify_entries,
+};
+pub use archive_contract::{
+    ACTIVITY_DIR, ARCHIVE_LAYOUT, ArchiveManifest, CLIENT_STATE_DIR, CREDENTIAL_DOMAIN,
+    CREDENTIAL_INVENTORY_PATH, InventoryEntry, InventoryKind, RecoveryCoverage, RecoveryLimitation,
+    SNAPSHOT_DIR,
 };
 pub use ownership::TransferOwnership;
 pub use verified_target::{
