@@ -20,7 +20,7 @@ pub(super) struct Source {
 
 impl Source {
     pub(super) fn new(params: &Value) -> Result<Self> {
-        let repo = params["repo"].as_str().unwrap_or("LicoLand/LicoUp-CLI");
+        let repo = params["repo"].as_str().unwrap_or("LicoLand/Lico-CLI");
         let (org, name) = repo
             .split_once('/')
             .context("invalid CLI update repository")?;

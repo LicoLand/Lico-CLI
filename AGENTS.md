@@ -1,4 +1,4 @@
-# LicoUp-CLI development
+# Lico-CLI development
 
 - Iterate with standard Cargo commands (`cargo check`, `cargo test -p <crate>`).
 - Initialize local SQLite databases and JSON state documents idempotently within each owning store (`CREATE TABLE IF NOT EXISTS` and safe defaults), preserving existing records and unrecognized fields. Isolate unrelated feature stores so optional store failures never block startup.

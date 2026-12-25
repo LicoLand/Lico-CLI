@@ -378,7 +378,7 @@ self_update_install_unsupported` before any fetch or install and must be done
 manually. An omitted RPC id is a notification; an empty string is a request id
 and receives one reply.
 
-The default source is the latest `LicoLand/LicoUp-CLI` release's
+The default source is the latest `LicoLand/Lico-CLI` release's
 `licoup-update-manifest.json`. This is a required release asset, generated
 from the final archives using the [release signer](../README.md#release-archives).
 The manifest contains `schemaVersion:
