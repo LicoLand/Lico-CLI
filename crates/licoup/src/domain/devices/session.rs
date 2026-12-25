@@ -1,4 +1,4 @@
-//! The LicoArc pairing/session composition for the `devices` group.
+//! The Cordinary pairing/session composition for the `devices` group.
 //!
 //! The client's `LocalIdentity`/`ResponderDrive`/`InitiatorDrive` are bound to
 //! the development `FileCustody`/`FileState` pair; this module composes the
@@ -40,7 +40,7 @@ use licoarc_client::{
 use super::session_custody::SessionCustody;
 use super::session_state::SessionState;
 
-/// The env var naming the LicoArc authority bundle artifact the caller
+/// The env var naming the Cordinary authority bundle artifact the caller
 /// supplies (a path); the same variable `licoarc-client`'s own tests use.
 pub const AUTHORITY_BUNDLE_ENV: &str = "LICOARC_AUTHORITY_BUNDLE";
 
@@ -59,7 +59,7 @@ type ResponderEndpoint = Endpoint<Responder, RustCryptoProvider, CustodyAdapter,
 type InitiatorEndpoint = Endpoint<Initiator, RustCryptoProvider, CustodyAdapter, StoreAdapter>;
 type AcceptedResponderSession = InboundSession<RustCryptoProvider, CustodyAdapter, StoreAdapter>;
 
-/// Admits the caller-supplied LicoArc authority bundle into the verified
+/// Admits the caller-supplied Cordinary authority bundle into the verified
 /// protocol line every endpoint in this process uses.
 pub(crate) fn device_line() -> Result<VerifiedProtocolLine> {
     let path = std::env::var_os(AUTHORITY_BUNDLE_ENV)

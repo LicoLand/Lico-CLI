@@ -1,4 +1,4 @@
-//! The `devices` command group (LicoArc pairing and paired-device messages).
+//! The `devices` command group (Cordinary pairing and paired-device messages).
 
 use super::{AdmittedCommand, CliExecution};
 use anyhow::{Result, anyhow};

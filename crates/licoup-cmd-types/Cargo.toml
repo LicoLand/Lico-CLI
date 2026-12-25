@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Shared lightweight command envelope, domain identifiers, route descriptors, and panic-bulkhead helpers for LicoUp CLI domain crates."
+description = "Shared lightweight command envelope, domain identifiers, route descriptors, and panic-bulkhead helpers for Lico CLI domain crates."
 
 [dependencies]
 serde.workspace = true

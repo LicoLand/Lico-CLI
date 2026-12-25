@@ -2562,7 +2562,7 @@ fn build_command_table() -> CommandTable {
         constraints: &[],
         cardinality: CommandCardinality::Exact,
         handler: devices::handle_status,
-        help: "Report LicoArc enrollment, paired devices and pending pairings.",
+        help: "Report Cordinary enrollment, paired devices and pending pairings.",
     });
     table.register_command(CommandSpec {
         source_module: "devices.rs",
@@ -2579,7 +2579,7 @@ fn build_command_table() -> CommandTable {
         constraints: &[],
         cardinality: CommandCardinality::Options,
         handler: devices::handle_enroll,
-        help: "Bind this device to an invited LicoArc mailbox.",
+        help: "Bind this device to an invited Cordinary mailbox.",
     });
     table.register_command(CommandSpec {
         source_module: "devices.rs",

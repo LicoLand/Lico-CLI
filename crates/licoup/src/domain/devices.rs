@@ -1,4 +1,4 @@
-//! The `devices` command group: LicoArc mailbox enrollment, device pairing and
+//! The `devices` command group: Cordinary mailbox enrollment, device pairing and
 //! agent messages to a paired device.
 //!
 //! Everything lives under `<data home>/client-state/devices/`, owner-only:
@@ -8,7 +8,7 @@
 //! key and every session secret never touch that directory: they are held by
 //! the OS secret store ([`custody`], [`session_custody`]).
 //!
-//! The pre-LicoArc relay's state under `client-state/mobile-relay/` is never
+//! The pre-Cordinary relay's state under `client-state/mobile-relay/` is never
 //! read, migrated or deleted; its presence is reported once as
 //! `legacyPairingsDetected` so the user is asked to pair again.
 
