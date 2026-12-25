@@ -42,7 +42,7 @@ resolver = "3"
 version = "0.6.1"
 edition = "2024"
 rust-version = "1.95.0"
-repository = "https://github.com/LicoLand/LicoUp-CLI.git"
+repository = "https://github.com/LicoLand/Lico-CLI.git"
 license = "AGPL-3.0-or-later"
 
 [workspace.dependencies]
